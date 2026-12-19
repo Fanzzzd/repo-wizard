@@ -1,15 +1,19 @@
-use crate::core::path_utils;
+use crate::core::{fs_utils, path_utils};
 use crate::error::Result;
 use crate::services::{
-    cli_service, file_search_service, git_service, project_service, pty_service, review_service,
-    watcher_service,
+    acp_service, archaeology_service, cli_service, context_graph_service, evokit_service,
+    file_search_service, git_service, harness_service, project_service, pty_service,
+    review_service, watcher_service,
 };
 use crate::types::{
+    AcpAgentConfig, AcpDiscoveredAgent, AcpProbeResult, AcpStreamEvent, ArenaAnalysis,
     ChangeOperation, CliInstallResult, CliStatusResult, CommandStreamEvent, Commit, DiffOption,
-    FileNode, GitStatus, IgnoreSettings, SearchResult,
+    EvoProjectSummary, FileNode, GitStatus, HarnessRunRequest, HarnessRunResult,
+    HarnessStreamEvent, IgnoreSettings, IncantationResult, RepoArchaeology, RepoConstellation,
+    SearchResult, SkeletonResult, SummonedFile,
 };
 use base64::{engine::general_purpose, Engine as _};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use tauri::ipc::Channel;
 use tauri::Manager;
 use uuid::Uuid;
@@ -89,6 +93,18 @@ pub async fn is_binary_file(path: String) -> Result<bool> {
 #[tauri::command]
 pub async fn write_file_content(path: String, content: String) -> Result<()> {
     project_service::write_file_content(&PathBuf::from(path), &content).await?;
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn create_file_exclusive(path: String, content: String) -> Result<()> {
+    fs_utils::create_file_exclusive(Path::new(&path), &content).await?;
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn delete_file_if_matches(path: String, expected_content: Option<String>) -> Result<()> {
+    fs_utils::delete_file_if_matches(Path::new(&path), expected_content.as_deref()).await?;
     Ok(())
 }
 
@@ -241,4 +257,136 @@ pub async fn search_files(
         file_search_service::search_files(&PathBuf::from(root_path), &query, settings, limit)
             .await?,
     )
+}
+
+#[tauri::command]
+pub async fn analyze_markdown_response(
+    markdown: String,
+    root_path: String,
+) -> Result<ArenaAnalysis> {
+    Ok(review_service::analyze_markdown_response(&markdown, &root_path).await?)
+}
+
+#[tauri::command]
+pub async fn summon_related_context(
+    root_path: String,
+    selected_paths: Vec<String>,
+    settings: IgnoreSettings,
+    limit: Option<usize>,
+) -> Result<Vec<SummonedFile>> {
+    Ok(context_graph_service::summon_related_context(
+        &PathBuf::from(root_path),
+        selected_paths,
+        settings,
+        limit,
+    )
+    .await?)
+}
+
+#[tauri::command]
+pub async fn skeletonize_file(path: String) -> Result<SkeletonResult> {
+    Ok(context_graph_service::skeletonize_file(&PathBuf::from(path)).await?)
+}
+
+#[tauri::command]
+pub async fn get_evokit_summary(root_path: String) -> Result<EvoProjectSummary> {
+    Ok(evokit_service::get_evokit_summary(&PathBuf::from(root_path)).await?)
+}
+
+#[tauri::command]
+pub async fn cast_incantation_context(
+    root_path: String,
+    prompt: String,
+    settings: IgnoreSettings,
+    max_full: Option<usize>,
+    max_skeleton: Option<usize>,
+) -> Result<IncantationResult> {
+    Ok(context_graph_service::cast_incantation_context(
+        &PathBuf::from(root_path),
+        prompt,
+        settings,
+        max_full,
+        max_skeleton,
+    )
+    .await?)
+}
+
+#[tauri::command]
+pub async fn get_repo_constellation(
+    root_path: String,
+    settings: IgnoreSettings,
+    max_nodes: Option<usize>,
+) -> Result<RepoConstellation> {
+    Ok(context_graph_service::get_repo_constellation(
+        &PathBuf::from(root_path),
+        settings,
+        max_nodes,
+    )
+    .await?)
+}
+
+#[tauri::command]
+pub async fn discover_acp_agents() -> Result<Vec<AcpDiscoveredAgent>> {
+    Ok(acp_service::discover_acp_agents())
+}
+
+#[tauri::command]
+pub async fn probe_acp_agent(config: AcpAgentConfig, root_path: String) -> Result<AcpProbeResult> {
+    Ok(acp_service::probe_acp_agent(config, &PathBuf::from(root_path)).await?)
+}
+
+#[tauri::command]
+pub async fn run_acp_prompt(
+    run_id: String,
+    config: AcpAgentConfig,
+    root_path: String,
+    prompt: String,
+    model_id: Option<String>,
+    staging_guard: Option<bool>,
+    on_event: Channel<AcpStreamEvent>,
+) -> Result<String> {
+    Ok(acp_service::run_acp_prompt(
+        run_id,
+        config,
+        &PathBuf::from(root_path),
+        prompt,
+        model_id,
+        staging_guard.unwrap_or(true),
+        on_event,
+    )
+    .await?)
+}
+
+#[tauri::command]
+pub fn detect_verify_command(root_path: String) -> Option<String> {
+    harness_service::detect_verify_command(Path::new(&root_path))
+}
+
+#[tauri::command]
+pub async fn run_harness_loop(
+    req: HarnessRunRequest,
+    on_event: Channel<HarnessStreamEvent>,
+) -> Result<HarnessRunResult> {
+    Ok(harness_service::run_harness_loop(req, move |event| {
+        let _ = on_event.send(event);
+    })
+    .await?)
+}
+
+#[tauri::command]
+pub async fn cancel_acp_run(run_id: String) -> Result<bool> {
+    Ok(acp_service::cancel_acp_run(&run_id))
+}
+
+#[tauri::command]
+pub async fn analyze_repo_archaeology(
+    root_path: String,
+    max_commits: Option<usize>,
+) -> Result<RepoArchaeology> {
+    let root = PathBuf::from(root_path);
+    Ok(tokio::task::spawn_blocking(move || {
+        archaeology_service::analyze_repo_archaeology(&root, max_commits)
+    })
+    .await
+    .map_err(anyhow::Error::from)??)
 }

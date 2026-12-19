@@ -9,28 +9,318 @@ export interface FileNode {
 
 export type ComposerMode = 'edit' | 'qa';
 export type PromptMode = 'universal' | 'edit' | 'qa';
-export type EditFormat = 'diff' | 'whole';
+export type EditFormat = 'diff' | 'whole' | 'unified';
 export type ReviewStatus = 'pending' | 'applied' | 'error' | 'identical';
 
+export type MatchStrategy =
+  | 'exact'
+  | 'indent_normalized'
+  | 'fuzzy'
+  | 'unified_diff'
+  | 'rewrite'
+  | 'new_file';
+
+export type CurseLevel = 'calm' | 'mild' | 'arcane' | 'cursed';
+
+export interface SuspiciousLine {
+  lineNumber: number;
+  preview: string;
+  bits: number;
+}
+
+export interface EntropyTelemetry {
+  meanBits: number;
+  baselineBits: number;
+  zScore: number;
+  curseLevel: CurseLevel;
+  suspiciousLines: SuspiciousLine[];
+}
+
+export interface PatchTelemetry {
+  strategy: MatchStrategy;
+  confidence: number;
+  hunksApplied: number;
+  addedLines: number;
+  removedLines: number;
+  warnings: string[];
+  canonicalHash?: string;
+  entropy?: EntropyTelemetry;
+}
+
 export type ChangeOperation =
-  | { type: 'modify'; filePath: string; content: string; isNewFile: boolean }
-  | { type: 'rewrite'; filePath: string; content: string; isNewFile: boolean }
-  | { type: 'delete'; filePath: string }
+  | {
+      type: 'modify';
+      filePath: string;
+      content: string;
+      isNewFile: boolean;
+      matchInfo?: PatchTelemetry;
+    }
+  | {
+      type: 'rewrite';
+      filePath: string;
+      content: string;
+      isNewFile: boolean;
+      requireAbsent?: boolean;
+      matchInfo?: PatchTelemetry;
+    }
+  | { type: 'delete'; filePath: string; expectedContent?: string }
   | { type: 'move'; fromPath: string; toPath: string };
 
 export interface ReviewChange {
   id: string;
   operation: ChangeOperation;
   status: ReviewStatus;
+  sourceModel?: string;
 }
 
 export const createReviewChange = (
-  operation: ChangeOperation
+  operation: ChangeOperation,
+  sourceModel?: string
 ): ReviewChange => ({
   id: uuidv4(),
   operation,
   status: 'pending',
+  ...(sourceModel === undefined ? {} : { sourceModel }),
 });
+
+export interface ArenaAnalysis {
+  operations: ChangeOperation[];
+  fileCount: number;
+  totalAddedLines: number;
+  totalRemovedLines: number;
+  avgConfidence: number;
+  fuzzyHunkFiles: number;
+  warnings: string[];
+  errors: string[];
+}
+
+export interface ArenaContestant {
+  id: string;
+  name: string;
+  color: 'indigo' | 'emerald' | 'amber' | 'rose';
+  rawMarkdown: string;
+  analysis: ArenaAnalysis | null;
+  isAnalyzing: boolean;
+  error: string | null;
+  acpAgentId?: string;
+  acpModelId?: string;
+  isStreaming?: boolean;
+  streamStatus?: string | null;
+}
+
+export interface SummonedFile {
+  path: string;
+  relativePath: string;
+  score: number;
+  hopDistance: number;
+  reason: string;
+  estimatedTokens: number;
+  skeletonTokens: number;
+  language: string;
+}
+
+export interface SkeletonResult {
+  filePath: string;
+  skeleton: string;
+  originalTokens: number;
+  skeletonTokens: number;
+  savingsPercent: number;
+}
+
+export interface IncantationResult {
+  fullFiles: SummonedFile[];
+  skeletonFiles: SummonedFile[];
+  matchedTerms: string[];
+}
+
+export interface ConstellationNode {
+  id: string;
+  path: string;
+  relativePath: string;
+  name: string;
+  group: string;
+  language: string;
+  tokens: number;
+  fanIn: number;
+  fanOut: number;
+  x: number;
+  y: number;
+  archetype: string;
+}
+
+export interface ConstellationEdge {
+  source: string;
+  target: string;
+  weight: number;
+}
+
+export interface RepoConstellation {
+  nodes: ConstellationNode[];
+  edges: ConstellationEdge[];
+  totalFiles: number;
+  totalEdges: number;
+  totalTokens: number;
+  mostHauntedHub?: string;
+  mostHauntedFanIn: number;
+  biggestWhale?: string;
+  biggestWhaleTokens: number;
+  hermitCount: number;
+}
+
+export interface EvoRecordSummary {
+  id: string;
+  kind: string;
+  title: string;
+  status: string;
+  source?: string;
+  summary?: string;
+  relativePath: string;
+}
+
+export interface EvoProjectSummary {
+  enabled: boolean;
+  profile: string;
+  counts: Record<string, number>;
+  records: EvoRecordSummary[];
+}
+
+export interface AcpAgentConfig {
+  id: string;
+  name: string;
+  command: string;
+  args: string[];
+  env?: Record<string, string>;
+}
+
+export interface AcpDiscoveredAgent {
+  id: string;
+  name: string;
+  command: string;
+  args: string[];
+  available: boolean;
+  source: 'builtin' | 'custom' | string;
+  note: string;
+}
+
+export interface AcpModelOption {
+  id: string;
+  name: string;
+}
+
+export interface AcpProbeResult {
+  ok: boolean;
+  agentName: string;
+  agentVersion?: string;
+  protocolVersion: number;
+  models: AcpModelOption[];
+  currentModel?: string;
+  error?: string;
+}
+
+export type AcpStreamEvent =
+  | { type: 'status'; data: string }
+  | { type: 'textDelta'; data: string }
+  | { type: 'thoughtDelta'; data: string }
+  | { type: 'done'; data: { stopReason: string; fullText: string } }
+  | { type: 'error'; data: string };
+
+export type HarnessPackMode = 'autoCast' | 'naiveFull';
+
+export interface HarnessFileInfo {
+  path: string;
+  mode: 'full' | 'skeleton';
+  tokens: number;
+  score: number;
+}
+
+export interface HarnessRunRequest {
+  runId: string;
+  rootPath: string;
+  prompt: string;
+  config: AcpAgentConfig;
+  modelId: string | null;
+  settings: { respectGitignore: boolean; customIgnorePatterns: string };
+  packMode: HarnessPackMode;
+  tokenBudget: number | null;
+  maxFull: number | null;
+  maxSkeleton: number | null;
+  maxTurns: number | null;
+  verifyCmd: string | null;
+  verifyTimeoutSecs: number | null;
+  autoVerify: boolean;
+  keepChanges: boolean;
+  keepFailed: boolean;
+}
+
+export type HarnessStreamEvent =
+  | { type: 'packing'; data?: null }
+  | {
+      type: 'packed';
+      data: {
+        files: HarnessFileInfo[];
+        promptTokens: number;
+        skeletonTokensSaved: number;
+        packMs: number;
+      };
+    }
+  | { type: 'prompting'; data: { turn: number; maxTurns: number } }
+  | { type: 'chunk'; data: string }
+  | { type: 'thought'; data: string }
+  | { type: 'applying'; data: { turn: number } }
+  | { type: 'verifying'; data: { turn: number; command: string } }
+  | {
+      type: 'repairing';
+      data: { turn: number; stage: string; diagnostic: string };
+    }
+  | { type: 'done'; data: { verified: boolean; turns: number } }
+  | { type: 'failed'; data: string };
+
+export interface HarnessRunResult {
+  success: boolean;
+  verified: boolean;
+  applyOk: boolean;
+  firstTryApplyOk: boolean;
+  turns: number;
+  promptTokens: number;
+  totalTokens: number;
+  naiveFullTokens: number;
+  skeletonTokensSaved: number;
+  packMs: number;
+  verifyMs: number;
+  wallMs: number;
+  verifyCmd: string | null;
+  verifyOutput: string | null;
+  finalMarkdown: string;
+  operations: ChangeOperation[];
+  error: string | null;
+}
+
+export interface FileHotspot {
+  relativePath: string;
+  path: string;
+  commitCount: number;
+  linesAdded: number;
+  linesRemoved: number;
+  totalChurn: number;
+  lastTouchedDaysAgo: number;
+  bossName: string;
+  dangerScore: number;
+}
+
+export interface CoChangePair {
+  fileA: string;
+  fileB: string;
+  coCommits: number;
+  confidence: number;
+}
+
+export interface RepoArchaeology {
+  isGitRepo: boolean;
+  commitsScanned: number;
+  hotspots: FileHotspot[];
+  coChangePairs: CoChangePair[];
+  forgottenTombs: FileHotspot[];
+}
 
 export type PromptType = 'meta' | 'magic';
 export type MagicPromptType = 'file-tree' | 'git-diff' | 'terminal-command';

@@ -8,6 +8,20 @@ import type {
   CommandStreamEvent,
   CliStatusResult,
   CliInstallResult,
+  ArenaAnalysis,
+  SummonedFile,
+  SkeletonResult,
+  EvoProjectSummary,
+  IncantationResult,
+  RepoConstellation,
+  AcpAgentConfig,
+  AcpDiscoveredAgent,
+  AcpProbeResult,
+  AcpStreamEvent,
+  HarnessRunRequest,
+  HarnessRunResult,
+  HarnessStreamEvent,
+  RepoArchaeology,
 } from '../types';
 import { AppError } from '../lib/error';
 
@@ -65,6 +79,20 @@ export const writeFileContent = async (
     throw new AppError(`Failed to write file content for: ${path}`, err);
   }
 };
+
+export const createFileExclusive = (
+  path: string,
+  content: string
+): Promise<void> => invoke('create_file_exclusive', { path, content });
+
+export const deleteFileIfMatches = (
+  path: string,
+  expectedContent?: string
+): Promise<void> =>
+  invoke('delete_file_if_matches', {
+    path,
+    expectedContent: expectedContent ?? null,
+  });
 
 export const deleteFile = async (filePath: string): Promise<void> => {
   try {
@@ -270,5 +298,180 @@ export const stopWatching = async (rootPath: string): Promise<void> => {
     await invoke('stop_watching', { rootPath });
   } catch (err) {
     console.warn(new AppError(`Failed to stop watching: ${rootPath}`, err));
+  }
+};
+
+export const analyzeMarkdownResponse = async (
+  markdown: string,
+  rootPath: string
+): Promise<ArenaAnalysis> => {
+  try {
+    return await invoke('analyze_markdown_response', { markdown, rootPath });
+  } catch (err) {
+    throw new AppError('Failed to analyze markdown response', err);
+  }
+};
+
+export const summonRelatedContext = async (
+  rootPath: string,
+  selectedPaths: string[],
+  settings: IgnoreSettings,
+  limit?: number
+): Promise<SummonedFile[]> => {
+  try {
+    return await invoke('summon_related_context', {
+      rootPath,
+      selectedPaths,
+      settings,
+      limit,
+    });
+  } catch (err) {
+    throw new AppError('Failed to summon related context files', err);
+  }
+};
+
+export const skeletonizeFile = async (
+  path: string
+): Promise<SkeletonResult> => {
+  try {
+    return await invoke('skeletonize_file', { path });
+  } catch (err) {
+    throw new AppError(`Failed to skeletonize file: ${path}`, err);
+  }
+};
+
+export const getEvoKitSummary = async (
+  rootPath: string
+): Promise<EvoProjectSummary> => {
+  try {
+    return await invoke('get_evokit_summary', { rootPath });
+  } catch (err) {
+    throw new AppError(`Failed to read EvoKit summary for: ${rootPath}`, err);
+  }
+};
+
+export const castIncantationContext = async (
+  rootPath: string,
+  prompt: string,
+  settings: IgnoreSettings,
+  maxFull?: number,
+  maxSkeleton?: number
+): Promise<IncantationResult> => {
+  try {
+    return await invoke('cast_incantation_context', {
+      rootPath,
+      prompt,
+      settings,
+      maxFull,
+      maxSkeleton,
+    });
+  } catch (err) {
+    throw new AppError('Failed to cast incantation context', err);
+  }
+};
+
+export const getRepoConstellation = async (
+  rootPath: string,
+  settings: IgnoreSettings,
+  maxNodes?: number
+): Promise<RepoConstellation> => {
+  try {
+    return await invoke('get_repo_constellation', {
+      rootPath,
+      settings,
+      maxNodes,
+    });
+  } catch (err) {
+    throw new AppError('Failed to build repo constellation', err);
+  }
+};
+
+export const discoverAcpAgents = async (): Promise<AcpDiscoveredAgent[]> => {
+  try {
+    return await invoke('discover_acp_agents');
+  } catch (err) {
+    throw new AppError('Failed to discover ACP agents', err);
+  }
+};
+
+export const probeAcpAgent = async (
+  config: AcpAgentConfig,
+  rootPath: string
+): Promise<AcpProbeResult> => {
+  try {
+    return await invoke('probe_acp_agent', { config, rootPath });
+  } catch (err) {
+    throw new AppError(`Failed to probe ACP agent: ${config.name}`, err);
+  }
+};
+
+export const runAcpPrompt = async (params: {
+  runId: string;
+  config: AcpAgentConfig;
+  rootPath: string;
+  prompt: string;
+  modelId?: string | null;
+  stagingGuard?: boolean;
+  onEvent: Channel<AcpStreamEvent>;
+}): Promise<string> => {
+  try {
+    return await invoke('run_acp_prompt', {
+      runId: params.runId,
+      config: params.config,
+      rootPath: params.rootPath,
+      prompt: params.prompt,
+      modelId: params.modelId ?? null,
+      stagingGuard: params.stagingGuard ?? true,
+      onEvent: params.onEvent,
+    });
+  } catch (err) {
+    throw new AppError(`ACP run failed for ${params.config.name}`, err);
+  }
+};
+
+export const detectVerifyCommand = async (
+  rootPath: string
+): Promise<string | null> => {
+  try {
+    return (
+      (await invoke<string | null>('detect_verify_command', { rootPath })) ??
+      null
+    );
+  } catch (err) {
+    console.warn('Failed to detect a verify command:', err);
+    return null;
+  }
+};
+
+// The Rust loop packs context, prompts, applies in a guarded transaction,
+// verifies, and repairs. With keepChanges false the workspace is restored.
+export const runHarnessLoop = async (
+  req: HarnessRunRequest,
+  onEvent: Channel<HarnessStreamEvent>
+): Promise<HarnessRunResult> => {
+  try {
+    return await invoke('run_harness_loop', { req, onEvent });
+  } catch (err) {
+    throw new AppError(`Harness run failed for ${req.config.name}`, err);
+  }
+};
+
+export const cancelAcpRun = async (runId: string): Promise<boolean> => {
+  try {
+    return await invoke('cancel_acp_run', { runId });
+  } catch (err) {
+    console.warn('Failed to cancel ACP run:', err);
+    return false;
+  }
+};
+
+export const analyzeRepoArchaeology = async (
+  rootPath: string,
+  maxCommits?: number
+): Promise<RepoArchaeology> => {
+  try {
+    return await invoke('analyze_repo_archaeology', { rootPath, maxCommits });
+  } catch (err) {
+    throw new AppError('Failed to analyze repo git archaeology', err);
   }
 };

@@ -1,0 +1,151 @@
+import type { View } from 'effect/ui';
+import { Button, type ButtonVariant } from '#ui/button';
+import { Kbd } from '#ui/kbd';
+import { Icon } from '#lib/icons';
+import type { IconNode } from 'lucide';
+import { Check, ChevronDown, X } from 'lucide';
+import { Popover } from 'effect/ui/kit';
+import { PopoverPopup, PopoverPositioner } from '#ui/popover';
+import { M, type AppMessage, type H, type AppModel } from '../types';
+
+export const icon = (h: H, node: IconNode, size = 15) =>
+  Icon(h, node, { size });
+export const key = (h: H, label: string) => Kbd(h).children(label);
+export const button = (
+  h: H,
+  label: string,
+  onPress: AppMessage,
+  node?: IconNode,
+  variant: ButtonVariant = 'ghost',
+  disabled = false
+) =>
+  Button(h, { variant, size: 'sm', onPress, props: { disabled } }).children(
+    node && icon(h, node),
+    label
+  );
+export const iconButton = (
+  h: H,
+  label: string,
+  onPress: AppMessage,
+  node: IconNode = X
+) =>
+  Button(h, { variant: 'ghost', size: 'icon-sm', onPress })
+    .attrs({ 'aria-label': label, title: label })
+    .children(icon(h, node));
+export const toggleButton = (
+  h: H,
+  label: string,
+  onPress: AppMessage,
+  checked: boolean,
+  node?: IconNode
+) =>
+  h.button
+    .class('rw-option')
+    .attrs({ 'aria-pressed': checked ? 'true' : 'false' })
+    .on('click', onPress)
+    .children(
+      node && icon(h, node),
+      h.span.class('grow').children(label),
+      h.span.class('rw-switch').children(h.span())
+    );
+export const picker = (
+  h: H,
+  label: string,
+  value: string,
+  options: readonly { id: string; name: string }[],
+  select: (value: string) => AppMessage,
+  disabled = false
+) =>
+  h.label.class('rw-select').children(
+    h.select
+      .attr('aria-label', label)
+      .value(value)
+      .disabled(disabled)
+      .on('change', e => select(e.value))
+      .children(
+        options.map(o => h.option.attr('value', o.id).children(o.name))
+      ),
+    icon(h, ChevronDown, 13)
+  );
+export const valueField =
+  (field: Extract<AppMessage, { _tag: 'SetField' }>['field']) =>
+  ({ value }: { value: string }) =>
+    M.SetField({ field, value });
+export const input = (
+  h: H,
+  m: AppModel,
+  field: Parameters<typeof valueField>[0],
+  placeholder: string
+) =>
+  h.input
+    .class('rw-field')
+    .attrs({
+      'aria-label': placeholder,
+      placeholder,
+      autocomplete: 'off',
+      spellcheck: 'false',
+    })
+    .value(m[field])
+    .on('input', valueField(field));
+export const row = (
+  h: H,
+  title: string,
+  onPress: AppMessage,
+  node: IconNode,
+  checked = false
+) =>
+  h.button
+    .class('rw-option')
+    .on('click', onPress)
+    .children(
+      icon(h, node),
+      h.span.class('truncate grow').children(title),
+      checked && icon(h, Check)
+    );
+export function popover(
+  h: H,
+  m: AppModel,
+  menu: NonNullable<AppModel['menu']>,
+  label: string,
+  node: IconNode,
+  body: () => View.Input<AppMessage>
+) {
+  return Popover(h, {
+    key: menu,
+    props: {
+      open: m.menu === menu,
+      side: 'bottom',
+      align: 'end',
+      sideOffset: 8,
+    },
+    onEmit: {
+      RequestedOpen: () => M.Menu({ menu }),
+      RequestedClose: () =>
+        m.menu === menu ? M.Menu({ menu: null }) : undefined,
+      Settled: () => undefined,
+    },
+    view: p =>
+      h.div.class('flex').children(
+        p
+          .trigger({
+            element: h.button
+              .class('rw-menu-trigger')
+              .attrs({ title: label, 'aria-label': label }),
+          })
+          .children(
+            icon(h, node, menu === 'studio' ? 18 : 14),
+            menu === 'spells' && label
+          ),
+        p
+          .portal(h.div)
+          ?.children(
+            PopoverPositioner(h, p).children(
+              PopoverPopup(h, p, { class: 'p-2 gap-1 rw-popup' }).children(
+                p.title(h.h2.class('sr-only')).children(label),
+                body()
+              )
+            )
+          )
+      ),
+  });
+}

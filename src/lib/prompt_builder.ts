@@ -6,10 +6,13 @@ import type {
   FileTreeConfig,
 } from '../types';
 import { getGitDiff } from '../services/tauriApi';
+import { orderFilesLostInTheMiddle } from './prompt_optimizer';
 
 interface File {
   path: string;
   content: string;
+  isSkeleton?: boolean;
+  tokens?: number;
 }
 
 interface BuildPromptArgs {
@@ -21,6 +24,7 @@ interface BuildPromptArgs {
   composerMode: ComposerMode;
   fileTree: FileNode | null;
   rootPath: string | null;
+  uShapedOrdering?: boolean;
   options?: { dryRun?: boolean };
 }
 
@@ -89,9 +93,31 @@ To move or rename a file, output a single line:
 MOVE path/from/old.ext TO path/to/new.ext
 `;
 
+const unifiedDiffFormattingRules = `# File editing rules (Standard Unified Diff):
+
+Return all changes as standard unified diffs inside a single \`\`\`diff code block (or one per file).
+Include at least 3 unchanged context lines around each change so hunks anchor reliably.
+
+\`\`\`diff
+--- a/path/to/existing_file.ts
++++ b/path/to/existing_file.ts
+@@ -10,4 +10,5 @@
+ export function example() {
+   const a = 1;
+-  return a;
++  const b = 2;
++  return a + b;
+ }
+\`\`\`
+
+To create a new file use \`--- /dev/null\` and \`+++ b/path/to/new_file.ts\`.
+To delete a file use \`--- a/path/to/old_file.ts\` and \`+++ /dev/null\`.
+`;
+
 const formattingRulesMap = {
   diff: diffFormattingRules,
   whole: wholeFileFormattingRules,
+  unified: unifiedDiffFormattingRules,
 };
 
 const parseIgnorePatterns = (patternsStr: string) => {
@@ -172,7 +198,7 @@ const filterFileTreeBySelection = (
     : node.path.replace(/\\/g, '/');
 
   if (selectedPaths.has(nodeRelativePath)) {
-    return { ...node, children: undefined };
+    return { path: node.path, name: node.name, isDirectory: node.isDirectory };
   }
 
   if (node.isDirectory && node.children) {
@@ -197,6 +223,7 @@ export const buildPrompt = async ({
   composerMode,
   fileTree,
   rootPath,
+  uShapedOrdering = false,
   options: _options,
 }: BuildPromptArgs): Promise<BuildPromptResult> => {
   const options = { dryRun: false, ..._options };
@@ -302,8 +329,15 @@ export const buildPrompt = async ({
   prompt += '--- BEGIN SELECTED CODE ---\n';
   prompt += 'Here are the files to work with:\n\n';
 
-  for (const file of files) {
-    prompt += `${file.path}\n\`\`\`\n${file.content}\n\`\`\`\n\n`;
+  const orderedFiles = uShapedOrdering
+    ? orderFilesLostInTheMiddle(files)
+    : files;
+
+  for (const file of orderedFiles) {
+    const label = file.isSkeleton
+      ? `${file.path} [SKELETON - READ-ONLY API SURFACE]`
+      : file.path;
+    prompt += `${label}\n\`\`\`\n${file.content}\n\`\`\`\n\n`;
   }
 
   prompt += '--- END SELECTED CODE ---\n\n';

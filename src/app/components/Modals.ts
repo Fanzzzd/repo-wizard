@@ -1,0 +1,597 @@
+import { Dialog, Drawer } from 'effect/ui/kit';
+import {
+  DialogBackdrop,
+  DialogViewport,
+  DialogPopup,
+  DialogTitle,
+  DialogCloseIcon,
+} from '#ui/dialog';
+import {
+  DrawerBackdrop,
+  DrawerViewport,
+  DrawerPopup,
+  DrawerTitle,
+} from '#ui/drawer';
+import {
+  BookOpen,
+  Check,
+  CircleStop,
+  Clipboard,
+  Cpu,
+  FolderOpen,
+  Plus,
+  RefreshCw,
+  ShieldCheck,
+  Terminal,
+  Trash2,
+  X,
+} from 'lucide';
+import { formatTokenCount as fmt } from '#lib/token_estimator';
+import {
+  M,
+  type H,
+  type AppModel,
+  type HarnessProgress,
+  type HarnessStage,
+} from '../types';
+import { allAgents, getProbe, sumTokens, unique } from '../state/domain';
+import { PreferencesPanel } from './Header';
+import {
+  button,
+  icon,
+  iconButton,
+  input,
+  picker,
+  toggleButton,
+  valueField,
+} from './controls';
+
+function providers(h: H, m: AppModel) {
+  return h.div.class('rw-stack').children(
+    h.div
+      .class('rw-banner')
+      .children(
+        icon(h, ShieldCheck, 17),
+        h.span(
+          'Read-only staging · writeTextFile: false. Review proposed patches before applying changes.'
+        )
+      ),
+    h.div
+      .class('rw-line')
+      .children(
+        h.strong('Available commands'),
+        button(
+          h,
+          m.discovering ? 'Discovering…' : 'Discover',
+          M.DiscoverAcp(),
+          RefreshCw,
+          'secondary',
+          m.discovering
+        )
+      ),
+    allAgents(m).map(a => {
+      const probe = getProbe(m, a.id),
+        pending = m.probing.includes(a.id);
+      return h.div
+        .class('rw-provider')
+        .children(
+          h.div
+            .class('grow min-w-0')
+            .children(
+              h.strong(a.name),
+              h.small
+                .class('block break-words')
+                .children(
+                  probe?.ok
+                    ? probe.agentName + ' · ' + probe.models.length + ' models'
+                    : probe?.error || a.note
+                )
+            ),
+          a.source === 'custom' &&
+            iconButton(
+              h,
+              'Remove ' + a.name,
+              M.RemoveAgent({ id: a.id }),
+              Trash2
+            ),
+          button(
+            h,
+            pending ? 'Probing…' : 'Probe',
+            M.ProbeAcp({ id: a.id }),
+            Cpu,
+            'secondary',
+            pending || !a.available
+          ),
+          button(
+            h,
+            m.selectedAgentId === a.id ? 'Active' : 'Use',
+            M.SelectAgent({ id: a.id }),
+            m.selectedAgentId === a.id ? Check : undefined,
+            'ghost',
+            !a.available || pending || m.selectedAgentId === a.id
+          )
+        );
+    }),
+    h.hr,
+    h.strong('Custom ACP command'),
+    input(h, m, 'customName', 'Provider name'),
+    input(h, m, 'customCommand', 'Executable and arguments'),
+    button(
+      h,
+      'Add command',
+      M.AddAgent(),
+      Plus,
+      'outline',
+      !m.customName.trim() || !m.customCommand.trim()
+    )
+  );
+}
+function settings(h: H, m: AppModel) {
+  return h.div.class('rw-stack').children(
+    PreferencesPanel(h, m),
+    h.hr,
+    toggleButton(
+      h,
+      'Respect .gitignore',
+      M.ToggleGitignore(),
+      m.respectGitignore,
+      FolderOpen
+    ),
+    h.label(
+      'Ignore patterns',
+      input(h, m, 'ignoreDraft', 'Comma-separated patterns')
+    ),
+    h.label(
+      'System prompt',
+      h.textarea
+        .class('rw-field')
+        .attr('rows', '4')
+        .value(m.systemDraft)
+        .on('input', valueField('systemDraft'))
+    ),
+    h.details(
+      h.summary('Effect UI Message Log · ' + m.log.length),
+      h.div.class('rw-log').children(
+        h.p(
+          'View ' +
+            m.view +
+            ' · ' +
+            m.selectedFilePaths.length +
+            ' files · ' +
+            fmt(sumTokens(m)) +
+            ' tokens · ' +
+            m.runs.length +
+            ' live runs'
+        ),
+        m.log.map((tag, i) =>
+          h.div(String(i + 1).padStart(2, '0') + '   ' + tag)
+        )
+      )
+    ),
+    h.div
+      .class('rw-line')
+      .children(
+        button(h, m.cliStatus, M.CheckCli(), Terminal, 'secondary'),
+        m.cliStatus === 'not_installed' &&
+          button(h, 'Install CLI', M.InstallCli()),
+        button(h, 'New window', M.NewWindow())
+      ),
+    button(h, 'Save settings', M.SaveSettings(), Check, 'brand')
+  );
+}
+function deps(h: H, m: AppModel) {
+  const paths = m.deps.map(f => f.path);
+  return h.div.class('rw-stack').children(
+    !paths.length &&
+      h.p(
+        'No new dependencies found. Try selecting a source file with imports.'
+      ),
+    paths.length > 0 &&
+      h.div
+        .class('rw-line')
+        .children(
+          button(
+            h,
+            'Add all full',
+            M.AddContext({ paths, skeleton: false }),
+            Plus,
+            'outline'
+          ),
+          button(
+            h,
+            'Add all skeletons',
+            M.AddContext({ paths, skeleton: true }),
+            Plus,
+            'brand'
+          )
+        ),
+    m.deps.map(f =>
+      h.div
+        .class('rw-provider')
+        .children(
+          h.div
+            .class('min-w-0 grow break-words')
+            .children(
+              h.strong(f.relativePath),
+              h.small
+                .class('block')
+                .children(
+                  f.reason +
+                    ' · ' +
+                    f.hopDistance +
+                    ' hops · ' +
+                    fmt(f.estimatedTokens) +
+                    ' → ' +
+                    fmt(f.skeletonTokens)
+                )
+            ),
+          button(
+            h,
+            'Full',
+            M.AddContext({ paths: [f.path], skeleton: false }),
+            undefined,
+            'secondary'
+          ),
+          button(h, 'Skel', M.AddContext({ paths: [f.path], skeleton: true }))
+        )
+    )
+  );
+}
+function meta(h: H, m: AppModel) {
+  return h.div.class('rw-stack').children(
+    m.metaPrompts.map(p =>
+      h.div
+        .class('rw-line')
+        .children(
+          toggleButton(
+            h,
+            p.name,
+            M.ToggleMeta({ id: p.id }),
+            m.enabledMetaPromptIds.includes(p.id),
+            BookOpen
+          ),
+          iconButton(h, 'Remove ' + p.name, M.RemoveMeta({ id: p.id }), Trash2)
+        )
+    ),
+    h.strong('Dynamic context'),
+    h.div
+      .class('flex flex-wrap gap-2')
+      .children(
+        button(h, 'File tree', M.AddMeta({ kind: 'tree' }), Plus, 'secondary'),
+        button(h, 'Git diff', M.AddMeta({ kind: 'git' }), Plus, 'secondary'),
+        button(
+          h,
+          'Terminal output',
+          M.OpenModal({ modal: 'terminal' }),
+          Terminal,
+          'secondary'
+        )
+      ),
+    h.hr,
+    input(h, m, 'metaName', 'Rule name'),
+    h.textarea
+      .class('rw-field')
+      .attrs({
+        rows: '4',
+        placeholder: 'Instructions for every enabled prompt',
+        'aria-label': 'Meta prompt content',
+      })
+      .value(m.metaContent)
+      .on('input', valueField('metaContent')),
+    button(h, 'Add rule', M.AddMeta({ kind: 'custom' }), Plus, 'brand')
+  );
+}
+function terminal(h: H, m: AppModel) {
+  return h.div
+    .class('rw-stack')
+    .children(
+      h.p(
+        'Runs a local command in this workspace. Review the output before adding it to a prompt.'
+      ),
+      input(h, m, 'terminalCommand', 'Command').disabled(m.terminalBusy),
+      m.terminalBusy
+        ? button(h, 'Stop terminal', M.TerminalStop(), CircleStop, 'outline')
+        : button(
+            h,
+            'Run command',
+            M.RunTerminal(),
+            Terminal,
+            'secondary',
+            !m.rootPath || !m.terminalCommand.trim()
+          ),
+      h.pre.class('rw-output').children(m.terminalOutput),
+      m.terminalBusy &&
+        h.div
+          .class('rw-line')
+          .children(
+            input(h, m, 'terminalInput', 'Shell input'),
+            button(h, 'Send', M.TerminalSend())
+          ),
+      button(
+        h,
+        'Include terminal output',
+        M.AddMeta({ kind: 'terminal' }),
+        Plus,
+        'brand',
+        !m.terminalOutput
+      )
+    );
+}
+const RAIL = [
+  ['pack', 'Pack'],
+  ['patch', 'Patch'],
+  ['verify', 'Verify'],
+  ['done', 'Done'],
+] as const;
+type StepState = 'pending' | 'active' | 'done' | 'failed';
+// Map the live stage onto the four fixed rail steps.
+function stepStates(p: HarnessProgress, live: boolean): StepState[] {
+  const order: HarnessStage[] = RAIL.map(([stage]) => stage);
+  const halted = p.stage === 'failed' || p.stage === 'canceled';
+  const reached = halted
+    ? p.command
+      ? 2
+      : p.turn > 0
+        ? 1
+        : 0
+    : order.indexOf(p.stage);
+  return order.map((_, i) => {
+    if (i < reached) return 'done';
+    if (i > reached) return 'pending';
+    if (halted) return 'failed';
+    if (p.stage === 'done') return p.verified === false ? 'failed' : 'done';
+    return live ? 'active' : 'done';
+  });
+}
+function harnessRail(h: H, p: HarnessProgress, live: boolean) {
+  const states = stepStates(p, live);
+  return h.div.class('rw-harness').children(
+    h.ol
+      .class('rw-rail')
+      .attr('aria-label', 'Closed-loop progress')
+      .children(
+        RAIL.map(([stage, label], i) =>
+          h.li
+            .class('rw-rail-step')
+            .attrs({
+              'data-stage': stage,
+              'data-state': states[i],
+              ...(states[i] === 'active' ? { 'aria-current': 'step' } : {}),
+            })
+            .children(
+              stage === 'done' && p.stage === 'done' && p.verified === false
+                ? 'Failed'
+                : label
+            )
+        ),
+        p.repairStage &&
+          h.li
+            .class('rw-rail-repair')
+            .attr('title', 'Repair after ' + p.repairStage + ' failure')
+            .children('Repair')
+      ),
+    h.small
+      .class('rw-harness-metrics')
+      .children(
+        [
+          p.files ? p.files + ' files' : 'Packing…',
+          p.skeletonTokensSaved
+            ? '−' + fmt(p.skeletonTokensSaved) + ' skel'
+            : '',
+          p.turn ? 'Turn ' + p.turn + '/' + p.maxTurns : '',
+          p.command,
+        ]
+          .filter(Boolean)
+          .join(' · ')
+      ),
+    p.diagnostic &&
+      h.details
+        .class('rw-harness-diagnostic')
+        .children(
+          h.summary('Repair diagnostic · ' + (p.repairStage ?? 'verify')),
+          h.pre.class('rw-output').children(p.diagnostic.slice(-2400))
+        )
+  );
+}
+function answer(h: H, m: AppModel) {
+  const run = m.runs.find(r => r.target === 'single'),
+    s = m.single;
+  const lines = s.rawMarkdown
+    ? 1 + (s.rawMarkdown.match(/\n/g)?.length ?? 0)
+    : 0;
+  const live = !!run?.harness;
+  return h.div.class('rw-stack').children(
+    m.harness && harnessRail(h, m.harness, live),
+    h.div
+      .class('rw-line flex-wrap')
+      .children(
+        h.strong(m.singleLabel),
+        h.small(
+          `${s.elapsed}s · ${s.rawMarkdown.length} chars · ${lines} ${lines === 1 ? 'line' : 'lines'} · ${s.thought.length} thought chars`
+        )
+      ),
+    h.small(s.streamStatus),
+    s.thought &&
+      h.details(
+        h.summary('Thought stream'),
+        h.pre.class('rw-output').children(s.thought)
+      ),
+    h.pre
+      .class('rw-output')
+      .children(
+        run
+          ? s.rawMarkdown.slice(-3500) || s.thought.slice(-600)
+          : s.rawMarkdown
+      ),
+    run
+      ? button(
+          h,
+          'Cancel turn',
+          M.CancelAcpRun({ id: run.id }),
+          CircleStop,
+          'outline'
+        )
+      : h.div.class('rw-line').children(
+          button(
+            h,
+            'Copy answer',
+            M.CopyText({ text: s.rawMarkdown }),
+            Clipboard,
+            'secondary',
+            !s.rawMarkdown
+          ),
+          button(
+            h,
+            'Review as patch',
+            M.StartReviewFromMarkdown({
+              markdown: s.rawMarkdown,
+              sourceModel: m.singleLabel,
+            }),
+            Check,
+            'brand',
+            !s.rawMarkdown || m.reviewBusy
+          )
+        )
+  );
+}
+function grimoire(h: H, m: AppModel) {
+  const records = m.evo?.records ?? [],
+    query = m.evoFilter.trim().toLowerCase();
+  const results = records.filter(
+    r =>
+      (!m.evoCategory || m.evoCategory === r.kind) &&
+      [r.id, r.title, r.summary, r.kind].join(' ').toLowerCase().includes(query)
+  );
+  return h.div.class('rw-grimoire').children(
+    h.div.class('rw-line').children(
+      input(h, m, 'evoFilter', 'Search EvoKit…'),
+      picker(
+        h,
+        'Category',
+        m.evoCategory,
+        [
+          { id: '', name: 'All categories' },
+          ...unique(records.map(r => r.kind)).map(id => ({ id, name: id })),
+        ],
+        value => M.SetField({ field: 'evoCategory', value })
+      )
+    ),
+    h.div.class('rw-records').children(
+      h.div.class('rw-record-list').children(
+        !results.length &&
+          h.p(
+            records.length
+              ? 'No matching entries.'
+              : 'No EvoKit records in this workspace.'
+          ),
+        results.map(r =>
+          h.button
+            .attr(
+              'aria-pressed',
+              m.evoPath === r.relativePath ? 'true' : 'false'
+            )
+            .on('click', M.ReadEvo({ path: r.relativePath }))
+            .children(
+              h.small(r.id + ' · ' + r.kind + ' · ' + r.status),
+              h.p(r.title)
+            )
+        )
+      ),
+      h.article
+        .class('rw-markdown')
+        .children(
+          m.evoPath
+            ? m.evoText
+                .split('\n')
+                .map(line =>
+                  line.startsWith('#')
+                    ? h.h3(line.replace(/^#+\s*/, ''))
+                    : h.p(line || '\u00a0')
+                )
+            : h.p('Select an entry to read the original Markdown.')
+        )
+    )
+  );
+}
+const titles = {
+  acp: 'ACP Providers',
+  settings: 'Studio settings',
+  meta: 'Meta prompts',
+  deps: 'Summon dependencies',
+  terminal: 'Terminal',
+  answer: 'ACP response',
+  preview: 'Prompt preview',
+  evo: 'EvoKit Grimoire',
+};
+export function Modals(h: H, m: AppModel) {
+  const modal = m.modal;
+  if (!modal || modal === 'palette') return null;
+  const onEmit = {
+    RequestedOpen: () => undefined,
+    RequestedClose: () => M.CloseModal(),
+    Settled: () => undefined,
+  };
+  if (modal === 'evo' || modal === 'answer')
+    return Drawer(h, {
+      key: modal,
+      props: { open: true, swipeDirection: 'right' },
+      onEmit: { ...onEmit, Snapped: () => undefined },
+      view: d =>
+        h.div(
+          d.portal(h.div)?.children(
+            DrawerBackdrop(h, d),
+            DrawerViewport(h, d).children(
+              DrawerPopup(h, d, {
+                class:
+                  modal === 'evo' ? 'rw-grimoire-panel' : 'rw-answer-panel',
+              }).children(
+                h.div
+                  .class('rw-line p-5 border-b')
+                  .children(
+                    DrawerTitle(h, d).children(titles[modal]),
+                    iconButton(h, 'Close', M.CloseModal(), X)
+                  ),
+                d
+                  .content(h.div.class('rw-drawer-body'))
+                  .children(modal === 'evo' ? grimoire(h, m) : answer(h, m))
+              )
+            )
+          )
+        ),
+    });
+  return Dialog(h, {
+    key: modal,
+    props: { open: true },
+    onEmit,
+    view: d =>
+      h.div(
+        d.portal(h.div)?.children(
+          DialogBackdrop(h, d),
+          DialogViewport(h, d).children(
+            DialogPopup(h, d, {
+              size: modal === 'settings' ? 'default' : 'lg',
+              class: 'rw-dialog',
+            }).children(
+              DialogTitle(h, d).children(titles[modal]),
+              DialogCloseIcon(h, d),
+              h.div
+                .class('rw-dialog-body thin-scrollbar')
+                .children(
+                  modal === 'acp'
+                    ? providers(h, m)
+                    : modal === 'settings'
+                      ? settings(h, m)
+                      : modal === 'meta'
+                        ? meta(h, m)
+                        : modal === 'deps'
+                          ? deps(h, m)
+                          : modal === 'terminal'
+                            ? terminal(h, m)
+                            : h.pre.class('rw-output').children(m.preview)
+                )
+            )
+          )
+        )
+      ),
+  });
+}

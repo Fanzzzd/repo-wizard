@@ -1,5 +1,6 @@
 [package]
 name = "repo-wizard"
+default-run = "repo-wizard"
 version = "1.7.0"
 description = "A code refactoring staging area to safely and efficiently apply LLM-suggested code changes."
 authors = ["fanzzzd"]
@@ -7,17 +8,50 @@ edition = "2021"
 
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 
+[features]
+default = ["desktop"]
+desktop = [
+    "dep:tauri-build",
+    "dep:tauri",
+    "dep:tauri-plugin-fs",
+    "dep:tauri-plugin-shell",
+    "dep:tauri-plugin-dialog",
+    "dep:tauri-plugin-log",
+    "dep:tauri-plugin-clipboard-manager",
+    "dep:tauri-plugin-process",
+    "dep:tauri-plugin-http",
+    "dep:tauri-plugin-store",
+    "dep:base64",
+    "dep:crossbeam-channel",
+    "dep:tauri-plugin-os",
+    "dep:portable-pty",
+    "dep:notify",
+    "dep:notify-debouncer-full",
+    "dep:tauri-plugin-cli",
+    "dep:tauri-plugin-updater",
+    "dep:tauri-plugin-single-instance",
+]
+
 [lib]
 name = "repo_wizard"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
+[[bin]]
+name = "repo-wizard"
+path = "src/main.rs"
+required-features = ["desktop"]
+
+[[bin]]
+name = "rw"
+path = "src/bin/rw.rs"
+
 [build-dependencies]
-tauri-build = { version = "2.0.0-beta.18", features = [] }
+tauri-build = { version = "2.0.0-beta.18", features = [], optional = true }
 
 [dependencies]
-tauri = { version = "2.0.0-beta.21", features = [] }
-tauri-plugin-fs = { version = "2", features = ["watch"] }
-tauri-plugin-shell = "2"
+tauri = { version = "2.0.0-beta.21", features = [], optional = true }
+tauri-plugin-fs = { version = "2", features = ["watch"], optional = true }
+tauri-plugin-shell = { version = "2", optional = true }
 
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
@@ -25,28 +59,32 @@ serde_json = "1.0"
 anyhow = "1.0"
 thiserror = "2.0.12"
 tokio = { version = "1", features = ["full"] }
-tauri-plugin-dialog = "2"
-tauri-plugin-log = "2"
+tauri-plugin-dialog = { version = "2", optional = true }
+tauri-plugin-log = { version = "2", optional = true }
 log = "0.4"
-tauri-plugin-clipboard-manager = "2"
+tauri-plugin-clipboard-manager = { version = "2", optional = true }
 uuid = { version = "1.17.0", features = ["v4"] }
-tauri-plugin-process = "2"
-tauri-plugin-http = "2"
-tauri-plugin-store = "2"
-base64 = "0.22.1"
-crossbeam-channel = "0.5"
-tauri-plugin-os = "2"
+tauri-plugin-process = { version = "2", optional = true }
+tauri-plugin-http = { version = "2", optional = true }
+tauri-plugin-store = { version = "2", optional = true }
+base64 = { version = "0.22.1", optional = true }
+crossbeam-channel = { version = "0.5", optional = true }
+tauri-plugin-os = { version = "2", optional = true }
 once_cell = "1.19.0"
-portable-pty = "0.9.0"
+portable-pty = { version = "0.9.0", optional = true }
 nom = "8.0.0"
-notify = { version = "8.1.0", features = ["serde"] }
-notify-debouncer-full = "0.5.0"
+notify = { version = "8.1.0", features = ["serde"], optional = true }
+notify-debouncer-full = { version = "0.5.0", optional = true }
 ignore = { git = "https://github.com/Fanzzzd/ripgrep.git" }
 tempfile = "3.10.1"
 lru = "0.16.0"
+oxc_allocator = "=0.133.0"
+oxc_span = "=0.133.0"
+oxc_parser = "=0.133.0"
+oxc_codegen = "=0.133.0"
 
 
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
-tauri-plugin-cli = "2"
-tauri-plugin-updater = "2"
-tauri-plugin-single-instance = "2"
+tauri-plugin-cli = { version = "2", optional = true }
+tauri-plugin-updater = { version = "2", optional = true }
+tauri-plugin-single-instance = { version = "2", optional = true }

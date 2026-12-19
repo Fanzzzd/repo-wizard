@@ -1,12 +1,20 @@
+#[cfg(feature = "desktop")]
 mod commands;
-mod core;
-mod error;
-mod services;
-mod types;
+// entropy_meter::score_patch_entropy has a private-library dead_code
+// expectation. Its compatibility API is now reachable by the rw binary.
+#[cfg_attr(not(test), allow(unfulfilled_lint_expectations))]
+pub mod core;
+#[cfg(feature = "desktop")]
+pub mod error;
+pub mod services;
+pub mod types;
 
+#[cfg(feature = "desktop")]
 use tauri::Emitter;
+#[cfg(feature = "desktop")]
 use tauri_plugin_log::{Builder as LogBuilder, Target, TargetKind};
 
+#[cfg(feature = "desktop")]
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     #[derive(Clone, serde::Serialize)]
@@ -48,6 +56,8 @@ pub fn run() {
             commands::read_file_as_base64,
             commands::is_binary_file,
             commands::write_file_content,
+            commands::create_file_exclusive,
+            commands::delete_file_if_matches,
             commands::delete_file,
             commands::move_file,
             commands::backup_files,
@@ -68,7 +78,20 @@ pub fn run() {
             commands::install_cli_shim,
             commands::start_watching,
             commands::stop_watching,
-            commands::search_files
+            commands::search_files,
+            commands::analyze_markdown_response,
+            commands::summon_related_context,
+            commands::skeletonize_file,
+            commands::get_evokit_summary,
+            commands::cast_incantation_context,
+            commands::get_repo_constellation,
+            commands::discover_acp_agents,
+            commands::probe_acp_agent,
+            commands::run_acp_prompt,
+            commands::detect_verify_command,
+            commands::run_harness_loop,
+            commands::cancel_acp_run,
+            commands::analyze_repo_archaeology
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

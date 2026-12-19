@@ -1,7 +1,16 @@
+pub mod acp_service;
+pub mod archaeology_service;
+#[cfg(feature = "desktop")]
 pub mod cli_service;
+pub mod context_graph_service;
+pub mod evokit_service;
+#[cfg(feature = "desktop")]
 pub mod file_search_service;
 pub mod git_service;
+pub mod harness_service;
 pub mod project_service;
+#[cfg(feature = "desktop")]
 pub mod pty_service;
 pub mod review_service;
+#[cfg(feature = "desktop")]
 pub mod watcher_service;

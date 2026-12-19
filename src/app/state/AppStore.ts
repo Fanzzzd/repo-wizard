@@ -1,0 +1,775 @@
+import { Schema as S } from 'effect';
+import { getSpellById } from '#lib/spellbook';
+import type { MetaPromptDefinition } from '../../types';
+import {
+  M,
+  Preferences,
+  Project,
+  type AppMessage,
+  type AppModel,
+  type Sound,
+  type ToastItem,
+} from '../types';
+import { paletteItems } from '../components/CommandPalette';
+import {
+  ignore,
+  initialModel,
+  listFiles,
+  mergedOperations,
+  relative,
+  telemetry,
+  toggle,
+  unique,
+} from './domain';
+import * as cmd from './commands';
+import * as review from './review';
+import { updateTurn } from './turns';
+
+export interface Transition {
+  readonly model: AppModel;
+  patch: (changes: Partial<AppModel>) => void;
+  issue: (...jobs: cmd.Job[]) => void;
+  send: (message: AppMessage) => void;
+  sound: (sound: Sound, combo?: number) => void;
+  notice: (title: string, type?: ToastItem['type']) => void;
+}
+const preferences = S.decodeUnknownSync(Preferences);
+export const projectData = S.decodeUnknownSync(Project);
+const prefKeys = Object.keys(Preferences.fields) as (keyof Preferences)[];
+const projectKeys = Object.keys(Project.fields) as (keyof Project)[];
+export const projectChanged = (a: AppModel, b: AppModel) =>
+  projectKeys.some(k => a[k] !== b[k]);
+export function transition(previous: AppModel, message: AppMessage) {
+  const jobs: cmd.Job[] = [];
+  const toasts: ToastItem[] = [];
+  let model = { ...previous, serial: previous.serial + 1 };
+  const t: Transition = {
+    get model() {
+      return model;
+    },
+    patch: changes => {
+      model = { ...model, ...changes };
+    },
+    issue: (...commands) => {
+      jobs.push(...commands);
+    },
+    send: msg => {
+      if (msg._tag !== 'AcpChunk' && msg._tag !== 'TerminalChunk')
+        model = { ...model, log: [msg._tag, ...model.log.slice(0, 59)] };
+      update(t, msg);
+    },
+    sound: (sound, combo = 0) => {
+      if (model.sfxEnabled) jobs.push(cmd.PlaySound.make({ sound, combo }));
+    },
+    notice: (title, type = 'success') => {
+      toasts.push({ title, type });
+    },
+  };
+  t.send(message);
+  if (
+    message._tag === 'Initialized' ||
+    previous.dark !== model.dark ||
+    previous.theme !== model.theme ||
+    previous.sfxEnabled !== model.sfxEnabled
+  )
+    t.issue(
+      cmd.ApplyTheme.make({
+        dark: model.dark,
+        theme: model.theme,
+        sfx: model.sfxEnabled,
+      })
+    );
+  if (prefKeys.some(k => model[k] !== previous[k]))
+    t.issue(cmd.SaveSettings.make({ preferences: preferences(model) }));
+  return { model, jobs, toasts };
+}
+function update(t: Transition, msg: AppMessage) {
+  const { model: m, patch, issue, send, notice, sound } = t;
+  const {
+    rootPath,
+    serial,
+    review: session,
+    selectedFilePaths: selected,
+    skeletonFilePaths: skeleton,
+  } = m;
+  const scan = { rootPath, settings: ignore(m), version: serial };
+  const warn = (title: string) => notice(title, 'warning');
+  function contextCounts() {
+    const skel = t.model.skeletonFilePaths.length;
+    return `${t.model.selectedFilePaths.length - skel} full · ${skel} skel`;
+  }
+  function select(
+    paths: readonly string[],
+    lite: readonly string[] = skeleton
+  ) {
+    const chosen = unique(paths);
+    const set = new Set(chosen),
+      skel = unique(lite).filter(x => set.has(x));
+    patch({
+      selectedFilePaths: chosen,
+      skeletonFilePaths: skel,
+      contextVersion: serial,
+      contextPending: !!chosen.length,
+      contextBusy: false,
+      context: [],
+      selectedOnly: chosen.length > 0 && t.model.selectedOnly,
+    });
+    if (chosen.length)
+      issue(
+        cmd.ReadContext.make({
+          rootPath,
+          paths: chosen,
+          skeleton: skel,
+          version: serial,
+        })
+      );
+  }
+  switch (msg._tag) {
+    case 'Initialized':
+      patch({ ...msg.preferences });
+      if (msg.rootPath) send(M.OpenProject({ rootPath: msg.rootPath }));
+      else send(M.DiscoverAcp());
+      break;
+    case 'OpenFolder':
+      patch({ menu: null });
+      issue(cmd.OpenFolder.make());
+      break;
+    case 'OpenProject': {
+      if (m.loading) return warn('A workspace is loading.');
+      if (m.reviewBusy || session)
+        return warn('Finish the current review before changing folders.');
+      if (m.runs.length || m.preparing || m.terminalBusy)
+        return warn('Stop the active turn before changing folders.');
+      if (rootPath)
+        issue(cmd.SaveProject.make({ rootPath, data: projectData(m) }));
+      patch({
+        loading: true,
+        menu: null,
+        modal: null,
+        workspaceVersion: serial,
+        graphVersion: serial,
+        probing: [],
+      });
+      issue(
+        cmd.RefreshFiles.make({
+          ...scan,
+          rootPath: msg.rootPath,
+          restore: true,
+        })
+      );
+      break;
+    }
+    case 'FileChanged':
+      if (
+        rootPath !== msg.rootPath ||
+        m.loading ||
+        m.reviewBusy ||
+        m.contextBusy
+      )
+        return;
+      send(M.RefreshFiles());
+      break;
+    case 'RefreshFiles':
+      if (!rootPath) return send(M.OpenFolder());
+      if (m.loading) break;
+      patch({ loading: true, menu: null, graphVersion: serial });
+      issue(cmd.RefreshFiles.make({ ...scan, restore: false }));
+      break;
+    case 'LoadedWorkspace': {
+      if (msg.version !== m.graphVersion) break;
+      const files = listFiles(msg.tree),
+        valid = new Set(files);
+      if (msg.project) {
+        patch({
+          ...initialModel(),
+          ...preferences(m),
+          ...msg.project,
+          serial,
+          log: m.log,
+          rootPath: msg.rootPath,
+          workspaceVersion: m.workspaceVersion,
+          graphVersion: serial,
+          contextVersion: serial,
+          fileVersion: serial,
+          recentProjects: [
+            msg.rootPath,
+            ...m.recentProjects.filter(p => p !== msg.rootPath),
+          ].slice(0, 20),
+          expanded: (msg.tree.children ?? [])
+            .filter(x => x.name === 'src')
+            .map(x => x.path),
+          verifyCmd: '',
+          autoVerify: true,
+          harness: null,
+          pendingVerification: null,
+        });
+        send(M.DiscoverAcp());
+        issue(
+          cmd.DetectVerify.make({
+            rootPath: msg.rootPath,
+            version: m.workspaceVersion,
+          })
+        );
+      }
+      patch({ files, fileTree: msg.tree, loading: false });
+      if (t.model.selectedFilePaths.length)
+        send(M.AddContext({ paths: [], skeleton: false }));
+      if (m.activeFilePath && !msg.project) {
+        if (valid.has(m.activeFilePath)) {
+          patch({ fileVersion: serial });
+          issue(cmd.ReadFile.make({ path: m.activeFilePath, version: serial }));
+        } else send(M.CloseFile());
+      }
+      send(M.LoadConstellation());
+      break;
+    }
+    case 'VerifyDetected':
+      // Never overwrite a command the user typed while detection ran.
+      if (
+        msg.version === m.workspaceVersion &&
+        msg.rootPath === rootPath &&
+        !(m.verifyCmd ?? '').trim() &&
+        msg.command
+      )
+        patch({ verifyCmd: msg.command, autoVerify: true });
+      break;
+    case 'LoadConstellation':
+      if (rootPath && !m.loading) {
+        patch({ graphVersion: serial });
+        issue(
+          cmd.LoadConstellation.make(scan),
+          cmd.LoadArchaeology.make({ rootPath, version: serial }),
+          cmd.LoadEvoKit.make({ rootPath, version: serial })
+        );
+      }
+      break;
+    case 'LoadedConstellation':
+      if (msg.version === m.graphVersion) patch({ constellation: msg.graph });
+      break;
+    case 'LoadedArchaeology':
+      if (msg.version === m.graphVersion) patch({ archaeology: msg.data });
+      break;
+    case 'LoadedEvoKit':
+      if (msg.version === m.graphVersion) patch({ evo: msg.evo });
+      break;
+    case 'ReadEvo':
+      if (m.evo?.records.some(r => r.relativePath === msg.path)) {
+        patch({ evoPath: msg.path, evoText: '' });
+        issue(cmd.ReadEvo.make({ rootPath, path: msg.path }));
+      }
+      break;
+    case 'ReadEvoResult':
+      if (msg.path === m.evoPath) patch({ evoText: msg.text });
+      break;
+    case 'SetLens':
+      patch({ lens: msg.lens });
+      break;
+    case 'SelectStar':
+      patch({ starPath: msg.path });
+      break;
+    case 'ShuffleTarot':
+      patch({ tarotSeed: m.tarotSeed + 1 });
+      sound('summon');
+      break;
+    case 'CastTarot':
+      patch({
+        instructions: msg.instructions,
+        composerMode: msg.mode,
+        panel: 'compose',
+      });
+      send(M.AddContext({ paths: [msg.path], skeleton: false }));
+      send(M.ReadFile({ path: msg.path }));
+      notice('Reading added to your prompt');
+      sound('summon');
+      break;
+    case 'ExportTarotPoster':
+      issue(cmd.ExportTarotPoster.make({ input: msg.input }));
+      break;
+    case 'ReadFile': {
+      const path = msg.path;
+      const parts = path.split(/[\\/]/);
+      const sep = path.includes('\\') ? '\\' : '/';
+      patch({
+        view: 'workspace',
+        activeFilePath: path,
+        content: '',
+        media: null,
+        fileVersion: serial,
+        expanded: unique([
+          ...m.expanded,
+          ...parts.map((_, i) => parts.slice(0, i).join(sep)),
+        ]),
+      });
+      issue(cmd.ReadFile.make({ path, version: serial }));
+      break;
+    }
+    case 'FileLoaded':
+      if (msg.version === m.fileVersion)
+        patch({ content: msg.content, media: msg.media });
+      break;
+    case 'EditorChanged':
+      patch({ content: msg.content });
+      break;
+    case 'CloseFile':
+      patch({
+        activeFilePath: null,
+        content: '',
+        media: null,
+        fileVersion: serial,
+      });
+      break;
+    case 'ToggleFolder':
+      patch({ expanded: toggle(m.expanded, msg.path) });
+      break;
+    case 'ToggleFolderFiles': {
+      const paths = m.files.filter(
+        p => p.startsWith(msg.path + '/') || p.startsWith(msg.path + '\\')
+      );
+      const set = new Set(paths);
+      select(
+        paths.every(p => selected.includes(p))
+          ? selected.filter(p => !set.has(p))
+          : [...selected, ...paths]
+      );
+      break;
+    }
+    case 'ToggleFile':
+      select(toggle(selected, msg.path));
+      break;
+    case 'ToggleSelectedOnly':
+      patch({ selectedOnly: !m.selectedOnly, filter: '' });
+      break;
+    case 'ToggleSkeleton':
+      select([...selected, msg.path], toggle(skeleton, msg.path));
+      break;
+    case 'ClearSelection':
+      select([]);
+      break;
+    case 'AddContext': {
+      const allowed = new Set(m.files),
+        added = new Set(msg.paths);
+      const paths = [...selected, ...msg.paths].filter(p => allowed.has(p));
+      select(
+        paths,
+        msg.skeleton
+          ? [...skeleton, ...msg.paths]
+          : skeleton.filter(p => !added.has(p))
+      );
+      if (msg.paths.length) patch({ modal: null });
+      break;
+    }
+    case 'ContextLoaded': {
+      if (msg.version !== m.contextVersion) break;
+      const skipped = new Set(msg.skipped);
+      patch({ context: msg.files, contextPending: false });
+      if (skipped.size) {
+        patch({
+          selectedFilePaths: selected.filter(p => !skipped.has(p)),
+          skeletonFilePaths: skeleton.filter(p => !skipped.has(p)),
+          selectedOnly: m.selectedOnly && msg.files.length > 0,
+        });
+        warn(
+          `Skipped ${skipped.size} binary or unreadable file${skipped.size === 1 ? '' : 's'} · ${contextCounts()} in context`
+        );
+      }
+      break;
+    }
+    case 'SummonDeps':
+    case 'AutoCastContext': {
+      if (!rootPath) return send(M.OpenFolder());
+      if (m.contextPending || m.contextBusy)
+        return warn('Context is still loading.');
+      if (msg._tag === 'SummonDeps') {
+        const paths = selected.length
+          ? selected
+          : m.activeFilePath
+            ? [m.activeFilePath]
+            : [];
+        if (!paths.length)
+          return warn('Select a file to find its dependencies.');
+        issue(cmd.SummonDeps.make({ ...scan, paths }));
+      } else {
+        if (!m.instructions.trim()) {
+          patch({ view: 'workspace', panel: 'compose' });
+          return warn('Add instructions so Auto-Cast can rank relevant files.');
+        }
+        issue(cmd.AutoCastContext.make({ ...scan, prompt: m.instructions }));
+      }
+      patch({ contextVersion: serial, contextBusy: true });
+      break;
+    }
+    case 'AutoCastResult': {
+      if (msg.version !== m.contextVersion) break;
+      const full = new Set([
+        ...selected.filter(p => !skeleton.includes(p)),
+        ...msg.full,
+      ]);
+      select(
+        [...selected, ...msg.full, ...msg.skeleton],
+        [...skeleton, ...msg.skeleton].filter(p => !full.has(p))
+      );
+      patch({
+        view: 'workspace',
+        panel: 'compose',
+        selectedOnly: t.model.selectedFilePaths.length > 0,
+        filter: '',
+      });
+      if (msg.full.length + msg.skeleton.length === 0)
+        return warn('No source matches. Try a filename or symbol.');
+      const added = t.model.selectedFilePaths.length - selected.length;
+      notice(
+        `${contextCounts()} in context (+${added} summoned)` +
+          (msg.terms.length ? ' · ' + msg.terms.slice(0, 4).join(', ') : '')
+      );
+      sound('summon');
+      break;
+    }
+    case 'FoundDeps':
+      if (msg.version === m.contextVersion) {
+        patch({ deps: msg.files, contextBusy: false, modal: 'deps' });
+        sound('summon');
+      }
+      break;
+    case 'Optimize': {
+      const targets = selected.filter(p => msg.paths.includes(relative(m, p)));
+      if (msg.kind === 'optimize-order') patch({ uShapedOrdering: true });
+      else if (msg.kind === 'remove-lockfiles')
+        select(selected.filter(p => !targets.includes(p)));
+      else select(selected, [...skeleton, ...targets]);
+      break;
+    }
+    case 'SetView':
+      if (msg.view === 'review' && !session) break;
+      patch({ view: msg.view, menu: null, modal: null });
+      break;
+    case 'OpenModal':
+      patch({
+        modal: msg.modal,
+        menu: null,
+        paletteIndex: 0,
+        paletteQuery: '',
+      });
+      if (msg.modal === 'settings')
+        patch({
+          ignoreDraft: m.customIgnorePatterns,
+          systemDraft: m.customSystemPrompt,
+        });
+      if (msg.modal === 'acp' && !m.agents.length) send(M.DiscoverAcp());
+      break;
+    case 'CloseModal':
+      patch({ modal: null, menu: null });
+      break;
+    case 'Menu':
+      patch({ menu: msg.menu });
+      break;
+    case 'Panel':
+      patch({ panel: msg.panel });
+      break;
+    case 'TogglePalette':
+      send(
+        m.modal === 'palette'
+          ? M.CloseModal()
+          : M.OpenModal({ modal: 'palette' })
+      );
+      break;
+    case 'FindFile':
+      send(M.OpenModal({ modal: 'palette' }));
+      patch({ paletteQuery: '/' });
+      break;
+    case 'MovePalette': {
+      const n = paletteItems(m).length;
+      patch({ paletteIndex: n ? (m.paletteIndex + msg.delta + n) % n : 0 });
+      break;
+    }
+    case 'ChoosePalette': {
+      const item = paletteItems(m)[msg.index];
+      if (item) {
+        patch({ modal: null });
+        send(item.action);
+      }
+      break;
+    }
+    case 'SetField':
+      patch({
+        [msg.field]: msg.value,
+        ...(msg.field === 'paletteQuery' ? { paletteIndex: 0 } : {}),
+      });
+      break;
+    case 'SetTheme':
+      patch({ theme: msg.theme });
+      break;
+    case 'ToggleDark':
+      patch({ dark: !m.dark });
+      break;
+    case 'ToggleSfx':
+      patch({ sfxEnabled: !m.sfxEnabled });
+      sound('summon');
+      break;
+    case 'ToggleQuips':
+      patch({ arcaneQuipsEnabled: !m.arcaneQuipsEnabled });
+      break;
+    case 'ToggleUOrder':
+      patch({ uShapedOrdering: !m.uShapedOrdering });
+      break;
+    case 'ToggleGitignore':
+      patch({ respectGitignore: !m.respectGitignore });
+      if (rootPath) send(M.RefreshFiles());
+      break;
+    case 'SaveSettings':
+      patch({
+        customIgnorePatterns: m.ignoreDraft,
+        customSystemPrompt: m.systemDraft,
+        modal: null,
+      });
+      if (rootPath && m.ignoreDraft !== m.customIgnorePatterns)
+        send(M.RefreshFiles());
+      notice('Settings saved');
+      break;
+    case 'SetBudget':
+      patch({ contextBudgetLimit: msg.value });
+      break;
+    case 'SetFormat':
+      patch({ editFormat: msg.format });
+      break;
+    case 'SetMode':
+      patch({ composerMode: msg.mode });
+      break;
+    case 'ApplySpell': {
+      const spell = getSpellById(msg.id);
+      if (spell) {
+        patch({
+          view: 'workspace',
+          panel: 'compose',
+          menu: null,
+          instructions: spell.instructions,
+          composerMode: spell.mode,
+          editFormat: spell.recommendedFormat,
+        });
+        sound('summon');
+        notice(spell.title + ' ready');
+      }
+      break;
+    }
+    case 'RestoreHistory':
+      patch({
+        instructions:
+          m.promptHistory.find(h => h.id === msg.id)?.instructions ?? '',
+        panel: 'compose',
+      });
+      break;
+    case 'ClearHistory':
+      patch({ promptHistory: [] });
+      break;
+    case 'ToggleMeta':
+      patch({ enabledMetaPromptIds: toggle(m.enabledMetaPromptIds, msg.id) });
+      break;
+    case 'RemoveMeta':
+      patch({
+        metaPrompts: m.metaPrompts.filter(p => p.id !== msg.id),
+        enabledMetaPromptIds: m.enabledMetaPromptIds.filter(
+          id => id !== msg.id
+        ),
+      });
+      break;
+    case 'AddMeta': {
+      let id = 'meta-' + serial;
+      while (m.metaPrompts.some(x => x.id === id)) id += '-new';
+      const base = {
+        id,
+        mode: 'universal' as const,
+        promptType: 'magic' as const,
+      };
+      const def: MetaPromptDefinition =
+        msg.kind === 'tree'
+          ? {
+              ...base,
+              name: 'Repository tree',
+              content: '{FILE_TREE_CONTENT}',
+              magicType: 'file-tree',
+              fileTreeConfig: {
+                scope: 'all',
+                maxFilesPerDirectory: 35,
+                ignorePatterns: '',
+              },
+            }
+          : msg.kind === 'git'
+            ? {
+                ...base,
+                name: 'Unstaged changes',
+                content: '{GIT_DIFF_CONTENT}',
+                magicType: 'git-diff',
+                gitDiffConfig: { type: 'unstaged', hash: null },
+              }
+            : msg.kind === 'terminal'
+              ? {
+                  ...base,
+                  name: 'Terminal output',
+                  content: '{TERMINAL_COMMAND_OUTPUT}',
+                  magicType: 'terminal-command',
+                  terminalCommandConfig: {
+                    command: m.terminalCommand || 'terminal',
+                  },
+                }
+              : {
+                  ...base,
+                  name: m.metaName.trim(),
+                  content: m.metaContent,
+                  promptType: 'meta',
+                };
+      if (!def.name || !def.content.trim())
+        return warn('Enter a name and instructions.');
+      patch({
+        metaPrompts: [...m.metaPrompts, def],
+        enabledMetaPromptIds: [...m.enabledMetaPromptIds, id],
+        metaName: '',
+        metaContent: '',
+        modal: 'meta',
+      });
+      break;
+    }
+    case 'RunTerminal':
+      if (!m.terminalBusy && rootPath && m.terminalCommand.trim()) {
+        patch({ terminalBusy: true, terminalOutput: '' });
+        issue(cmd.RunTerminal.make({ rootPath, command: m.terminalCommand }));
+      }
+      break;
+    case 'TerminalChunk':
+      patch({
+        terminalOutput: m.terminalOutput + msg.text,
+        terminalBusy: !msg.done,
+      });
+      break;
+    case 'TerminalSend':
+      issue(cmd.TerminalInput.make({ text: m.terminalInput }));
+      patch({ terminalInput: '' });
+      break;
+    case 'TerminalStop':
+      issue(cmd.TerminalInput.make({ text: null }));
+      break;
+    case 'CopyText':
+      issue(cmd.CopyText.make({ text: msg.text }));
+      break;
+    case 'CheckCli':
+    case 'InstallCli':
+      issue(cmd.Cli.make({ install: msg._tag === 'InstallCli' }));
+      break;
+    case 'CliResult':
+      patch({ cliStatus: msg.status });
+      break;
+    case 'NewWindow':
+      issue(cmd.NewWindow.make());
+      break;
+    case 'StartReviewFromMarkdown':
+    case 'StartReviewFromOps': {
+      if (!rootPath) return send(M.OpenFolder());
+      if (m.loading) return warn('A workspace is loading.');
+      if (m.reviewBusy || session || m.runs.length || m.preparing)
+        return warn('Finish the current turn or review first.');
+      patch({ reviewBusy: true });
+      issue(
+        msg._tag === 'StartReviewFromOps'
+          ? review.StartReviewFromOps.make({
+              rootPath,
+              items: mergedOperations(m),
+            })
+          : review.StartReviewFromMarkdown.make({
+              rootPath,
+              markdown: msg.markdown,
+              sourceModel: msg.sourceModel,
+            })
+      );
+      break;
+    }
+    case 'ReviewReady':
+      patch({
+        review: {
+          ...msg.review,
+          harnessVerification: m.pendingVerification ?? null,
+        },
+        pendingVerification: null,
+        reviewBusy: false,
+        modal: null,
+        view: 'review',
+      });
+      notice(
+        'Review ready · ' +
+          msg.review.changes.length +
+          (msg.review.changes.length === 1 ? ' change' : ' changes')
+      );
+      break;
+    case 'SelectChange': {
+      const c = session?.changes.find(x => x.id === msg.id);
+      if (session && c && !m.reviewBusy) {
+        patch({ review: { ...session, activeId: msg.id } });
+        if (telemetry(c.operation)?.entropy?.curseLevel === 'cursed')
+          sound('curse');
+      }
+      break;
+    }
+    case 'ToggleDiff':
+      if (session)
+        patch({ review: { ...session, sideBySide: !session.sideBySide } });
+      break;
+    case 'ApplyChange':
+    case 'RevertChange':
+    case 'ApplyAllChanges':
+    case 'ResetAllChanges':
+    case 'FinishReview': {
+      if (!session || m.reviewBusy) break;
+      patch({ reviewBusy: true });
+      const args = { rootPath, session };
+      if (msg._tag === 'ApplyChange' || msg._tag === 'RevertChange')
+        issue(review[msg._tag].make({ ...args, id: msg.id }));
+      else if (msg._tag === 'FinishReview')
+        issue(review.FinishReview.make({ backupId: session.backupId }));
+      else issue(review[msg._tag].make(args));
+      break;
+    }
+    case 'ReviewUpdated':
+      patch({ review: msg.review, reviewBusy: false });
+      if (msg.review.error) notice(msg.review.error, 'error');
+      else if (msg.review.combo) {
+        sound('combo', msg.review.combo);
+        notice('Applied · ' + msg.review.combo + ' in a row');
+      } else notice('Restored from snapshot');
+      break;
+    case 'ReviewFinished':
+      patch({
+        review: null,
+        reviewBusy: false,
+        view: 'workspace',
+        legacy: '',
+        pendingVerification: null,
+      });
+      send(M.RefreshFiles());
+      break;
+    case 'Notice':
+      notice(msg.title);
+      break;
+    case 'Failed': {
+      const { scope, version } = msg;
+      if (
+        version !== undefined &&
+        version !==
+          (scope === 'context'
+            ? m.contextVersion
+            : scope === 'file'
+              ? m.fileVersion
+              : m.graphVersion)
+      )
+        break;
+      if (scope === 'workspace') patch({ loading: false });
+      if (scope === 'review')
+        patch({ reviewBusy: false, pendingVerification: null });
+      if (scope === 'context') patch({ contextBusy: false });
+      if (scope === 'prompt') patch({ preparing: null });
+      if (scope === 'terminal') patch({ terminalBusy: false });
+      if (scope === 'discover') patch({ discovering: false });
+      if (scope === 'init') send(M.DiscoverAcp());
+      notice(msg.error, 'error');
+      break;
+    }
+    default:
+      updateTurn(t, msg);
+  }
+}

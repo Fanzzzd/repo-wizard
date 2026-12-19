@@ -21,3 +21,8 @@ dist-ssr
 *.ntvs*
 *.njsproj
 *.sln
+
+# Python caches
+__pycache__/
+*.py[cod]
+.pytest_cache/

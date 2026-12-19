@@ -1,0 +1,480 @@
+import { Schema as S } from 'effect';
+import { UiSchema } from 'effect/ui';
+import type { Html } from 'effect/ui/html';
+import type {
+  AcpAgentConfig,
+  AcpDiscoveredAgent,
+  AcpProbeResult,
+  ArenaAnalysis,
+  ChangeOperation,
+  EvoProjectSummary,
+  FileNode,
+  HarnessRunResult,
+  MetaPromptDefinition,
+  RepoArchaeology,
+  RepoConstellation,
+  ReviewChange,
+  SummonedFile,
+} from '../types';
+import type { TarotPosterInput } from '#lib/poster_export';
+
+const str = S.String,
+  num = S.Number,
+  bool = S.Boolean,
+  maybe = S.NullOr(str);
+const paths = S.Array(str);
+export const ViewMode = S.Literals([
+  'workspace',
+  'constellation',
+  'tarot',
+  'arena',
+  'review',
+]);
+export type ViewMode = typeof ViewMode.Type;
+export const themes = [
+  'cornflower',
+  'ember',
+  'violet',
+  'sage',
+  'effect',
+] as const;
+export const ThemeName = S.Literals(themes);
+export type ThemeName = typeof ThemeName.Type;
+const Modal = S.Literals([
+  'palette',
+  'acp',
+  'settings',
+  'evo',
+  'deps',
+  'answer',
+  'meta',
+  'terminal',
+  'preview',
+]);
+const Mode = S.Literals(['edit', 'qa']);
+const Format = S.Literals(['whole', 'diff', 'unified']);
+const Lens = S.Literals(['gravity', 'hotspots', 'ghosts']);
+const Action = S.Literals(['single', 'duel', 'copy', 'preview', 'harness']);
+const Panel = S.Literals(['compose', 'history']);
+const Menu = S.Literals(['studio', 'spells']);
+const Fields = S.Literals([
+  'instructions',
+  'filter',
+  'legacy',
+  'paletteQuery',
+  'customName',
+  'customCommand',
+  'evoFilter',
+  'evoCategory',
+  'ignoreDraft',
+  'systemDraft',
+  'metaName',
+  'metaContent',
+  'terminalInput',
+  'terminalCommand',
+  'starSearch',
+]);
+const Sound = S.Literals(['summon', 'cast', 'victory', 'combo', 'curse']);
+export type Sound = typeof Sound.Type;
+export interface ToastItem {
+  readonly title: string;
+  readonly type: 'success' | 'info' | 'error' | 'warning';
+}
+
+// Rust DTOs are shared with the IPC client. Keep their native object shape at the UI boundary.
+const dto = <T extends object>(...keys: (keyof T)[]) =>
+  S.declare(
+    (v): v is T =>
+      v !== null &&
+      typeof v === 'object' &&
+      keys.every(k => Object.hasOwn(v, k))
+  );
+const Tree = dto<FileNode>('name', 'path', 'isDirectory');
+const Graph = dto<RepoConstellation>(
+  'nodes',
+  'edges',
+  'totalFiles',
+  'totalTokens'
+);
+const Archaeology = dto<RepoArchaeology>(
+  'hotspots',
+  'coChangePairs',
+  'forgottenTombs'
+);
+const Evo = dto<EvoProjectSummary>('records', 'counts');
+const Deps = S.Array(dto<SummonedFile>('path', 'relativePath', 'score'));
+export const Agent = dto<AcpAgentConfig>('id', 'name', 'command', 'args');
+const Agents = S.Array(
+  dto<AcpDiscoveredAgent>('id', 'name', 'command', 'args', 'available')
+);
+const Probe = dto<AcpProbeResult>('ok', 'models', 'agentName');
+const Analysis = dto<ArenaAnalysis>('operations', 'errors', 'warnings');
+const Change = dto<ReviewChange>('id', 'status', 'operation');
+export const ReviewItems = S.Array(
+  S.Struct({ operation: dto<ChangeOperation>('type'), sourceModel: str })
+);
+export const Poster = dto<TarotPosterInput>(
+  'repoName',
+  'cards',
+  'commitsScanned'
+);
+export const Ignore = S.Struct({
+  respectGitignore: bool,
+  customIgnorePatterns: str,
+});
+export const Preferences = S.Struct({
+  ...Ignore.fields,
+  theme: ThemeName,
+  dark: bool,
+  arcaneQuipsEnabled: bool,
+  sfxEnabled: bool,
+  customSystemPrompt: str,
+  editFormat: Format,
+  contextBudgetLimit: num,
+  uShapedOrdering: bool,
+  promptHistoryLimit: num,
+  recentProjects: paths,
+  customAcpAgents: S.Array(Agent),
+  metaPrompts: S.Array(
+    dto<MetaPromptDefinition>('id', 'name', 'content', 'mode', 'promptType')
+  ),
+});
+export type Preferences = typeof Preferences.Type;
+export const Project = S.Struct({
+  instructions: str,
+  composerMode: Mode,
+  selectedFilePaths: paths,
+  skeletonFilePaths: paths,
+  enabledMetaPromptIds: paths,
+  promptHistory: S.Array(
+    S.Struct({ id: str, timestamp: num, instructions: str })
+  ),
+});
+export type Project = typeof Project.Type;
+export const ContextFile = S.Struct({
+  path: str,
+  content: str,
+  isSkeleton: bool,
+  tokens: num,
+  originalTokens: num,
+});
+export type ContextFile = typeof ContextFile.Type;
+export const PromptInput = S.Struct({
+  rootPath: str,
+  fileTree: S.NullOr(Tree),
+  files: S.Array(ContextFile),
+  instructions: str,
+  composerMode: Mode,
+  customSystemPrompt: str,
+  editFormat: Format,
+  uShapedOrdering: bool,
+  metaPrompts: Preferences.fields.metaPrompts,
+  enabledMetaPromptIds: paths,
+  terminalOutput: str,
+});
+// Closed-loop runs carry their verify settings; plain ACP runs omit them.
+export const HarnessSpec = S.Struct({
+  verifyCmd: str,
+  maxTurns: num,
+  settings: Ignore,
+});
+const HarnessStage = S.Literals([
+  'pack',
+  'patch',
+  'verify',
+  'done',
+  'failed',
+  'canceled',
+]);
+export type HarnessStage = typeof HarnessStage.Type;
+export const HarnessProgress = S.Struct({
+  stage: HarnessStage,
+  turn: num,
+  maxTurns: num,
+  files: num,
+  skeletonFiles: num,
+  promptTokens: num,
+  skeletonTokensSaved: num,
+  command: str,
+  repairStage: maybe,
+  diagnostic: str,
+  verified: S.NullOr(bool),
+});
+export type HarnessProgress = typeof HarnessProgress.Type;
+export const HarnessVerification = S.Struct({
+  verified: bool,
+  verifyCmd: str,
+  verifyMs: num,
+  turns: num,
+  promptTokens: num,
+  skeletonTokensSaved: num,
+  compactOutput: str,
+});
+export type HarnessVerification = typeof HarnessVerification.Type;
+const HarnessResult = dto<HarnessRunResult>(
+  'success',
+  'verified',
+  'operations',
+  'finalMarkdown'
+);
+export const Run = S.Struct({
+  id: str,
+  target: str,
+  rootPath: str,
+  config: Agent,
+  modelId: str,
+  prompt: str,
+  mode: Mode,
+  label: str,
+  harness: S.optionalKey(HarnessSpec),
+});
+export type Run = typeof Run.Type;
+export const Frame = S.Struct({
+  rawMarkdown: str,
+  thought: str,
+  elapsed: num,
+  streamStatus: str,
+});
+export const ArenaContestant = S.Struct({
+  ...Frame.fields,
+  id: str,
+  name: str,
+  acpAgentId: str,
+  acpModelId: str,
+  error: maybe,
+  analysis: S.NullOr(Analysis),
+  isAnalyzing: bool,
+  isStreaming: bool,
+  revision: num,
+});
+export type ArenaContestantState = typeof ArenaContestant.Type;
+export const ReviewSession = S.Struct({
+  backupId: str,
+  changes: S.Array(Change),
+  activeId: str,
+  combo: num,
+  sideBySide: bool,
+  originals: S.Array(S.Tuple([str, str])),
+  error: maybe,
+  harnessVerification: S.optionalKey(S.NullOr(HarnessVerification)),
+});
+export type ReviewSessionState = typeof ReviewSession.Type;
+const Pair = S.Tuple([str, str]);
+export const AppModel = S.Struct({
+  ...Preferences.fields,
+  ...Project.fields,
+  view: ViewMode,
+  modal: S.NullOr(Modal),
+  menu: S.NullOr(Menu),
+  panel: Panel,
+  log: paths,
+  serial: num,
+  rootPath: str,
+  fileTree: S.NullOr(Tree),
+  files: paths,
+  expanded: paths,
+  filter: str,
+  activeFilePath: maybe,
+  content: str,
+  media: maybe,
+  context: S.Array(ContextFile),
+  contextPending: bool,
+  contextVersion: num,
+  fileVersion: num,
+  loading: bool,
+  workspaceVersion: num,
+  graphVersion: num,
+  deps: Deps,
+  contextBusy: bool,
+  selectedOnly: bool,
+  constellation: S.NullOr(Graph),
+  archaeology: S.NullOr(Archaeology),
+  starPath: maybe,
+  lens: Lens,
+  starSearch: str,
+  tarotSeed: num,
+  evo: S.NullOr(Evo),
+  evoFilter: str,
+  evoCategory: str,
+  evoPath: maybe,
+  evoText: str,
+  paletteQuery: str,
+  paletteIndex: num,
+  customName: str,
+  customCommand: str,
+  ignoreDraft: str,
+  systemDraft: str,
+  metaName: str,
+  metaContent: str,
+  legacy: str,
+  preview: str,
+  terminalCommand: str,
+  terminalInput: str,
+  terminalOutput: str,
+  terminalBusy: bool,
+  agents: Agents,
+  probes: S.Array(S.Tuple([str, Probe])),
+  probing: paths,
+  discovering: bool,
+  selectedAgentId: str,
+  selectedModelId: str,
+  runs: S.Array(Run),
+  preparing: S.NullOr(Action),
+  single: Frame,
+  singleLabel: str,
+  contestants: S.Array(ArenaContestant),
+  selectedWinners: S.Array(Pair),
+  arenaComparePath: maybe,
+  arenaCompareModels: S.NullOr(Pair),
+  review: S.NullOr(ReviewSession),
+  reviewBusy: bool,
+  cliStatus: str,
+  // Closed-loop harness. Optional so absent keys mean defaults:
+  // auto-verify on, two turns, no command until detection resolves.
+  verifyCmd: S.optionalKey(str),
+  autoVerify: S.optionalKey(bool),
+  maxTurns: S.optionalKey(num),
+  harness: S.optionalKey(S.NullOr(HarnessProgress)),
+  pendingVerification: S.optionalKey(S.NullOr(HarnessVerification)),
+});
+export type AppModel = typeof AppModel.Type;
+const request = { version: num };
+const id = { id: str };
+const file = { path: str };
+const operation = { id: str, revision: num };
+export const AppMessage = UiSchema.TaggedEnum({
+  Initialized: { rootPath: maybe, preferences: Preferences },
+  OpenFolder: {},
+  OpenProject: { rootPath: str },
+  LoadedWorkspace: {
+    ...request,
+    rootPath: str,
+    tree: Tree,
+    project: S.NullOr(Project),
+  },
+  RefreshFiles: {},
+  FileChanged: { rootPath: str },
+  ReadFile: file,
+  FileLoaded: { ...request, content: str, media: maybe },
+  EditorChanged: { content: str },
+  CloseFile: {},
+  ToggleFolder: file,
+  ToggleFile: file,
+  ToggleFolderFiles: file,
+  ToggleSkeleton: file,
+  ClearSelection: {},
+  ToggleSelectedOnly: {},
+  AddContext: { paths, skeleton: bool },
+  ContextLoaded: { ...request, files: S.Array(ContextFile), skipped: paths },
+  AutoCastContext: {},
+  AutoCastResult: { ...request, full: paths, skeleton: paths, terms: paths },
+  SummonDeps: {},
+  FoundDeps: { ...request, files: Deps },
+  Optimize: { kind: str, paths },
+  LoadConstellation: {},
+  LoadedConstellation: { ...request, graph: Graph },
+  LoadedArchaeology: { ...request, data: Archaeology },
+  SetLens: { lens: Lens },
+  SelectStar: { path: maybe },
+  ShuffleTarot: {},
+  CastTarot: { ...file, instructions: str, mode: Mode },
+  ExportTarotPoster: { input: Poster },
+  LoadedEvoKit: { ...request, evo: Evo },
+  ReadEvo: file,
+  ReadEvoResult: { ...file, text: str },
+  SetView: { view: ViewMode },
+  TogglePalette: {},
+  FindFile: {},
+  MovePalette: { delta: num },
+  ChoosePalette: { index: num },
+  OpenModal: { modal: Modal },
+  CloseModal: {},
+  Menu: { menu: S.NullOr(Menu) },
+  Panel: { panel: Panel },
+  SetField: { field: Fields, value: str },
+  SetTheme: { theme: ThemeName },
+  ToggleDark: {},
+  ToggleQuips: {},
+  ToggleSfx: {},
+  ToggleUOrder: {},
+  ToggleGitignore: {},
+  SaveSettings: {},
+  SetBudget: { value: num },
+  SetFormat: { format: Format },
+  SetMode: { mode: Mode },
+  ApplySpell: id,
+  RestoreHistory: id,
+  ClearHistory: {},
+  ToggleMeta: id,
+  AddMeta: { kind: str },
+  RemoveMeta: id,
+  CopyPrompt: {},
+  PreviewPrompt: {},
+  CopyText: { text: str },
+  RunTerminal: {},
+  TerminalChunk: { text: str, done: bool },
+  TerminalSend: {},
+  TerminalStop: {},
+  CheckCli: {},
+  InstallCli: {},
+  CliResult: { status: str },
+  NewWindow: {},
+  DiscoverAcp: {},
+  Discovered: { agents: Agents },
+  ProbeAcp: id,
+  Probed: { ...id, ...request, probe: Probe },
+  SelectAgent: id,
+  SelectModel: id,
+  AddAgent: {},
+  RemoveAgent: id,
+  RunAcpSingle: {},
+  RunAcpDuel: {},
+  CancelAcpRun: id,
+  VerifyDetected: { ...request, rootPath: str, command: maybe },
+  SetVerifyCmd: { value: str },
+  ToggleAutoVerify: {},
+  SetMaxTurns: { value: num },
+  HarnessProgressed: { ...id, progress: HarnessProgress },
+  HarnessDone: {
+    ...id,
+    frame: Frame,
+    result: S.NullOr(HarnessResult),
+    error: maybe,
+  },
+  Prepared: { action: Action, prompt: str, time: num },
+  AcpChunk: { ...id, frame: Frame },
+  AcpDone: { ...id, frame: Frame, error: maybe },
+  AddContestant: {},
+  RemoveContestant: id,
+  ResetArena: {},
+  SetContestant: {
+    ...id,
+    field: S.Literals(['name', 'rawMarkdown', 'acpAgentId', 'acpModelId']),
+    value: str,
+  },
+  AnalyzeArenaMarkdown: id,
+  Analyzed: { ...operation, analysis: Analysis },
+  AnalysisFailed: { ...operation, error: str },
+  PickWinner: { ...file, ...id },
+  PickAll: id,
+  AutoPick: {},
+  OpenArenaCompare: { ...file, models: Pair },
+  CloseArenaCompare: {},
+  StartReviewFromMarkdown: { markdown: str, sourceModel: str },
+  StartReviewFromOps: {},
+  ReviewReady: { review: ReviewSession },
+  SelectChange: id,
+  ToggleDiff: {},
+  ApplyChange: id,
+  RevertChange: id,
+  ApplyAllChanges: {},
+  ResetAllChanges: {},
+  FinishReview: {},
+  ReviewUpdated: { review: ReviewSession },
+  ReviewFinished: {},
+  Notice: { title: str },
+  Failed: { scope: str, error: str, version: S.optionalKey(num) },
+});
+export type AppMessage = typeof AppMessage.Type;
+export type H = Html.H<AppMessage>;
+export const M = AppMessage;
