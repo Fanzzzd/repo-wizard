@@ -1466,12 +1466,14 @@ describe('UX Craft, State Reliability & Demo Mode', () => {
     'guards Escape from closing FileViewer when focus is inside an input or Monaco editor',
     () =>
       Effect.gen(function* () {
+        yield* Effect.promise(() => import('#lib/demo_workspace'));
         const play = yield* HtmlPlay.make(App, {});
         // Open FileViewer by clicking a file after loading demo workspace.
         const demoBtn = HtmlLocator.role('button', {
           name: 'Load Interactive Demo',
         });
         yield* play.click(demoBtn);
+        yield* Effect.promise(() => new Promise(r => setTimeout(r, 15)));
         const pkgBtn = HtmlLocator.role('button', { name: 'package.json' });
         yield* play.expect(pkgBtn).toExist();
         yield* play.click(pkgBtn);
