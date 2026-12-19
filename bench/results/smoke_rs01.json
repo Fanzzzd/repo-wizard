@@ -1,0 +1,100 @@
+{
+  "agent": "opencode",
+  "budget": 8000,
+  "model": "opencode/deepseek-v4.1-flash-free",
+  "results": [
+    {
+      "apply_ok": true,
+      "error": null,
+      "first_try_apply_ok": true,
+      "full_fixture_tokens": 16482,
+      "mode": "naive-full",
+      "pack_ms": 8,
+      "prompt_tokens": 8323,
+      "resolved": true,
+      "skeleton_saved_tokens": 0,
+      "task_id": "rs-01-ringbuf-wrap",
+      "total_tokens": 11498,
+      "turns": 1,
+      "verify_ms": 0,
+      "wall_ms": 17361
+    },
+    {
+      "apply_ok": true,
+      "error": null,
+      "first_try_apply_ok": true,
+      "full_fixture_tokens": 16482,
+      "mode": "rw-oneshot",
+      "pack_ms": 10,
+      "prompt_tokens": 6808,
+      "resolved": true,
+      "skeleton_saved_tokens": 1204,
+      "task_id": "rs-01-ringbuf-wrap",
+      "total_tokens": 12559,
+      "turns": 1,
+      "verify_ms": 0,
+      "wall_ms": 34134
+    },
+    {
+      "apply_ok": true,
+      "error": null,
+      "first_try_apply_ok": true,
+      "full_fixture_tokens": 16482,
+      "mode": "rw-loop",
+      "pack_ms": 11,
+      "prompt_tokens": 6815,
+      "resolved": true,
+      "skeleton_saved_tokens": 1204,
+      "task_id": "rs-01-ringbuf-wrap",
+      "total_tokens": 12827,
+      "turns": 1,
+      "verify_ms": 955,
+      "wall_ms": 32348
+    }
+  ],
+  "suite": "bench/tasks.jsonl",
+  "summary": [
+    {
+      "composite": 78.55325,
+      "first_try_apply": 100.0,
+      "mean_turns": 1.0,
+      "median_ms": 17361.0,
+      "median_prompt_tokens": 8323.0,
+      "median_tokens": 11498.0,
+      "mode": "naive-full",
+      "resolved": 1,
+      "resolved_rate": 100.0,
+      "speed_score": 85.5325,
+      "token_eff": 0.0,
+      "total": 1
+    },
+    {
+      "composite": 77.1555,
+      "first_try_apply": 100.0,
+      "mean_turns": 1.0,
+      "median_ms": 34134.0,
+      "median_prompt_tokens": 6808.0,
+      "median_tokens": 12559.0,
+      "mode": "rw-oneshot",
+      "resolved": 1,
+      "resolved_rate": 100.0,
+      "speed_score": 71.555,
+      "token_eff": 0.0,
+      "total": 1
+    },
+    {
+      "composite": 77.30433333333333,
+      "first_try_apply": 100.0,
+      "mean_turns": 1.0,
+      "median_ms": 32348.0,
+      "median_prompt_tokens": 6815.0,
+      "median_tokens": 12827.0,
+      "mode": "rw-loop",
+      "resolved": 1,
+      "resolved_rate": 100.0,
+      "speed_score": 73.04333333333332,
+      "token_eff": 0.0,
+      "total": 1
+    }
+  ]
+}

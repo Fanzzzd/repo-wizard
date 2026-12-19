@@ -1,0 +1,11 @@
+[package]
+name = "invoice_currency"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[profile.test]
+debug = 0
+
+[lib]
+doctest = false

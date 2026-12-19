@@ -1,0 +1,5 @@
+{
+  "name": "rate-limiter",
+  "private": true,
+  "type": "module"
+}
