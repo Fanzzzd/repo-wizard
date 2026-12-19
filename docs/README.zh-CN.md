@@ -1,103 +1,149 @@
 [Read in English](../README.md)
 
 <div align="center">
-  <img src="assets/banner.png" alt="Repo Wizard Logo">
-  <h1>Repo Wizard</h1>
+  <img src="assets/banner.png" alt="Repo Wizard" width="100%">
 </div>
 
 <div align="center">
+  <br>
   <a href="https://github.com/Fanzzzd/repo-wizard/releases/latest">
-    <img src="https://img.shields.io/github/v/release/Fanzzzd/repo-wizard?display_name=tag&sort=semver" alt="Latest release">
+    <img src="https://img.shields.io/github/v/release/Fanzzzd/repo-wizard?display_name=tag&sort=semver&style=flat-square" alt="Latest release">
   </a>
   <a href="https://github.com/Fanzzzd/repo-wizard/releases/latest">
-    <img src="https://img.shields.io/github/downloads/Fanzzzd/repo-wizard/total.svg" alt="Total downloads">
+    <img src="https://img.shields.io/github/downloads/Fanzzzd/repo-wizard/total.svg?style=flat-square" alt="Total downloads">
   </a>
+  <a href="../LICENSE">
+    <img src="https://img.shields.io/badge/license-Apache--2.0-blue?style=flat-square" alt="Apache-2.0 License">
+  </a>
+  <br><br>
+  <a href="../README.md">English</a> ·
+  <a href="./BENCHMARKS.md">评测报告 (N=76)</a> ·
+  <a href="./CONTRIBUTING.zh-CN.md">贡献指南</a> ·
+  <a href="./OSS_LAUNCH_KIT.md">发布素材</a>
 </div>
 
 <br>
 
-> [!NOTE]
-> 本项目正在活跃开发中，欢迎提交 Issue 和 Pull Request！
+Repo Wizard 是一套共用同一 Rust 内核的 **Tauri v2 + Effect UI 桌面审查工作台** 与 **独立无界面 Rust 编码命令行 (`rw`)**。
 
----
+日常用 AI 改代码常碰到两种卡点：在聊天窗口手动来回复制代码块容易贴错漏贴，放手让全自动 Agent 自己跑又常常在首轮翻半天目录、反复发送冗长搜索路径，甚至顺手把工作区改乱。Repo Wizard 把两类高频工作流拆开并做实：
 
-## 下载
+1. **Observatory 桌面工作台 (Tauri v2 + 纯 Effect UI)**：通过原生 JSON-RPC 2.0 ACP 客户端连接本机代理并默认启用只读暂存 (`writeTextFile: false`)，借助 BM25 + PageRank 与结构骨架打包上下文，在 Patch Arena 并行对比多个模型的补丁，最后在 Monaco 并排 Diff 视图中按风险顺序逐项审查并原子应用或回滚。
+2. **独立 `rw` Rust 命令行 (`--no-default-features --bin rw`)**：面向终端闭环编码任务，收口为 `inspect / edit / verify` 三个固定工具，结合 43 ms 中位耗时的首轮源码优先打包、无损同文件搜索分组、9 框架失败诊断保留与高连续性 KV 前缀缓存。
 
-您可以从 GitHub releases 页面下载适用于 macOS、Windows 和 Linux 的最新版本。
+## 下载与免安装预览
 
-<div align="center">
-  <a href="https://github.com/Fanzzzd/repo-wizard/releases/latest"><img alt="Download for macOS" src="https://img.shields.io/badge/Download%20for-macOS-blue?logo=apple&style=for-the-badge"></a>
-  <a href="https://github.com/Fanzzzd/repo-wizard/releases/latest"><img alt="Download for Windows" src="https://img.shields.io/badge/Download%20for-Windows-blue?logo=windows11&style=for-the-badge"></a>
-  <a href="https://github.com/Fanzzzd/repo-wizard/releases/latest"><img alt="Download for Linux" src="https://img.shields.io/badge/Download%20for-Linux-blue?logo=linux&style=for-the-badge"></a>
-</div>
-<br>
-
-在应用AI生成的代码变更时，传统的手动复制粘贴方式往往效率低下且容易出错。Repo Wizard作为专业的AI编程助手，能够安全高效地实现AI建议与本地代码库的无缝对接。
-
-它能助你使用任何语言模型，将建议的复杂、跨文件的代码变更，以完全可控、可审查的方式应用到项目中。
-
-## 为什么选择 Repo Wizard？而不是AI Agent
-
-与那些如同黑盒的全自动 AI 代理不同，Repo Wizard 将控制权牢牢交还给你。Repo Wizard 信奉 Human-in-the-Loop的哲学，掌控权应该交给用户而不是 AI。
-
--   **完全控制**：你来决定哪些文件提供上下文，你来撰写指令，你也来审查每一处变更。
--   **深度理解**：Side-by-side 的对比视图确保你能清晰理解每一行改动带来的影响。
--   **超高效率**：跟一次只能应用一种修改对比，Repo Wizard 可以帮你向语言模型一次发送多个更改。你可以发出多条相同的提示，快速生成应用对比结果，又或者同时进行多种不同的修改。而不是干等agent生成一个又一个更改，发现问题就只能从头再来。
-
-## 快速上手与核心工作流
-
-只需几分钟，你就能将一个想法变成实际提交的代码。
-
-**1. 加载项目 & 构建上下文**
-打开你的本地项目，文件树会立即呈现。勾选你希望作为上下文提供的文件。
+macOS、Windows、Linux 桌面安装包与独立 `rw` CLI 压缩包统一发布在 [GitHub Releases](https://github.com/Fanzzzd/repo-wizard/releases/latest)。
 
 <div align="center">
-  <img src="./assets/step1.png">
+  <a href="https://github.com/Fanzzzd/repo-wizard/releases/latest"><img alt="Download for macOS" src="https://img.shields.io/badge/Download-macOS-18181b?logo=apple&style=for-the-badge"></a>
+  <a href="https://github.com/Fanzzzd/repo-wizard/releases/latest"><img alt="Download for Windows" src="https://img.shields.io/badge/Download-Windows-18181b?logo=windows11&style=for-the-badge"></a>
+  <a href="https://github.com/Fanzzzd/repo-wizard/releases/latest"><img alt="Download for Linux" src="https://img.shields.io/badge/Download-Linux-18181b?logo=linux&style=for-the-badge"></a>
 </div>
 
-**2. 撰写指令 & 生成提示**
-在“编排”面板中，撰写详细的指令。Repo Wizard 会将你的指令、所选文件的内容以及任何“元提示”（如文件树、格式化规则）组合成一个优化过的、单一的提示。点击“生成并复制提示”。
+无需安装桌面端，可在普通浏览器中直接体验内置交互式 Demo：
+
+```bash
+pnpm install && pnpm web:dev
+# 浏览器打开 http://localhost:1420/?demo=1
+```
+
+## 实测评测 (`rw v13` 对照原版代理)
+
+在同一台机器、网络隔离容器和同一模型 (`gpt-6.3-astra medium`) 下，我们将单个冻结的 `rw v13` 静态二进制 (`9c7265f8`) 与未修改的原版代理 (`codex` + `codex-code-mode-host`) 做了 76 题配对对照。题集覆盖 24 题基础编程基准与 52 个互不重叠的 2026 真实开源仓库 PR，其中 30 个 Python 仓库完全留作零重叠盲测，所有补丁均通过双次独立复验 (`304/304` 一致)。
 
 <div align="center">
-  <img src="./assets/step2.png">
+  <img src="assets/benchmark-v13.svg" alt="Repo Wizard v13 评测对比图" width="100%">
 </div>
 
-**3. 获取 AI 建议**
-将生成的提示粘贴到你喜欢的 LLM 中（请参考下方的[模型建议](#获得最佳结果的技巧)）。然后，复制模型返回的完整 Markdown 响应。
+| 评测切片 (`gpt-6.3-astra medium`) | 题数 N | `rw v13` 解出 | `stock` 解出 | 总 Token 变化 | 官方费率 USD (`$8/$0.40/$40`) | `p90` 墙钟耗时 |
+|---|---:|---:|---:|---|---|---|
+| **Grand Portfolio 全量** | **76** | **62/76 (81.6%)** | 60/76 (78.9%) | **-59.4%** (`[0.340, 0.486]`) | **-33.4%** (`$14.48` vs `$21.73`) | **-27.0%** (`114.3s` vs `156.6s`) |
+| **全部 2026 真实仓库 (Tier 2)** | **52** | **38/52 (73.1%)** | 36/52 (69.2%) | **-60.5%** (`[0.326, 0.478]`) | **-34.2%** (`$12.00` vs `$18.23`) | **-31.8%** (`120.7s` vs `177.0s`) |
+| **零重叠盲测集 (Batch B + C)** | **30** | **22/30 (73.3%)** | 22/30 (73.3%) | **-62.2%** (`[0.278, 0.516]`) | **-34.4%** (`$6.68` vs `$10.17`) | **-29.1%** (`118.6s` vs `167.3s`) |
 
-**4. 粘贴、审查与应用**
-将响应粘贴回 Repo Wizard。它会自动解析响应内容，并生成一个待处理的变更列表。
-- 在并排差异视图中检查每一处变更。
-- 批准你喜欢的变更，拒绝不想要的。
-- 当你满意后，点击“完成审查”，所有已批准的变更就会被原子化地应用到你的本地文件中。
+**30 个盲测仓库上的机制遥测**：
+- 首轮源码优先打包中位耗时 `43 ms` (最大 `118 ms`)，`19/30` 在 Turn 0 直接命中真实目标生产文件 (`16/30` 排在首位)。
+- 同文件无损搜索分组在 `157/166` 次搜索 (100% 非空命中) 中生效，离线统计净省 `56,562` tokens (`-43.6%`)，零路径误判。
+- 全部 `243/243` 次续轮保持 KV 前缀缓存连续 (先前输入复用中位数 `99.97%`，零断层)。
+
+**数据与统计边界**：全量 `N=76` 通过 Tango 95% 3pp 非劣效下界 (`-2.31pp >= -3.0pp`)，但未修改的自动评分脚本判定为 `TIE_INCONCLUSIVE`，因为全题中位延迟比值 (`0.837`) 的 95% 置信区间上界为 `1.048`，高于规则上限 `0.90` (共同解出题中位延迟为 `-15.0%`，CI `[0.718, 0.946]`)。单独 `N=30` 盲测样本量不足以确立 3pp 非劣效 (`[-11.35pp, +11.35pp]`)，且两道净胜题均位于 22 个开发集仓库中 (其中一题对照组触及了 150 万 token 共享上限)。完整数据、敏感性检验与复现命令见 [docs/BENCHMARKS.md](./BENCHMARKS.md)。
+
+## Observatory 桌面工作台
+
+### 1. 工作区、自动上下文打包与 `Run & Verify` 闭环
+打开本地仓库后，可手动勾选文件或启用 **Auto-Cast Context** (BM25 + PageRank + AST 骨架压缩)，直连本机已发现的 ACP 代理 (`opencode acp`、`claude-agent-acp`、`codex-acp`、`gemini --experimental-acp`、`goose acp` 或自定义 stdio 命令)，在右侧面板实时查看阶段进度、验证命令与 token 统计。
 
 <div align="center">
-  <img src="./assets/step4.png">
+  <img src="assets/step1.png" alt="Repo Wizard 工作区与 Harness v13 面板" width="100%">
 </div>
 
-## 获得最佳结果的技巧
+### 2. 仓库星图与 Git 共变更耦合
+基于导入引用引力与 Git 历史共变更概率 (`P(B|A)`) 绘制代码依赖图，支持键盘焦点导航、无遮挡标签排布、热点高亮，以及一键召回历史高频联动文件。
 
-输出质量在很大程度上取决于你使用的模型。以下是我们根据经验得出的一些建议：
+<div align="center">
+  <img src="assets/step2.png" alt="Repo Constellation 仓库星图" width="100%">
+</div>
 
--   **强烈推荐：Gemini 2.5 Pro**。通过 [Google AI Studio](https://aistudio.google.com/) 使用，并将“思考预算”设置为最大时，它的表现非常出色，尤其擅长处理大型代码库和复杂的多文件变更。
--   **多模型策略**：由于 Repo Wizard 与模型无关，你可以将同一个提示发送给多个模型（例如 Gemini, Claude, GPT-4），然后将每个模型的响应都粘贴回来。应用会为每个响应创建独立的审查会话，让你能轻松对比它们的方案，并选择最佳的一个。
--   **浏览器加成**: 为了获得更好的多模型工作流，可以考虑使用支持分屏视图的浏览器（如 Arc和Zen）或搭配平铺式窗口管理器。这能让在同一个标签页中并排查看多个 LLM，从而轻松地将提示一次性发送给所有模型。
+### 3. 多模型 Patch Arena (并行盲审与 A-vs-B 对比)
+把同一条指令同时发给多个本地 ACP 模型，强制只读暂存，通过语言规范化哈希聚合完全一致的修改 (`Consensus N/N`)，对存在分歧的文件直接打开 Monaco A-vs-B 差异视图，按文件挑出最优方案送入统一审查。
 
-## 来自开发者的一些话
+<div align="center">
+  <img src="assets/step3-arena.png" alt="多模型 Patch Arena 对比" width="100%">
+</div>
 
-Repo Wizard 的开发源于我个人的开发需求，并在一个相当快的节奏下开发完成，其中也大量借助了 AI 辅助编码。这意味着：
+### 4. 风险优先原子 Diff 审查与本地交叉熵辅助
+补丁引擎按精确匹配 -> 缩进归一化 -> 严格阈值的模糊匹配四级解析，默认按风险从高到低排序，展示捕获的测试验证摘要、快捷键 (`j/k/a/r/d`) 与留一法 3-gram 交叉熵指标，并在写盘前自动创建逐文件备份，随时原子回滚。
 
--   **平台稳定性**：我主要在 macOS 上开发。虽然也在 Windows 上进行过测试，但你在 Windows 或 Linux 上使用时可能会遇到更多未预料的 Bug。如果遇到问题，请务必**提交一个 Issue**！我会尽快修复它们。
--   **欢迎帮助**：目前这主要是一个个人项目，但我正考虑在未来申请一个专门的 GitHub 组织来迁移他。如果你对这个项目感兴趣，请考虑做出贡献！请查阅我们的[贡献指南](../CONTRIBUTING.md)。
+<div align="center">
+  <img src="assets/step4.png" alt="风险优先 Monaco Diff 审查" width="100%">
+</div>
 
-> [!WARNING]
-> **请务必、一定、千万要备份你的代码！**
-> 在深入使用 Repo Wizard 之前，请使用 Git 或直接复制你的项目到一个安全的地方。虽然我没遇到过它搞砸代码库的情况，但谁也无法预料奇怪的 Bug 何时出现。你的代码非常宝贵——请保护好它。
+### 5. Git 历史考古与 5 套暗/亮双色无障碍主题
+扫描提交记录提炼高频改动热点、核心依赖枢纽与长期沉睡模块，支持一键导出 1200x630 矢量海报，并提供 5 套通过 WCAG 对比度核验的暗色与亮色主题 (`Cornflower`、`Ember`、`Sage`、`Violet`、`Effect`)。
+
+<div align="center">
+  <img src="assets/step5-tarot-light.png" alt="Repo Tarot 亮色 Ember 主题" width="100%">
+</div>
+
+## 独立 `rw` 命令行
+
+不依赖任何桌面 WebView 库即可编译独立的 Rust 可执行文件：
+
+```bash
+cargo build --manifest-path src-tauri/Cargo.toml --release --no-default-features --bin rw
+```
+
+常用命令：
+
+```bash
+# 只读查看版本、Git 状态与本机可用 ACP 代理 (不触发模型调用，不泄露环境变量)
+rw --version
+rw doctor --json
+
+# 按任务描述将最相关的生产代码与骨架打包为有界 JSON
+rw pack "Fix snapshot rollback error propagation in harness.rs" --repo . --budget 4800
+
+# 在本地仓库运行带自动验证的闭环修复
+rw run "Fix snapshot rollback error propagation" --repo . --verify "cargo test" --max-turns 2
+
+# 运行离线 Rust 补丁匹配与上下文打包微基准
+rw bench micro
+```
+
+提示词若以 `-` 开头，可用 `--` 分隔 (`rw run -- -literal prompt`)；所有子命令的 `-h` / `--help` 均无副作用。
 
 ## 技术栈
 
--   **核心**: Rust, Tauri
--   **前端**: React, TypeScript, Vite
--   **状态管理**: Zustand
--   **UI**: TailwindCSS, Lucide Icons, React Resizable Panels
--   **代码/Diff查看器**: Monaco Editor
+- **核心与 CLI**：Rust、Tauri v2、Tokio、`oxc_parser`、原生 JSON-RPC 2.0 ACP 客户端、4 级补丁引擎
+- **前端界面**：纯 Effect UI (`effect@4.2.1`，无 React / Zustand)、TypeScript、Tailwind CSS v4、Vite 6
+- **代码对比**：裁剪后的 Monaco `editor.api` + Monarch 语法高亮 (移除无用语言 IntelliSense Worker，产物体积缩减 78%)
+- **自动化验证**：Vitest + `@effect/vitest` (85 项 UI 单测)、Cargo Test + Clippy (247 项库单测 + 7 项 `rw` CLI 单测)、4 套 Python 评测单测 (130 项)
+
+## 安全提示
+
+Repo Wizard 在应用修改前会自动为受影响文件创建独立备份，并对 ACP 代理默认启用只读暂存 (`writeTextFile: false`)，确保所有改动在人工确认后才落盘。在大型仓库执行自动验证或批量重构前，仍建议保持工作区处于 Git 版本控制之下。
+
+## 开源协议
+
+基于 [Apache-2.0 License](../LICENSE) 开源。安全漏洞反馈流程见 [SECURITY.md](../SECURITY.md)，本地开发与提交规范见 [贡献指南](./CONTRIBUTING.zh-CN.md)。

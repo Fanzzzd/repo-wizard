@@ -2,73 +2,80 @@
 
 # 为 Repo Wizard 做出贡献
 
-首先，非常感谢你考虑为 Repo Wizard 做出贡献！正是因为有你这样的人，开源社区才能如此伟大。
+欢迎针对桌面端界面 (`src/`)、Rust 后端与独立 `rw` 命令行 (`src-tauri/`)、评测框架 (`bench/`) 以及文档 (`docs/`) 提交 Issue 和 Pull Request。
 
-这个项目有点像一个“赶工之作”，它源于我个人的需求，并在 AI 的大量帮助下快速构建而成。这意味着贡献流程可能还不够完美，但你的帮助可以让它变得更好！
+## 环境要求
 
-## 如何贡献
+- **Node.js 22+** 与 **pnpm 10+**
+- **Rust stable** (`cargo`, `rustfmt`, `clippy`)
+- **Python 3.11+** (仅运行离线 `bench/` 单元测试时需要)
+- **系统 WebView 依赖** (仅构建 Tauri 桌面端时需要；使用 `--no-default-features` 构建无界面 `rw` CLI 无需 GUI 依赖)：
+  - macOS：Xcode Command Line Tools
+  - Linux (Ubuntu/Debian)：`libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf`
+  - Windows：WebView2 与 Visual Studio C++ Build Tools
 
-有很多方式可以帮助我们：
+## 本地开发
 
--   **报告 Bug**：这非常有帮助，特别是如果你在使用 **Windows 或 Linux**。由于本应用主要在 macOS 上开发，你为其他平台提交的 Bug 报告尤为宝贵。请在 Issue 中提供尽可能详细的信息。
--   **建议新功能**：有让 Repo Wizard 变得更好的想法吗？欢迎创建一个 Issue 来发起讨论。
--   **改进代码**：发现了一些看起来很“奇特”的 AI 生成代码，可以被重构？想要提升性能或修复一个 Bug？欢迎直接提交 Pull Request。
--   **改进文档**：如果你发现文档中有不清晰或不完整的地方，也欢迎提交 PR！
+```bash
+# 安装前端依赖
+pnpm install
 
-## 开发工作流
+# 启动 Tauri 桌面端开发模式
+pnpm dev
 
-如果你希望提交 Pull Request，请遵循以下步骤。
+# 在普通浏览器中预览交互式 Demo (无需启动 Tauri)
+pnpm web:dev
+# 浏览器打开 http://localhost:1420/?demo=1
 
-1.  **Fork & Clone**: 在 GitHub 上 Fork 本仓库，然后将你的 Fork 克隆到本地。
-2.  **创建分支**: 所有新功能和修复都应基于 `next` 分支。请从 `next` 分支创建你的特性分支 (`git checkout -b my-awesome-feature origin/next`)。
-3.  **编码**: 进行你的代码修改。
-4.  **遵循提交规范**: 这是自动化发布流程的关键。你的提交信息**必须**遵循 [**Conventional Commits**](https://www.conventionalcommits.org/zh-hans/v1.0.0/) 规范。
-    *   `feat: ...` 用于新功能 (将触发 MINOR 版本更新, e.g., `1.2.3` -> `1.3.0`)。
-    *   `fix: ...` 用于修复 Bug (将触发 PATCH 版本更新, e.g., `1.2.3` -> `1.2.4`)。
-    *   `docs:`, `style:`, `refactor:`, `perf:`, `test:`, `chore:` 用于其他不会直接影响用户的功能性变更。
-    *   要进行重大变更 (Breaking Change)，请在提交信息的页脚部分添加 `BREAKING CHANGE: <description>`，这将触发 MAJOR 版本更新 (`1.2.3` -> `2.0.0`)。
-5.  **推送**: 将你的特性分支推送到你的 Fork 仓库。
-6.  **发起 Pull Request**: 从你的特性分支向原始仓库的 `next` 分支发起一个 Pull Request。请确保你的 PR 标题和描述清晰。
+# 构建并运行无桌面依赖的独立 rw CLI
+cargo run --manifest-path src-tauri/Cargo.toml --release --no-default-features --bin rw -- --help
+```
 
-## 版本发布工作流 (针对维护者)
+## 提交前自检
 
-我们的发布流程是全自动的，基于 `main` 和 `next` 双分支策略，由 [semantic-release](https://github.com/semantic-release/semantic-release) 驱动。
+发起 PR 前请确认以下检查全部通过：
 
-#### 1. 日常开发与预发布 (在 `next` 分支)
+```bash
+# 前端格式、类型检查、单测与生产构建
+pnpm fmt:check
+pnpm check:web
+pnpm test:ui
+pnpm web:build
 
-- **合并 PR**: 维护者的主要工作是审查 Pull Request，并将其合并到 `next` 分支。
-- **自动预发布**: 一旦代码合并到 `next`，GitHub Actions 会自动触发一个预发布版本（例如 `v1.2.3-next.1`）。这个版本会包含所有构建产物，可用于内部测试和验证。
+# Rust 格式、Clippy、独立 rw 单测与全量库单测
+cargo fmt --manifest-path src-tauri/Cargo.toml --check
+cargo clippy --manifest-path src-tauri/Cargo.toml --release --all-targets -- -D warnings
+cargo test --manifest-path src-tauri/Cargo.toml --release --no-default-features --bin rw
+cargo test --manifest-path src-tauri/Cargo.toml --release --lib
 
-#### 2. 发布正式版本 (从 `main` 分支)
+# 离线评测框架单元测试 (无需 Docker 或 API 密钥)
+python3 -B -m unittest discover -s bench/coding_pilot -p "test_*.py"
+python3 -B -m unittest discover -s bench/swe_race -p "test_*.py"
+python3 -B -m unittest discover -s bench/swe_science -p "test_*.py"
+python3 -B -m unittest discover -s bench/terminal_bench -p "test_*.py"
+```
 
-- **准备发布**: 当 `next` 分支上的功能已经稳定并准备好正式发布时，创建一个从 `next` 指向 `main` 的 Pull Request。
-- **合并到 `main`**: 审查并合并该 PR 到 `main` 分支。
+## 目录结构
 
-#### 3. 自动化流程
+- `src/app/`：基于 Effect UI (`effect/ui`) 的单状态桌面端界面 (`Header`、`Sidebar`、`Launchpad`、`WorkspaceInspector`、`DiffReviewView`、`PatchArenaView`、`ConstellationView`、`TarotView`、`CommandPalette`、`Modals`)。
+- `src-tauri/src/core/`：4 级容错补丁引擎 (`patch_engine.rs`)、Markdown/Diff 解析器 (`parser.rs`)、本地 3-gram 留一法交叉熵评分 (`entropy_meter.rs`)、并发受保护文件读写 (`fs_utils.rs`)。
+- `src-tauri/src/services/`：代码上下文图与 Turn-0 打包器 (`context_graph_service.rs`)、闭环编码 Harness (`harness_service.rs`)、原生 JSON-RPC 2.0 ACP 客户端 (`acp_service.rs`)、Git 历史考古 (`archaeology_service.rs`)、有界异步 Git 调用 (`git_service.rs`)、原子审查与备份引擎 (`review_service.rs`)。
+- `src-tauri/src/bin/rw.rs`：独立无界面命令行入口 (`rw run`、`rw pack`、`rw doctor`、`rw bench`)。
+- `bench/`：可复现的多层评测套件 (`coding_pilot`、`swe_race`、`swe_science`、`terminal_bench`)。
 
-一旦代码合并到 `main` 分支，一个统一的 GitHub Actions 工作流将自动被触发：
+## 分支与提交规范
 
-1.  **作业 1: 创建发布 (Create Release)**
-    -   `semantic-release` 会分析自上一个正式版以来的所有提交（包括在 `next` 分支上的所有提交），确定新的正式版本号。
-    -   自动更新 `CHANGELOG.md`。
-    -   自动更新 `package.json`, `Cargo.toml`, 和 `tauri.conf.json` 中的版本号。
-    -   创建一个新的 Git 标签 (例如 `app-v1.3.0`)。
-    -   在 GitHub Releases 中创建一个**草稿版本**，其中包含整合后的发行说明。
+1. Fork 仓库并从 `next` 拉出开发分支 (`git checkout -b feat/my-change origin/next`)。
+2. 遵循 [Conventional Commits](https://www.conventionalcommits.org/zh-hans/v1.0.0/) 规范：
+   - `feat:` 触发次版本更新
+   - `fix:` 触发修订版本更新
+   - `docs:`、`refactor:`、`perf:`、`test:`、`chore:` 用于非功能变更
+   - 破坏性改动在提交页脚添加 `BREAKING CHANGE:` 触发主版本更新
+3. 向 `next` 发起 Pull Request，并附上本地测试结果。
 
-2.  **作业 2: 构建产物 (Build & Upload Assets)**
-    -   该作业会在 "Create Release" 成功后自动开始。
-    -   它会检出新创建的 Git 标签对应的代码。
-    -   为所有目标平台 (macOS, Windows, Linux) 并行构建应用程序。
-    -   将所有构建好的二进制文件和安装包上传到之前创建的草稿版本中。
+## 发布流程 (维护者)
 
-这个整合的流程消除了旧流程中多个工作流之间复杂的协调，使其更加健壮和易于维护。
+发布由 `.github/workflows/release.yml` 与 [semantic-release](https://github.com/semantic-release/semantic-release) 自动驱动：
 
-#### 4. 发布版本
-
-1.  **检查工作流**: 进入仓库的 "Actions" 标签页，监控工作流的进度。
-2.  **审核并发布**: 所有构建和上传操作完成后，进入 "Releases" 页面。
-    -   找到最新的草稿版本。
-    -   仔细检查自动生成的发行说明和上传的产物。
-    -   一切就绪后，手动点击 **"Publish release"**。
-
-就这样！新版本现在已公开发布。
+1. 合并到 `next` 会生成草稿预发布 (`app-vX.Y.Z-next.N`)。
+2. 从 `next` 合并到 `main` 会同步更新版本号 (`package.json`、`Cargo.toml`、`tauri.conf.json`) 与 `CHANGELOG.md`，打上 `app-vX.Y.Z` 标签，并行构建 macOS / Linux / Windows 桌面安装包与独立 `rw` CLI 压缩包及 `SHA256SUMS.txt`，上传至 GitHub Draft Release 待人工核验后公开。

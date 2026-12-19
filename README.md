@@ -1,98 +1,147 @@
 <div align="center">
-  <img src="docs/assets/banner.png" alt="Repo Wizard Logo">
-  <h1>Repo Wizard</h1>
+  <img src="docs/assets/banner.png" alt="Repo Wizard" width="100%">
 </div>
 
 <div align="center">
+  <br>
   <a href="https://github.com/Fanzzzd/repo-wizard/releases/latest">
-    <img src="https://img.shields.io/github/v/release/Fanzzzd/repo-wizard?display_name=tag&sort=semver" alt="Latest release">
+    <img src="https://img.shields.io/github/v/release/Fanzzzd/repo-wizard?display_name=tag&sort=semver&style=flat-square" alt="Latest release">
   </a>
   <a href="https://github.com/Fanzzzd/repo-wizard/releases/latest">
-    <img src="https://img.shields.io/github/downloads/Fanzzzd/repo-wizard/total.svg" alt="Total downloads">
+    <img src="https://img.shields.io/github/downloads/Fanzzzd/repo-wizard/total.svg?style=flat-square" alt="Total downloads">
   </a>
+  <a href="./LICENSE">
+    <img src="https://img.shields.io/badge/license-Apache--2.0-blue?style=flat-square" alt="Apache-2.0 License">
+  </a>
+  <br><br>
+  <a href="./docs/README.zh-CN.md">简体中文</a> ·
+  <a href="./docs/BENCHMARKS.md">Benchmarks (N=76)</a> ·
+  <a href="./CONTRIBUTING.md">Contributing</a> ·
+  <a href="./docs/OSS_LAUNCH_KIT.md">Launch Notes</a>
 </div>
 
 <br>
 
-[Read in Chinese (中文)](./docs/README.zh-CN.md)
+Repo Wizard is a **Rust + Effect UI desktop workbench** and a **standalone headless CLI coding harness (`rw`)** built on the same context-packing, patch-matching, and verification core.
 
-> [!NOTE]
-> This project is under active development. Issues and PRs are welcome!
+Most AI coding tools push you into one of two failure modes: manual copy-paste out of browser chats, or an unsupervised agent burning a million tokens re-reading files and editing disk behind your back. Repo Wizard keeps two concrete workflows fast and auditable:
 
----
+1. **Observatory Desktop App (Tauri v2 + pure Effect UI)**: Connect local ACP coding agents with read-only staging (`writeTextFile: false`), pack relevant source files with BM25 + PageRank or AST skeletons, race multiple models side by side in Patch Arena, and apply or revert changes atomically in Monaco Diff Review.
+2. **Standalone `rw` Rust CLI (`--no-default-features --bin rw`)**: Run a bounded 3-tool coding loop (`inspect`, `edit`, `verify`) with a 43 ms Turn-0 source packer, lossless same-file search grouping, 9-runner failure diagnostic preservation, and KV prefix cache stability.
 
-## Download
+## Download & Instant Preview
 
-You can download the latest version for macOS, Windows, and Linux from the GitHub releases page.
+Prebuilt desktop installers (macOS, Windows, Linux) and standalone `rw` CLI archives are published on the [GitHub Releases](https://github.com/Fanzzzd/repo-wizard/releases/latest) page.
 
 <div align="center">
-  <a href="https://github.com/Fanzzzd/repo-wizard/releases/latest"><img alt="Download for macOS" src="https://img.shields.io/badge/Download%20for-macOS-blue?logo=apple&style=for-the-badge"></a>
-  <a href="https://github.com/Fanzzzd/repo-wizard/releases/latest"><img alt="Download for Windows" src="https://img.shields.io/badge/Download%20for-Windows-blue?logo=windows11&style=for-the-badge"></a>
-  <a href="https://github.com/Fanzzzd/repo-wizard/releases/latest"><img alt="Download for Linux" src="https://img.shields.io/badge/Download%20for-Linux-blue?logo=linux&style=for-the-badge"></a>
+  <a href="https://github.com/Fanzzzd/repo-wizard/releases/latest"><img alt="Download for macOS" src="https://img.shields.io/badge/Download-macOS-18181b?logo=apple&style=for-the-badge"></a>
+  <a href="https://github.com/Fanzzzd/repo-wizard/releases/latest"><img alt="Download for Windows" src="https://img.shields.io/badge/Download-Windows-18181b?logo=windows11&style=for-the-badge"></a>
+  <a href="https://github.com/Fanzzzd/repo-wizard/releases/latest"><img alt="Download for Linux" src="https://img.shields.io/badge/Download-Linux-18181b?logo=linux&style=for-the-badge"></a>
 </div>
-<br>
 
-Tired of the tedious and error-prone copy-paste dance when applying AI-generated code changes? Repo Wizard is your professional AI programming assistant, designed to safely and efficiently bridge the gap between AI suggestions and your local codebase.
+Want to inspect all five Observatory views in a regular browser without installing Tauri?
 
-It helps you use any language model to apply complex, multi-file code changes to your project in a fully controllable and reviewable way.
+```bash
+pnpm install && pnpm web:dev
+# Open http://localhost:1420/?demo=1
+```
 
-## What's New: EvoKit Research Kernel & SOTA Alchemy
+## Benchmark Snapshot (`rw v13` vs Stock Agent)
 
-Repo Wizard is governed by [EvoKit v2](./evo) (`.evo.toml` + `evo/` store with 26 records: 9 primary-source research leads, 3 SOTA baselines, and 11 tracked ideas) and upgraded with paper-backed mechanisms:
+We evaluated a single frozen `rw v13` static-PIE binary (`9c7265f8`) against an unmodified stock coding agent (`codex` + `codex-code-mode-host`) on `gpt-6.3-astra` (`medium`) across 76 paired containerized tasks: 24 Tier 1 coding tasks and 52 distinct 2026 open-source repositories, including a 30-repo zero-overlap blind holdout graded with 304 agreeing dual-replay receipts.
 
-- **Native Effect UI 4.2 + `@effectcn/*` Observatory Interface**: Rebuilt without React or Zustand onto pure `effect/ui` (`Html.component`, `UiSchema.TaggedEnum`, `Command`, `Subscription`, `Mount.makeStream` for Monaco, `@effect/ui-devtools` + `HtmlPlay` tests) and `@effectcn/*` Tailwind v4 components with 5 live themes (`Cornflower`, `Ember`, `Violet`, `Sage`, `Effect`) and synced Dark/Light Monaco palettes.
-- **Global Command Palette (`⌘K`) & Above-the-Fold Workspace**: Instant fuzzy jump to files, views, Spellbook spells, `Auto-Cast Context`, themes, ACP providers, and Wizard Duel from the keyboard, paired with an uncluttered 5-cluster top bar and zero-scroll prompt composer.
-- **Native Rust ACP (Agent Client Protocol) Client (`IDEA-008`)**: Auto-discovers local ACP agents (`opencode acp`, `claude-agent-acp`, `codex-acp`, `gemini --experimental-acp`, `goose acp`, plus custom stdio commands), probes live model catalogs via `initialize` + `session/new`, and streams responses straight into Compose or concurrently into the Multi-Model Patch Arena (**ACP Wizard Duel**) while enforcing read-only staging (`writeTextFile: false`, rejecting write/shell permissions so every edit goes through atomic Diff Review).
-- **Repo Tarot Reading, Git Archaeology & 1-Click Shareable SVG Poster (`IDEA-009`, `IDEA-010`, `L-009`)**: Scans recent Git commit history to detect volatile source-code churn hotspots ("Bosses"), hidden temporal co-change coupling (`P(B|A)`), and dormant files, turning live telemetry into a 3-Card bespoke procedural SVG **Past / Present / Future** Tarot spread with 1-click raid/audit/excavation casting and 1200x630 shareable SVG poster export.
-- **Interactive Repo Constellation (3 Lenses)**: Flip the canvas into a jewel-toned, collision-free SVG star-map with **Gravity**, **Hotspots**, and **Ghosts** (volcanic halos + animated magenta Co-Change Ghost Beams + `Summon Accomplices`) lenses, 8-slot star-avoidance top-layer labels, duplicate basename disambiguation, and sector filters.
-- **Live Streaming ACP Wizard Duel & Head-to-Head A-vs-B Disagreement Diff (`L-006`)**: Auto-binds distinct live ACP models for concurrent streaming runs, clusters semantically identical patches via language-aware canonical hashing (`Consensus N/N` vs `Disagreement (N)`), opens a side-by-side **Monaco A-vs-B Diff** directly comparing two models' proposals before cherry-picking winners, and feeds selections into Risk-First Diff Review.
-- **Arcane Workshop Launchpad, Spellbook & Audio FX (`IDEA-011`)**: Welcome Launchpad linking Constellation, Tarot, and 6 one-click Spellbook recipes (`Bug Exorcism`, `Refactor Scalpel`, `Test Forge`, `SOTA Alchemy`, `Architecture Roast`, `Codebase Lore`), plus synthesized Web Audio chime/combo effects and Review Combo streaks.
-- **Resilient 4-Tier Patch Engine & Unified Diff (`udiff` / `udiff-h`)** (`L-004`, `S-001`): Supports `SEARCH/REPLACE`, `Whole File`, Aider-style file headings, standard `diff --git` / `@@ -a,b +c,d @@`, and headerless `@@` hunks with Exact -> Indentation-Normalized -> Fail-Closed Fuzzy matching (`>=85%` similarity, `>=0.08` uniqueness margin per blacklist `P-01`).
-- **Auto-Cast Context (BM25 + PageRank Fusion) & Dependency Summon** (`L-001`, `S-002`): Describe what you want and click **Auto-Cast Context** to summon core **Full** files plus 1-hop **Skeleton** dependencies, or use **Summon Deps** from any selected seed files.
-- **Structural Skeleton Compression** (`L-003`, `S-003`): Toggle per-file **Skeleton Mode** to keep imports, types, structs, and signatures while collapsing bodies (cutting background context tokens by ~40–75%).
-- **Token Cauldron, Lost-in-the-Middle U-Ordering & Format Advisor** (`L-002`, `L-005`): Code+CJK-calibrated token gauge, U-shaped primacy/recency file ordering, and adaptive `Whole` / `Diff` / `Unified` format advice.
-- **Multi-Model Patch Arena ("ACP Wizard Duel") & Canonical Consensus** (`L-006`): Auto-binds distinct live ACP models for concurrent head-to-head runs, clusters semantically identical patches via language-aware canonical hashing (`Consensus N/N`), displays verdicts, and cherry-picks winning files into one atomic review session.
-- **Anti-Fatigue Risk-First Review & Local 3-gram Entropy "Curse Meter"** (`L-007`, `L-008`): Sorts review files highest-risk first and scores newly added AI code lines with an out-of-sample leave-one-line-out local 3-gram cross-entropy model to flag statistically alien lines.
-- **Built-in EvoKit Research Grimoire & Quips/SFX Toggles**: Inspect `evo/` records directly in-app and toggle witty wizard quips and Web Audio SFX ON/OFF from the header.
+<div align="center">
+  <img src="docs/assets/benchmark-v13.svg" alt="Repo Wizard v13 benchmark comparison" width="100%">
+</div>
 
-## Why Repo Wizard? Beyond Autonomous AI Agents
+| Split (`gpt-6.3-astra medium`) | N | `rw v13` Solved | `stock` Solved | Tokens vs Stock | Official USD (`$8/$0.40/$40`) | p90 Wall Time |
+|---|---:|---:|---:|---|---|---|
+| **Grand Portfolio (All Splits)** | **76** | **62/76 (81.6%)** | 60/76 (78.9%) | **-59.4%** (`[0.340, 0.486]`) | **-33.4%** (`$14.48` vs `$21.73`) | **-27.0%** (`114.3s` vs `156.6s`) |
+| **All Real 2026 Repos (Tier 2)** | **52** | **38/52 (73.1%)** | 36/52 (69.2%) | **-60.5%** (`[0.326, 0.478]`) | **-34.2%** (`$12.00` vs `$18.23`) | **-31.8%** (`120.7s` vs `177.0s`) |
+| **Sealed Blind Holdout (Zero Overlap)** | **30** | **22/30 (73.3%)** | 22/30 (73.3%) | **-62.2%** (`[0.278, 0.516]`) | **-34.4%** (`$6.68` vs `$10.17`) | **-29.1%** (`118.6s` vs `167.3s`) |
 
-Unlike fully autonomous AI agents that can feel like a black box, Repo Wizard puts you firmly in the driver's seat. It embraces a **human-in-the-loop** philosophy where control belongs to the user, not the AI.
+**Measured mechanisms across the 30 blind repositories**:
+- Turn-0 source-first packer ran in `43 ms` median (`118 ms` max) and hit at least one gold production file upfront on `19/30` repos (`16/30` ranked #1).
+- Lossless same-file search grouping fired on `157/166` searches (100% of non-empty hits), cutting `56,562` offline `o200k_base` tokens (`-43.6%`) with zero path errors.
+- Follow-up KV prefix continuity held across all `243/243` turns (`99.97%` median prior-input reuse, zero discontinuities).
 
--   **Full Control**: You decide which files provide context. You write the instructions. You review every single change.
--   **Deep Understanding**: The side-by-side diff view ensures you understand the implications of every line of code before it's applied. No surprises.
--   **Unparalleled Efficiency**: Instead of applying one change at a time, Repo Wizard lets you send multiple change requests to the LLM at once. You can issue the same prompt multiple times to quickly compare results, or request several different modifications simultaneously. No more waiting for an agent to apply changes one-by-one, only to start over when you find a problem.
+**Scope and statistical caveats**: Pooled `N=76` passes Tango's 95% 3pp noninferiority bound (`-2.31pp >= -3.0pp`), while the automated scorer labels it `TIE_INCONCLUSIVE` because the all-task median latency 95% CI upper bound (`1.048`) exceeds its `0.90` ceiling (common-solved p50 latency is `-15.0%`, CI `[0.718, 0.946]`). Blind `N=30` alone is underpowered to establish a 3pp noninferiority margin (`[-11.35pp, +11.35pp]`), and both `rw`-only wins occurred in the 22-repo dev split (including one where stock hit the shared 1.5M-token cap). See [docs/BENCHMARKS.md](./docs/BENCHMARKS.md) for full sensitivity checks and reproduction commands.
 
-## Quick Start & Core Workflow (ACP-First)
+## Observatory Desktop Workbench
 
-Here’s how you can go from an idea to reviewed, atomically applied code in minutes — without manual copy-paste:
+### 1. Workspace, Auto-Cast Context & Closed-Loop `Run & Verify`
+Open a repository, select focus files or let **Auto-Cast Context** rank production files and AST skeletons, pick any discovered local ACP agent (`opencode acp`, `claude-agent-acp`, `codex-acp`, `gemini --experimental-acp`, `goose acp`, or custom stdio), and run verified loops with live stage and token telemetry.
 
-**1. Load Project & Build Context**
-Open your local project. Select focus files manually, click **Auto-Cast Context** (BM25 + PageRank) from your prompt, use **Summon Deps**, or pick files visually from the **Repo Constellation** star-map. Toggle **Skeleton Mode** on supporting files to cut token load.
+<div align="center">
+  <img src="docs/assets/step1.png" alt="Repo Wizard Workspace and Harness v13 Inspector" width="100%">
+</div>
 
-**2. Connect an ACP Provider & Cast**
-Click **ACP** in the header to verify auto-discovered local agents (`opencode acp`, `claude-agent-acp`, `codex-acp`, `gemini --experimental-acp`, `goose acp`, or any custom stdio ACP command) and probe live models. Write your instructions in **Compose** and click **Cast Patch via ACP** (or run multiple models concurrently in **ACP Patch Arena**).
+### 2. Repo Constellation & Git Co-Change Graph
+Inspect import gravity, churn hotspots, and hidden temporal co-change couplings (`P(B|A)`) across your repository, with keyboard-accessible nodes, collision-free labels, and one-click accomplice summoning.
 
-> Manual copy-paste (`Legacy clipboard`) remains available as a collapsed fallback drawer at the bottom of Compose and inside each Arena contestant's `Raw` drawer.
+<div align="center">
+  <img src="docs/assets/step2.png" alt="Repo Constellation view" width="100%">
+</div>
 
-**3. Review & Apply Atomically**
-Repo Wizard enforces read-only staging (`writeTextFile: false`, rejecting write/exec permissions) so ACP agents return patches instead of silently mutating disk. Inspect each change in Monaco's side-by-side diff view with **Risk-First** sorting, **Match Confidence**, and **Local Entropy Curse Meter** telemetry, then apply or revert atomically.
+### 3. Multi-Model Patch Arena (ACP Duel)
+Dispatch the same prompt concurrently to multiple models in read-only staging mode, cluster semantically identical proposals via language-aware canonical hashing (`Consensus N/N` vs `Disagreement`), compare models head to head in Monaco A-vs-B diff, and cherry-pick winning files into one review session.
 
-## A Note from the Developer
+<div align="center">
+  <img src="docs/assets/step3-arena.png" alt="Multi-Model Patch Arena" width="100%">
+</div>
 
-Repo Wizard was born out of a personal need and developed at a rapid pace, with extensive use of AI-assisted coding. This means:
+### 4. Risk-First Atomic Diff Review & Local Entropy Scoring
+Every change passes through a 4-tier matcher (Exact -> Indentation-Normalized -> Fail-Closed Fuzzy) with risk-first sorting, captured verification results, keyboard shortcuts (`j/k/a/r/d`), leave-one-out 3-gram entropy flagging for statistically unusual added lines, and per-file atomic backup and revert.
 
--   **Platform Stability**: I primarily develop on macOS. While it has been tested on Windows, you may encounter more unforeseen bugs on Windows or Linux. If you do, please **open an issue**! I'm committed to fixing them as quickly as possible.
--   **Help is Welcome**: While currently a personal project, I'm considering applying for a dedicated GitHub organization in the future to expand its reach. If you're interested in the project, please consider contributing! Check out our [contributing guide](./CONTRIBUTING.md).
+<div align="center">
+  <img src="docs/assets/step4.png" alt="Risk-First Monaco Diff Review" width="100%">
+</div>
 
-> [!WARNING]
-> **Please, please, please back up your code!**
-> Use Git or simply copy your project to a safe place before using Repo Wizard extensively. While I've never experienced it corrupting a codebase, who knows when a weird bug might happen. Your code is precious—protect it.
+### 5. Git Archaeology & 5 Accessible Light/Dark Themes
+Surface volatile churn files, high-fan-in hubs, and stale modules as actionable triage cards with 1-click SVG poster export across 5 WCAG-checked themes (`Cornflower`, `Ember`, `Sage`, `Violet`, `Effect`) in both dark and light modes.
+
+<div align="center">
+  <img src="docs/assets/step5-tarot-light.png" alt="Repo Tarot Light Ember theme" width="100%">
+</div>
+
+## Standalone `rw` CLI
+
+Build the headless Rust binary with zero GUI dependencies:
+
+```bash
+cargo build --manifest-path src-tauri/Cargo.toml --release --no-default-features --bin rw
+```
+
+Common commands:
+
+```bash
+# Inspect version, Git status, and discovered local ACP agents (read-only)
+rw --version
+rw doctor --json
+
+# Pack the most relevant production files & skeletons for a task into JSON
+rw pack "Fix snapshot rollback error propagation in harness.rs" --repo . --budget 4800
+
+# Run a bounded coding + verification loop against a local repository
+rw run "Fix snapshot rollback error propagation" --repo . --verify "cargo test" --max-turns 2
+
+# Run offline Rust patch-matching & context-packing micro-benchmarks
+rw bench micro
+```
+
+Use `--` before any prompt that begins with `-` (`rw run -- -literal prompt`). `-h` and `--help` are side-effect-free on every subcommand.
 
 ## Tech Stack
 
-- **Core**: Rust, Tauri v2, Native JSON-RPC 2.0 ACP Client
-- **Frontend**: Effect UI (`effect@4.2.1`), `@effectcn/*`, TypeScript 7, Vite 6
-- **UI & Styling**: Tailwind CSS v4, Lucide Icons, EffectCN Themes (Dark + Light)
-- **Code/Diff Viewer**: Monaco Editor (imperative `Mount.makeStream` bridge)
-- **Testing & DevTools**: Vitest, `@effect/vitest`, `@effect/ui-devtools`, Cargo Test + Clippy
+- **Core & CLI**: Rust, Tauri v2, Tokio, `oxc_parser`, native JSON-RPC 2.0 ACP client, 4-tier patch engine
+- **Frontend**: Pure Effect UI (`effect@4.2.1`, zero React/Zustand), TypeScript, Tailwind CSS v4, Vite 6
+- **Editor**: Slimmed Monaco `editor.api` + Monarch syntax grammars (no unused IntelliSense worker bloat)
+- **Verification**: Vitest + `@effect/vitest` (85 UI tests), Cargo Test + Clippy (247 lib + 7 `rw` CLI tests), Python benchmark unit suites (130 tests)
+
+## Safety Note
+
+Repo Wizard takes per-file snapshots before applying changes and enforces read-only staging for ACP agents by default (`writeTextFile: false`), so you review every edit before writing to disk. Always keep your repository under Git before running automated verification loops or bulk refactors.
+
+## License
+
+Licensed under the [Apache-2.0 License](./LICENSE). See [SECURITY.md](./SECURITY.md) for vulnerability reporting and [CONTRIBUTING.md](./CONTRIBUTING.md) for local development setup.

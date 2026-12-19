@@ -1,0 +1,91 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 980 480" width="980" height="480" role="img" aria-label="Repo Wizard v13 vs stock benchmark comparison on gpt-6.3-astra medium">
+  <defs>
+    <linearGradient id="rwGrad" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#3B82F6"/>
+      <stop offset="100%" stop-color="#60A5FA"/>
+    </linearGradient>
+    <style>
+      text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; }
+    </style>
+  </defs>
+  <rect width="980" height="480" rx="16" fill="#0B0F1A"/>
+  <rect x="0.5" y="0.5" width="979" height="479" rx="15.5" fill="none" stroke="#1E293B" stroke-width="1"/>
+
+  <text x="28" y="38" fill="#F8FAFC" font-size="19" font-weight="700">Repo Wizard v13 vs Unmodified Stock Agent (gpt-6.3-astra medium)</text>
+  <text x="28" y="60" fill="#94A3B8" font-size="12">Single frozen binary (9c7265f8) · Paired containers · 304/304 agreeing verifier replays · Lower bar is better</text>
+
+  <rect x="756" y="22" width="12" height="10" rx="3" fill="url(#rwGrad)"/>
+  <text x="774" y="31" fill="#E2E8F0" font-size="11.5" font-weight="600">rw v13</text>
+  <rect x="836" y="22" width="12" height="10" rx="3" fill="#2A344B"/>
+  <text x="854" y="31" fill="#94A3B8" font-size="11.5">stock (100%)</text>
+
+  <rect x="24" y="86" width="460" height="330" rx="12" fill="#111624" stroke="#222B42" stroke-width="1"/>
+  <text x="46" y="118" fill="#F1F5F9" font-size="15" font-weight="600">Grand Portfolio (N = 76)</text>
+  <text x="46" y="138" fill="#94A3B8" font-size="11.5">52 distinct 2026 repos + 24 coding tasks · Tango NI -2.31pp PASS</text>
+  <rect x="316" y="100" width="146" height="28" rx="6" fill="#132A24" stroke="#1F5B48" stroke-width="1"/>
+  <text x="389" y="118" fill="#34D399" font-size="11.5" font-weight="600" text-anchor="middle">Solves 62/76 vs 60/76</text>
+  <text x="46" y="166" fill="#E2E8F0" font-size="12" font-weight="600">Total Tokens</text>
+  <text x="354" y="166" fill="#94A3B8" font-size="11" text-anchor="end">6.12M vs 15.07M</text>
+  <rect x="364" y="154" width="98" height="18" rx="4" fill="#14233C" stroke="#24426E" stroke-width="0.8"/>
+  <text x="413" y="167" fill="#60A5FA" font-size="11" font-weight="700" text-anchor="middle">-59.4%</text>
+  <rect x="46" y="174" width="270" height="7" rx="3.5" fill="#2A344B"/>
+  <rect x="46" y="185" width="109.7" height="10" rx="5" fill="url(#rwGrad)"/>
+  <text x="324" y="194" fill="#CBD5E1" font-size="10.5" font-weight="600">40.6% of stock</text>
+  <text x="46" y="227" fill="#E2E8F0" font-size="12" font-weight="600">Official USD*</text>
+  <text x="354" y="227" fill="#94A3B8" font-size="11" text-anchor="end">$14.48 vs $21.73</text>
+  <rect x="364" y="215" width="98" height="18" rx="4" fill="#14233C" stroke="#24426E" stroke-width="0.8"/>
+  <text x="413" y="228" fill="#60A5FA" font-size="11" font-weight="700" text-anchor="middle">-33.4%</text>
+  <rect x="46" y="235" width="270" height="7" rx="3.5" fill="#2A344B"/>
+  <rect x="46" y="246" width="179.9" height="10" rx="5" fill="url(#rwGrad)"/>
+  <text x="324" y="255" fill="#CBD5E1" font-size="10.5" font-weight="600">66.6% of stock</text>
+  <text x="46" y="288" fill="#E2E8F0" font-size="12" font-weight="600">p90 Wall Time</text>
+  <text x="354" y="288" fill="#94A3B8" font-size="11" text-anchor="end">114.3s vs 156.6s</text>
+  <rect x="364" y="276" width="98" height="18" rx="4" fill="#14233C" stroke="#24426E" stroke-width="0.8"/>
+  <text x="413" y="289" fill="#60A5FA" font-size="11" font-weight="700" text-anchor="middle">-27.0%</text>
+  <rect x="46" y="296" width="270" height="7" rx="3.5" fill="#2A344B"/>
+  <rect x="46" y="307" width="197.0" height="10" rx="5" fill="url(#rwGrad)"/>
+  <text x="324" y="316" fill="#CBD5E1" font-size="10.5" font-weight="600">73.0% of stock</text>
+  <text x="46" y="349" fill="#E2E8F0" font-size="12" font-weight="600">Common p50 Time</text>
+  <text x="354" y="349" fill="#94A3B8" font-size="11" text-anchor="end">45.3s vs 53.3s</text>
+  <rect x="364" y="337" width="98" height="18" rx="4" fill="#14233C" stroke="#24426E" stroke-width="0.8"/>
+  <text x="413" y="350" fill="#60A5FA" font-size="11" font-weight="700" text-anchor="middle">-15.0%</text>
+  <rect x="46" y="357" width="270" height="7" rx="3.5" fill="#2A344B"/>
+  <rect x="46" y="368" width="229.6" height="10" rx="5" fill="url(#rwGrad)"/>
+  <text x="324" y="377" fill="#CBD5E1" font-size="10.5" font-weight="600">85.0% of stock</text>
+  <rect x="496" y="86" width="460" height="330" rx="12" fill="#111624" stroke="#222B42" stroke-width="1"/>
+  <text x="518" y="118" fill="#F1F5F9" font-size="15" font-weight="600">Sealed Blind Holdout (N = 30)</text>
+  <text x="518" y="138" fill="#94A3B8" font-size="11.5">Zero-overlap 2026 Python repos (Batch B 12 + C 18) · n10=0, n01=0</text>
+  <rect x="788" y="100" width="146" height="28" rx="6" fill="#132A24" stroke="#1F5B48" stroke-width="1"/>
+  <text x="861" y="118" fill="#34D399" font-size="11.5" font-weight="600" text-anchor="middle">Solves 22/30 vs 22/30</text>
+  <text x="518" y="166" fill="#E2E8F0" font-size="12" font-weight="600">Total Tokens</text>
+  <text x="826" y="166" fill="#94A3B8" font-size="11" text-anchor="end">2.90M vs 7.67M</text>
+  <rect x="836" y="154" width="98" height="18" rx="4" fill="#14233C" stroke="#24426E" stroke-width="0.8"/>
+  <text x="885" y="167" fill="#60A5FA" font-size="11" font-weight="700" text-anchor="middle">-62.2%</text>
+  <rect x="518" y="174" width="270" height="7" rx="3.5" fill="#2A344B"/>
+  <rect x="518" y="185" width="102.1" height="10" rx="5" fill="url(#rwGrad)"/>
+  <text x="796" y="194" fill="#CBD5E1" font-size="10.5" font-weight="600">37.8% of stock</text>
+  <text x="518" y="227" fill="#E2E8F0" font-size="12" font-weight="600">Official USD*</text>
+  <text x="826" y="227" fill="#94A3B8" font-size="11" text-anchor="end">$6.68 vs $10.17</text>
+  <rect x="836" y="215" width="98" height="18" rx="4" fill="#14233C" stroke="#24426E" stroke-width="0.8"/>
+  <text x="885" y="228" fill="#60A5FA" font-size="11" font-weight="700" text-anchor="middle">-34.4%</text>
+  <rect x="518" y="235" width="270" height="7" rx="3.5" fill="#2A344B"/>
+  <rect x="518" y="246" width="177.2" height="10" rx="5" fill="url(#rwGrad)"/>
+  <text x="796" y="255" fill="#CBD5E1" font-size="10.5" font-weight="600">65.6% of stock</text>
+  <text x="518" y="288" fill="#E2E8F0" font-size="12" font-weight="600">p90 Wall Time</text>
+  <text x="826" y="288" fill="#94A3B8" font-size="11" text-anchor="end">118.6s vs 167.3s</text>
+  <rect x="836" y="276" width="98" height="18" rx="4" fill="#14233C" stroke="#24426E" stroke-width="0.8"/>
+  <text x="885" y="289" fill="#60A5FA" font-size="11" font-weight="700" text-anchor="middle">-29.1%</text>
+  <rect x="518" y="296" width="270" height="7" rx="3.5" fill="#2A344B"/>
+  <rect x="518" y="307" width="191.4" height="10" rx="5" fill="url(#rwGrad)"/>
+  <text x="796" y="316" fill="#CBD5E1" font-size="10.5" font-weight="600">70.9% of stock</text>
+  <text x="518" y="349" fill="#E2E8F0" font-size="12" font-weight="600">Common p50 Time</text>
+  <text x="826" y="349" fill="#94A3B8" font-size="11" text-anchor="end">59.6s vs 63.3s</text>
+  <rect x="836" y="337" width="98" height="18" rx="4" fill="#14233C" stroke="#24426E" stroke-width="0.8"/>
+  <text x="885" y="350" fill="#60A5FA" font-size="11" font-weight="700" text-anchor="middle">-5.9%</text>
+  <rect x="518" y="357" width="270" height="7" rx="3.5" fill="#2A344B"/>
+  <rect x="518" y="368" width="254.2" height="10" rx="5" fill="url(#rwGrad)"/>
+  <text x="796" y="377" fill="#CBD5E1" font-size="10.5" font-weight="600">94.1% of stock</text>
+
+  <text x="28" y="444" fill="#64748B" font-size="10.5">*Official rate table: $8/M uncached input, $0.40/M cached input, $40/M output+reasoning. Automatic scorer verdict: TIE_INCONCLUSIVE (all-task p50 CI upper 1.048 &gt; 0.90).</text>
+  <text x="28" y="462" fill="#64748B" font-size="10.5">Blind N=30 alone does not power 3pp noninferiority ([-11.35pp, +11.35pp]); both RW-only wins occurred in dev. Full data &amp; caveats: docs/BENCHMARKS.md</text>
+</svg>

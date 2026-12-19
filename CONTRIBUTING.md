@@ -2,73 +2,80 @@
 
 # Contributing to Repo Wizard
 
-First off, thank you for considering contributing! It's people like you that make open source great.
+Contributions are welcome across the desktop app (`src/` + `src-tauri/`), the standalone `rw` Rust CLI (`src-tauri/src/bin/rw.rs`), the benchmark harness (`bench/`), and documentation (`docs/`).
 
-This project is a bit of a "rush job," born from a personal need and built quickly with a lot of help from AI. That means the contribution process isn't perfect, but your help can make it better!
+## Prerequisites
 
-## Ways to Contribute
+- **Node.js 22+** and **pnpm 10+**
+- **Rust stable** (`cargo`, `rustfmt`, `clippy`)
+- **Python 3.11+** (only needed for offline `bench/` unit tests)
+- **Platform WebView dependencies** (only needed for the Tauri desktop app; headless `rw` CLI builds with `--no-default-features` and requires no GUI libraries):
+  - macOS: Xcode Command Line Tools
+  - Linux (Ubuntu/Debian): `libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf`
+  - Windows: WebView2 and Visual Studio C++ Build Tools
 
-There are many ways to help out:
+## Local Development
 
--   **Reporting Bugs**: This is incredibly helpful, especially if you're using **Windows or Linux**. Since the app is primarily developed on macOS, your bug reports for other platforms are invaluable. Please provide as much detail as possible in your issue.
--   **Suggesting Features**: Have an idea to make Repo Wizard even better? Open an issue to start a discussion.
--   **Improving the Code**: See some quirky, AI-generated code that could be refactored? Want to improve performance or fix a bug? Feel free to submit a Pull Request.
--   **Improving Documentation**: If you find parts of the documentation unclear or incomplete, PRs are welcome!
+```bash
+# Install frontend dependencies
+pnpm install
 
-## Development Workflow
+# Run the desktop app in development mode
+pnpm dev
 
-If you'd like to submit a Pull Request, please follow these steps.
+# Preview the web UI in a browser with interactive demo data (no Tauri required)
+pnpm web:dev
+# Open http://localhost:1420/?demo=1
 
-1.  **Fork & Clone**: Fork the repository on GitHub and clone your fork locally.
-2.  **Branch**: All new features and fixes should be based on the `next` branch. Create your feature branch from `next` (`git checkout -b my-awesome-feature origin/next`).
-3.  **Code**: Make your changes.
-4.  **Follow Commit Convention**: This is crucial for the automated release process. Your commit messages **MUST** follow the [**Conventional Commits**](https://www.conventionalcommits.org/en/v1.0.0/) specification.
-    *   `feat: ...` for a new feature (triggers a MINOR release, e.g., `1.2.3` -> `1.3.0`).
-    *   `fix: ...` for a bug fix (triggers a PATCH release, e.g., `1.2.3` -> `1.2.4`).
-    *   `docs:`, `style:`, `refactor:`, `perf:`, `test:`, `chore:` for other changes that don't affect the user-facing functionality.
-    *   For a breaking change, include `BREAKING CHANGE: <description>` in the footer of your commit message. This will trigger a MAJOR release (`1.2.3` -> `2.0.0`).
-5.  **Push**: Push your feature branch to your fork.
-6.  **Pull Request**: Open a pull request from your feature branch to the `next` branch of the original repository. Ensure your PR has a clear title and description.
+# Build and run the standalone headless Rust CLI (no GUI dependencies)
+cargo run --manifest-path src-tauri/Cargo.toml --release --no-default-features --bin rw -- --help
+```
 
-## Release Workflow (for maintainers)
+## Verification Checklist
 
-Our release process is fully automated, based on a `main` and `next` branch strategy, and powered by [semantic-release](https://github.com/semantic-release/semantic-release).
+Run these checks before opening a pull request:
 
-#### 1. Daily Development & Pre-releases (on the `next` branch)
+```bash
+# Frontend formatting, typecheck, unit tests, and production bundle
+pnpm fmt:check
+pnpm check:web
+pnpm test:ui
+pnpm web:build
 
-- **Merge PRs**: The main job for maintainers is to review and merge pull requests into the `next` branch.
-- **Automatic Pre-releases**: As soon as code is merged into `next`, GitHub Actions automatically publishes a pre-release version (e.g., `v1.2.3-next.1`). This release includes all built artifacts and can be used for internal testing and validation.
+# Rust formatting, Clippy, headless rw CLI tests, and library tests
+cargo fmt --manifest-path src-tauri/Cargo.toml --check
+cargo clippy --manifest-path src-tauri/Cargo.toml --release --all-targets -- -D warnings
+cargo test --manifest-path src-tauri/Cargo.toml --release --no-default-features --bin rw
+cargo test --manifest-path src-tauri/Cargo.toml --release --lib
 
-#### 2. Publishing a Stable Release (from the `main` branch)
+# Offline benchmark harness unit tests (no Docker or API keys needed)
+python3 -B -m unittest discover -s bench/coding_pilot -p "test_*.py"
+python3 -B -m unittest discover -s bench/swe_race -p "test_*.py"
+python3 -B -m unittest discover -s bench/swe_science -p "test_*.py"
+python3 -B -m unittest discover -s bench/terminal_bench -p "test_*.py"
+```
 
-- **Prepare for Release**: When the features on the `next` branch are stable and ready for a formal release, create a pull request from `next` to `main`.
-- **Merge to `main`**: Review and merge this PR into the `main` branch.
+## Architecture Map
 
-#### 3. The Automation Kicks In
+- `src/app/`: Pure Effect UI (`effect/ui`) single-state Observatory desktop interface (`Header`, `Sidebar`, `Launchpad`, `WorkspaceInspector`, `DiffReviewView`, `PatchArenaView`, `ConstellationView`, `TarotView`, `CommandPalette`, `Modals`).
+- `src-tauri/src/core/`: 4-tier patch engine (`patch_engine.rs`), markdown/diff parser (`parser.rs`), leave-one-out 3-gram entropy scorer (`entropy_meter.rs`), guarded filesystem utilities (`fs_utils.rs`).
+- `src-tauri/src/services/`: Context graph & Turn-0 packer (`context_graph_service.rs`), closed-loop coding harness (`harness_service.rs`), native JSON-RPC 2.0 ACP client (`acp_service.rs`), Git archaeology (`archaeology_service.rs`), bounded async Git (`git_service.rs`), review & backup engine (`review_service.rs`).
+- `src-tauri/src/bin/rw.rs`: Standalone headless CLI binary (`rw run`, `rw pack`, `rw doctor`, `rw bench`).
+- `bench/`: Reproducible multi-tier benchmark suite (`coding_pilot`, `swe_race`, `swe_science`, `terminal_bench`).
 
-As soon as code is merged into `main`, a single, unified GitHub Actions workflow is triggered:
+## Commit Convention and PR Workflow
 
-1.  **Job 1: Create Release**
-    -   `semantic-release` analyzes all commits since the last stable release (including all commits from `next`), determines the new stable version number.
-    -   Updates `CHANGELOG.md`.
-    -   Bumps the version in `package.json`, `Cargo.toml`, and `tauri.conf.json`.
-    -   Creates a new Git tag (e.g., `app-v1.3.0`).
-    -   Creates a **draft release** on GitHub Releases with aggregated release notes.
+1. Fork the repository and branch from `next` (`git checkout -b feat/my-change origin/next`).
+2. Follow [Conventional Commits](https://www.conventionalcommits.org/en/v1.0.0/):
+   - `feat:` minor release
+   - `fix:` patch release
+   - `docs:`, `refactor:`, `perf:`, `test:`, `chore:` non-release maintenance
+   - Add `BREAKING CHANGE:` in the commit footer for major releases.
+3. Open a pull request targeting `next` and include verification output in the PR description.
 
-2.  **Job 2: Build & Upload Assets**
-    -   This job starts automatically after "Create Release" succeeds.
-    -   It checks out the code from the newly created Git tag.
-    -   Builds the application in parallel for all target platforms (macOS, Windows, Linux).
-    -   Uploads all the built binaries and installers to the draft release created in the previous step.
+## Release Workflow (Maintainers)
 
-This consolidated process removes the complex coordination between multiple workflows, making it more robust and easier to maintain.
+Releases are automated via `.github/workflows/release.yml` and [semantic-release](https://github.com/semantic-release/semantic-release):
 
-#### 4. Publish the Release
-
-1.  **Check Workflows**: Go to the "Actions" tab in your GitHub repository to monitor the progress.
-2.  **Review and Publish**: Once all builds and uploads are complete, go to the "Releases" page.
-    -   Find the latest draft release.
-    -   Review the auto-generated notes and the uploaded artifacts.
-    -   When you're ready, manually click **"Publish release"**.
-
-That's it! The new version is now publicly available.
+1. Merges to `next` create draft pre-releases (`app-vX.Y.Z-next.N`).
+2. Merges from `next` into `main` bump versions (`package.json`, `Cargo.toml`, `tauri.conf.json`), update `CHANGELOG.md`, tag `app-vX.Y.Z`, build Tauri desktop installers + standalone `rw` CLI archives with `SHA256SUMS.txt` across macOS, Linux, and Windows, and attach all artifacts to a draft GitHub Release for maintainer sign-off.
