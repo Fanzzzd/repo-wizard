@@ -718,7 +718,13 @@ function update(t: Transition, msg: AppMessage) {
     case 'StartReviewFromOps': {
       if (!rootPath) return send(M.OpenFolder());
       if (m.loading) return warn('A workspace is loading.');
-      if (m.reviewBusy || session || m.runs.length || m.preparing)
+      const blockingSession =
+        session &&
+        !(
+          msg._tag === 'StartReviewFromOps' &&
+          session.backupId === 'demo-backup'
+        );
+      if (m.reviewBusy || blockingSession || m.runs.length || m.preparing)
         return warn('Finish the current turn or review first.');
       patch({ reviewBusy: true });
       issue(

@@ -17,63 +17,48 @@ import type {
   ViewMode,
 } from '../app/types';
 import { estimateTokens } from './token_estimator';
+import { computeChangeRiskScore } from './prompt_optimizer';
 
 export const DEMO_ROOT = '/demo/repo-wizard-demo';
 
 export const isDemoPath = (rootPath: string) => rootPath === DEMO_ROOT;
 
 export const DEMO_FILES: Record<string, string> = {
-  'src-tauri/src/harness.rs': `//! Closed-loop patch + verify harness (v13).
-use crate::context_packer::{pack_workspace, PackBudget};
-use crate::diff_engine::{apply_guarded_snapshot, rollback_snapshot};
+  'src-tauri/src/harness.rs': `//! Closed-loop patch + verify harness.
+use crate::context_packer::pack_workspace;
+use crate::diff_engine::{
+    apply_snapshot, commit_snapshot, rollback_snapshot,
+};
 
-pub struct HarnessConfig {
-    pub verify_cmd: String,
-    pub max_turns: u8,
-    pub token_budget: usize,
-}
-
-pub struct HarnessOutcome {
-    pub verified: bool,
-    pub turns: u8,
-    pub prompt_tokens: usize,
-    pub skeleton_tokens_saved: usize,
-}
-
-pub fn run_closed_loop(root: &str, prompt: &str, cfg: &HarnessConfig) -> Result<HarnessOutcome, String> {
-    let packed = pack_workspace(root, prompt, PackBudget::new(cfg.token_budget))?;
+pub fn run_closed_loop(
+    root: &str,
+    prompt: &str,
+    verify_cmd: &str,
+    max_turns: u8,
+) -> Result<bool, String> {
+    let packed = pack_workspace(root, prompt, 4_800)?;
     let mut last_err = String::new();
 
-    for turn in 1..=cfg.max_turns {
-        let snapshot = apply_guarded_snapshot(root, &packed.context, &last_err)?;
-        match execute_verify(root, &cfg.verify_cmd) {
+    for _turn in 1..=max_turns {
+        let snap = apply_snapshot(root, &packed.context, &last_err)?;
+        match execute_verify(root, verify_cmd) {
             Ok(()) => {
-                rollback_snapshot(&snapshot)?;
-                return Ok(HarnessOutcome {
-                    verified: true,
-                    turns: turn,
-                    prompt_tokens: packed.prompt_tokens,
-                    skeleton_tokens_saved: packed.skeleton_tokens_saved,
-                });
+                commit_snapshot(&snap)?;
+                return Ok(true);
             }
             Err(diag) => {
-                rollback_snapshot(&snapshot).ok();
+                rollback_snapshot(&snap).ok();
                 last_err = diag;
             }
         }
     }
 
-    Ok(HarnessOutcome {
-        verified: false,
-        turns: cfg.max_turns,
-        prompt_tokens: packed.prompt_tokens,
-        skeleton_tokens_saved: packed.skeleton_tokens_saved,
-    })
+    Ok(false)
 }
 
 fn execute_verify(_root: &str, cmd: &str) -> Result<(), String> {
     if cmd.trim().is_empty() {
-        return Err("Empty verify command".into());
+        return Err("empty verify command".into());
     }
     Ok(())
 }
@@ -600,6 +585,12 @@ function buildArchaeology(): RepoArchaeology {
     ],
     coChangePairs: [
       {
+        fileA: 'src-tauri/src/harness.rs',
+        fileB: 'src/app/state/turns.ts',
+        coCommits: 14,
+        confidence: 0.82,
+      },
+      {
         fileA: 'src/app/state/AppStore.ts',
         fileB: 'src/app/state/turns.ts',
         coCommits: 11,
@@ -610,12 +601,6 @@ function buildArchaeology(): RepoArchaeology {
         fileB: 'src/app/components/DiffReviewView.ts',
         coCommits: 8,
         confidence: 0.66,
-      },
-      {
-        fileA: 'src-tauri/src/harness.rs',
-        fileB: 'src/app/state/turns.ts',
-        coCommits: 14,
-        confidence: 0.82,
       },
       {
         fileA: 'src-tauri/src/diff_engine.rs',
@@ -700,34 +685,28 @@ function buildDemoArenaAndReview(): {
     ok: true,
     agentName: 'OpenCode',
     protocolVersion: 1,
-    currentModel: 'anthropic/claude-sonnet-4.6',
+    currentModel: 'anthropic/claude-sonnet',
     models: [
-      { id: 'anthropic/claude-sonnet-4.6', name: 'Claude Sonnet 4.6' },
-      { id: 'deepseek/deepseek-v4.1-flash', name: 'DeepSeek V4.1 Flash' },
-      { id: 'openai/gpt-5.3-codex', name: 'GPT-5.3 Codex' },
+      { id: 'anthropic/claude-sonnet', name: 'Claude Sonnet' },
+      { id: 'openai/codex', name: 'Codex' },
+      { id: 'google/gemini', name: 'Gemini' },
     ],
   };
 
   const harnessOriginal = DEMO_FILES['src-tauri/src/harness.rs'];
   const harnessPatchA = harnessOriginal.replace(
-    'rollback_snapshot(&snapshot).ok();',
-    'if let Err(rb_err) = rollback_snapshot(&snapshot) {\n                    return Err(format!("Rollback failed after verify error ({diag}): {rb_err}"));\n                }'
+    '                rollback_snapshot(&snap).ok();',
+    '                if let Err(rb_err) = rollback_snapshot(&snap) {\n                    return Err(format!(\n                        "rollback ({rb_err}); test err: {diag}"\n                    ));\n                }'
   );
   const harnessPatchB = harnessOriginal.replace(
-    'rollback_snapshot(&snapshot).ok();',
-    'rollback_snapshot(&snapshot).map_err(|e| format!("Snapshot rollback failed: {e}"))?;'
+    '                rollback_snapshot(&snap).ok();',
+    '                rollback_snapshot(&snap)\n                    .map_err(|rb_err| format!("rollback failed: {rb_err}"))?;'
   );
 
   const turnsOriginal = DEMO_FILES['src/app/state/turns.ts'];
   const turnsPatch = turnsOriginal.replace(
     "export function isHarnessArmed(mode: 'edit' | 'qa', autoVerify: boolean, verifyCmd: string): boolean {\n  return mode === 'edit' && autoVerify && verifyCmd.trim().length > 0;\n}",
     "export function isHarnessArmed(mode: 'edit' | 'qa', autoVerify: boolean, verifyCmd: string): boolean {\n  if (mode !== 'edit' || !autoVerify) return false;\n  return verifyCmd.trim().length > 0;\n}"
-  );
-
-  const pyOriginal = DEMO_FILES['scripts/eval_harness.py'];
-  const pyPatch = pyOriginal.replace(
-    '    mid = ordered[len(ordered) // 2] if ordered else 0',
-    '    mid = ordered[(len(ordered) - 1) // 2] if ordered else 0'
   );
 
   const opA1: ChangeOperation = {
@@ -739,7 +718,7 @@ function buildDemoArenaAndReview(): {
       strategy: 'exact',
       confidence: 1,
       hunksApplied: 1,
-      addedLines: 3,
+      addedLines: 5,
       removedLines: 1,
       warnings: [],
       canonicalHash: '9f4a21c8e7d31044',
@@ -783,7 +762,7 @@ function buildDemoArenaAndReview(): {
       strategy: 'indent_normalized',
       confidence: 0.96,
       hunksApplied: 1,
-      addedLines: 1,
+      addedLines: 2,
       removedLines: 1,
       warnings: [],
       canonicalHash: '7b1d84e2c5a901ee',
@@ -794,9 +773,9 @@ function buildDemoArenaAndReview(): {
         curseLevel: 'mild',
         suspiciousLines: [
           {
-            lineNumber: 35,
+            lineNumber: 30,
             preview:
-              'rollback_snapshot(&snapshot).map_err(|e| format!("Snapshot rollback failed: {e}"))?;',
+              '.map_err(|rb_err| format!("rollback failed: {rb_err}"))?;',
             bits: 5.4,
           },
         ],
@@ -805,42 +784,12 @@ function buildDemoArenaAndReview(): {
   };
   const opB2: ChangeOperation = { ...opA2 };
 
-  const opPy: ChangeOperation = {
-    type: 'modify',
-    filePath: 'scripts/eval_harness.py',
-    content: pyPatch,
-    isNewFile: false,
-    matchInfo: {
-      strategy: 'fuzzy',
-      confidence: 0.94,
-      hunksApplied: 1,
-      addedLines: 1,
-      removedLines: 1,
-      warnings: ['Line offset shifted by +2 lines from baseline context'],
-      canonicalHash: '2a6e91b4c8d04411',
-      entropy: {
-        meanBits: 4.92,
-        baselineBits: 3.15,
-        zScore: 1.74,
-        curseLevel: 'mild',
-        suspiciousLines: [
-          {
-            lineNumber: 12,
-            preview:
-              '    mid = ordered[(len(ordered) - 1) // 2] if ordered else 0',
-            bits: 5.1,
-          },
-        ],
-      },
-    },
-  };
-
   const contestants: ArenaContestantState[] = [
     {
       id: 'A',
-      name: 'Claude Sonnet 4.6',
+      name: 'Claude Sonnet',
       acpAgentId: agent.id,
-      acpModelId: 'anthropic/claude-sonnet-4.6',
+      acpModelId: 'anthropic/claude-sonnet',
       rawMarkdown:
         '## src-tauri/src/harness.rs\n```rust\n' + harnessPatchA + '\n```',
       thought:
@@ -854,7 +803,7 @@ function buildDemoArenaAndReview(): {
       analysis: {
         operations: [opA1, opA2],
         fileCount: 2,
-        totalAddedLines: 5,
+        totalAddedLines: 7,
         totalRemovedLines: 2,
         avgConfidence: 1,
         fuzzyHunkFiles: 0,
@@ -864,9 +813,9 @@ function buildDemoArenaAndReview(): {
     },
     {
       id: 'B',
-      name: 'DeepSeek V4.1 Flash',
+      name: 'Codex',
       acpAgentId: agent.id,
-      acpModelId: 'deepseek/deepseek-v4.1-flash',
+      acpModelId: 'openai/codex',
       rawMarkdown:
         '## src-tauri/src/harness.rs\n```rust\n' + harnessPatchB + '\n```',
       thought: 'Propagate rollback failure directly via map_err.',
@@ -879,7 +828,7 @@ function buildDemoArenaAndReview(): {
       analysis: {
         operations: [opB1, opB2],
         fileCount: 2,
-        totalAddedLines: 3,
+        totalAddedLines: 4,
         totalRemovedLines: 2,
         avgConfidence: 0.98,
         fuzzyHunkFiles: 1,
@@ -893,38 +842,32 @@ function buildDemoArenaAndReview(): {
     {
       id: 'demo-chg-1',
       status: 'pending',
-      sourceModel: 'Claude Sonnet 4.6',
+      sourceModel: 'Claude Sonnet',
       operation: opA1,
     },
     {
       id: 'demo-chg-2',
-      status: 'pending',
-      sourceModel: 'Claude Sonnet 4.6',
-      operation: opPy,
-    },
-    {
-      id: 'demo-chg-3',
       status: 'applied',
-      sourceModel: 'Claude Sonnet 4.6',
+      sourceModel: 'Claude Sonnet',
       operation: opA2,
     },
   ];
+  changes.sort((a, b) => computeChangeRiskScore(b) - computeChangeRiskScore(a));
 
   const review: ReviewSessionState = {
     backupId: 'demo-backup',
     changes,
-    activeId: 'demo-chg-1',
+    activeId: changes[0].id,
     combo: 1,
     sideBySide: true,
     originals: [
       ['demo-chg-1', harnessOriginal],
-      ['demo-chg-2', pyOriginal],
-      ['demo-chg-3', turnsOriginal],
+      ['demo-chg-2', turnsOriginal],
     ],
     error: null,
     harnessVerification: {
       verified: true,
-      verifyCmd: 'cargo test && pnpm test:ui (24/24 passed)',
+      verifyCmd: 'cargo test',
       verifyMs: 840,
       turns: 2,
       promptTokens: 1180,
@@ -965,7 +908,17 @@ export interface DemoUrlOverrides {
   readonly view?: ViewMode;
   readonly theme?: ThemeName;
   readonly dark?: boolean;
+  readonly compare?: string;
+  readonly lens?: AppModel['lens'];
+  readonly file?: string;
+  readonly manual?: boolean;
 }
+
+const VALID_LENSES = new Set<AppModel['lens']>([
+  'gravity',
+  'hotspots',
+  'ghosts',
+]);
 
 export function parseDemoUrlParams(search: string): DemoUrlOverrides {
   const params = new URLSearchParams(search);
@@ -973,6 +926,10 @@ export function parseDemoUrlParams(search: string): DemoUrlOverrides {
   const rawView = params.get('view');
   const rawTheme = params.get('theme');
   const rawScheme = params.get('scheme');
+  const rawCompare = params.get('compare');
+  const rawLens = params.get('lens');
+  const rawFile = params.get('file');
+  const manual = params.get('manual') === '1';
   return {
     demo,
     ...(rawView && VALID_VIEWS.has(rawView as ViewMode)
@@ -986,6 +943,12 @@ export function parseDemoUrlParams(search: string): DemoUrlOverrides {
       : rawScheme === 'dark'
         ? { dark: true }
         : {}),
+    ...(rawCompare && rawCompare in DEMO_FILES ? { compare: rawCompare } : {}),
+    ...(rawLens && VALID_LENSES.has(rawLens as AppModel['lens'])
+      ? { lens: rawLens as AppModel['lens'] }
+      : {}),
+    ...(rawFile && rawFile in DEMO_FILES ? { file: rawFile } : {}),
+    ...(manual ? { manual: true } : {}),
   };
 }
 
@@ -994,12 +957,8 @@ export function createDemoWorkspacePatch(
 ): Partial<AppModel> {
   const fileTree = buildTree();
   const files = Object.keys(DEMO_FILES).map(rel => `${DEMO_ROOT}/${rel}`);
-  const selectedRel = [
-    'src-tauri/src/harness.rs',
-    'src/app/state/turns.ts',
-    'src-tauri/src/context_packer.rs',
-  ];
-  const skeletonRel = new Set(['src-tauri/src/context_packer.rs']);
+  const selectedRel = ['src-tauri/src/harness.rs', 'src/app/state/turns.ts'];
+  const skeletonRel = new Set<string>([]);
   const context: ContextFile[] = selectedRel.map(rel => {
     const full = `${DEMO_ROOT}/${rel}`;
     if (skeletonRel.has(rel)) {
@@ -1023,6 +982,8 @@ export function createDemoWorkspacePatch(
     };
   });
   const arenaAndReview = buildDemoArenaAndReview();
+  const autoVerify = !overrides.manual;
+  const openRel = overrides.file;
 
   return {
     rootPath: DEMO_ROOT,
@@ -1037,7 +998,7 @@ export function createDemoWorkspacePatch(
       `${DEMO_ROOT}/src/app/components`,
     ],
     selectedFilePaths: selectedRel.map(rel => `${DEMO_ROOT}/${rel}`),
-    skeletonFilePaths: [`${DEMO_ROOT}/src-tauri/src/context_packer.rs`],
+    skeletonFilePaths: [],
     context,
     contextPending: false,
     loading: false,
@@ -1045,10 +1006,10 @@ export function createDemoWorkspacePatch(
     archaeology: buildArchaeology(),
     evo: buildEvo(),
     instructions:
-      'Propagate snapshot rollback errors inside Harness v13 repair loop and keep verify diagnostics intact.',
+      'Propagate snapshot rollback errors inside the repair loop without losing the original verify diagnostic.',
     composerMode: 'edit',
-    verifyCmd: 'cargo test && pnpm test:ui',
-    autoVerify: true,
+    verifyCmd: 'cargo test',
+    autoVerify,
     maxTurns: 2,
     agents: arenaAndReview.agents,
     probes: arenaAndReview.probes,
@@ -1058,6 +1019,20 @@ export function createDemoWorkspacePatch(
     selectedWinners: arenaAndReview.selectedWinners,
     review: arenaAndReview.review,
     view: overrides.view ?? 'workspace',
+    ...(overrides.compare
+      ? {
+          arenaComparePath: overrides.compare,
+          arenaCompareModels: ['A', 'B'] as const,
+        }
+      : {}),
+    ...(overrides.lens ? { lens: overrides.lens } : {}),
+    ...(openRel
+      ? {
+          activeFilePath: `${DEMO_ROOT}/${openRel}`,
+          content: DEMO_FILES[openRel],
+          fileLoading: false,
+        }
+      : {}),
     ...(overrides.theme ? { theme: overrides.theme } : {}),
     ...(overrides.dark !== undefined ? { dark: overrides.dark } : {}),
   };

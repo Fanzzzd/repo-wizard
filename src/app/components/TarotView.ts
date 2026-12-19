@@ -355,7 +355,7 @@ function deal(m: AppModel, graph: RepoConstellation) {
         ? 'Outside the static graph sample'
         : node.fanIn === 0 && node.fanOut === 0
           ? 'Isolated module · 0 static links'
-          : `${node.fanIn} importers · ${node.fanOut} imports`;
+          : `${node.fanIn} ${node.fanIn === 1 ? 'importer' : 'importers'} · ${node.fanOut} ${node.fanOut === 1 ? 'import' : 'imports'}`;
     const [[label, value], [other, amount], [detail, count]] = metrics;
     // The poster's unwrapped detail line is 272px wide at 14px monospace.
     const metricDetail = `${detail} ${count}`;

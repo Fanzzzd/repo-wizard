@@ -16,12 +16,43 @@ import { task } from './commands';
 
 const rootPath = S.String;
 async function stage(root: string, items: typeof ReviewItems.Type) {
+  if (!items.length)
+    throw Error('No patch operations found. Check the response format.');
+  if (!api.hasTauriIpc() && root === '/demo/repo-wizard-demo') {
+    const { readDemoFile } = await import('#lib/demo_workspace');
+    const changes = items.map((item, idx) => ({
+      id: `demo-staged-${idx + 1}`,
+      status: 'pending' as const,
+      ...(item.sourceModel ? { sourceModel: item.sourceModel } : {}),
+      operation: item.operation,
+    }));
+    changes.sort(
+      (a, b) => computeChangeRiskScore(b) - computeChangeRiskScore(a)
+    );
+    const originals = changes.map(c => {
+      const rel = getOperationTargetPath(c.operation);
+      const text =
+        'isNewFile' in c.operation && c.operation.isNewFile
+          ? ''
+          : (readDemoFile(rel) ?? '');
+      return [c.id, text] as const;
+    });
+    return M.ReviewReady({
+      review: {
+        backupId: 'demo-backup',
+        changes,
+        activeId: changes[0].id,
+        combo: 0,
+        sideBySide: true,
+        originals,
+        error: null,
+      },
+    });
+  }
   if (!api.hasTauriIpc())
     throw Error(
       'Open Repo Wizard on desktop to stage patches against local files.'
     );
-  if (!items.length)
-    throw Error('No patch operations found. Check the response format.');
   const seen = new Set<string>();
   for (const { operation: op } of items) {
     const paths = op.type === 'move' ? [op.fromPath, op.toPath] : [op.filePath];

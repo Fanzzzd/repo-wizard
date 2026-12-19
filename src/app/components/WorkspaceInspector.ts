@@ -422,7 +422,7 @@ function compose(h: H, m: AppModel) {
           BookOpen
         ),
         h.details(
-          h.summary('Legacy Clipboard'),
+          h.summary('Manual clipboard'),
           h.div.class('rw-stack').children(
             h.div
               .class('rw-line')

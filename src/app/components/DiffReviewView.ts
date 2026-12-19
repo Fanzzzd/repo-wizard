@@ -191,7 +191,7 @@ export function DiffReviewView(h: H, m: AppModel) {
               info.removedLines +
               ' · ' +
               info.hunksApplied +
-              ' hunks'
+              (info.hunksApplied === 1 ? ' hunk' : ' hunks')
           ),
         entropy &&
           h.span

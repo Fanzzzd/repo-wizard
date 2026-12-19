@@ -27,10 +27,10 @@ function ensureMonacoThemes(monaco: MonacoApi) {
       'editorLineNumber.activeForeground': '#e4e4e7',
       'editor.selectionBackground': '#4f46e544',
       'editorGutter.background': '#0c0c0d',
-      'diffEditor.insertedTextBackground': '#10b98126',
-      'diffEditor.insertedLineBackground': '#10b98118',
-      'diffEditor.removedTextBackground': '#f43f5e2c',
-      'diffEditor.removedLineBackground': '#f43f5e18',
+      'diffEditor.insertedTextBackground': '#10b98142',
+      'diffEditor.insertedLineBackground': '#10b98124',
+      'diffEditor.removedTextBackground': '#f43f5e44',
+      'diffEditor.removedLineBackground': '#f43f5e24',
     },
   });
 
@@ -191,11 +191,23 @@ export const AttachMonacoDiff = Mount.makeStream(
             const lang = initial.language || 'plaintext';
             const origModel = monaco.editor.createModel(initial.original, lang);
             const modModel = monaco.editor.createModel(initial.modified, lang);
+            const revealFirstChange = () => {
+              const lineChanges = diffEditor.getLineChanges();
+              if (!lineChanges || lineChanges.length === 0) return;
+              const first = lineChanges[0];
+              const targetLine = Math.max(
+                1,
+                first.modifiedStartLineNumber || first.originalStartLineNumber
+              );
+              diffEditor.getModifiedEditor().revealLineInCenter(targetLine);
+            };
+            const diffListener = diffEditor.onDidUpdateDiff(revealFirstChange);
             diffEditor.setModel({ original: origModel, modified: modModel });
-            return { diffEditor, origModel, modModel };
+            return { diffEditor, origModel, modModel, diffListener };
           }),
-          ({ diffEditor, origModel, modModel }) =>
+          ({ diffEditor, origModel, modModel, diffListener }) =>
             Effect.sync(() => {
+              diffListener.dispose();
               diffEditor.setModel(null);
               diffEditor.dispose();
               origModel.dispose();

@@ -121,7 +121,7 @@ export const TabsIndicator = <Msg>(
   tabs.indicator(
     h.span.class(
       cn(
-        'pointer-events-none absolute top-0 left-0 transition-[translate,width,height] duration-200 ease-out',
+        'pointer-events-none absolute top-0 left-0 transition-[translate,width,height] duration-200 ease-out motion-reduce:transition-none',
         'w-[var(--active-tab-width)] translate-x-[var(--active-tab-left)]',
         'group-data-[variant=underline]/tabs-list:data-[orientation=horizontal]:top-auto',
         'group-data-[variant=underline]/tabs-list:data-[orientation=horizontal]:-bottom-px',

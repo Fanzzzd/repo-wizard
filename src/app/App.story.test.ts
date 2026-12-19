@@ -1667,4 +1667,33 @@ describe('UX Craft, State Reliability & Demo Mode', () => {
     assert.isTrue(next.model.contextPending);
     assert.strictEqual(next.jobs.length, 1);
   });
+
+  it('deep-links demo compare view, keeps risk-first order, and allows Arena-to-Review staging', async () => {
+    const { parseDemoUrlParams, createDemoWorkspacePatch } = await import(
+      '#lib/demo_workspace'
+    );
+    const { computeChangeRiskScore } = await import('#lib/prompt_optimizer');
+    const overrides = parseDemoUrlParams(
+      '?demo=1&view=arena&compare=src-tauri/src/harness.rs&lens=ghosts'
+    );
+    const loaded = transition(
+      initialModel(),
+      M.DemoWorkspaceLoaded({ patch: createDemoWorkspacePatch(overrides) })
+    ).model;
+    assert.strictEqual(loaded.arenaComparePath, 'src-tauri/src/harness.rs');
+    assert.deepEqual(loaded.arenaCompareModels, ['A', 'B']);
+    assert.strictEqual(loaded.lens, 'ghosts');
+    const scores = (loaded.review?.changes ?? []).map(c =>
+      computeChangeRiskScore(c)
+    );
+    assert.isAbove(scores.length, 1);
+    for (let i = 1; i < scores.length; i++) {
+      assert.isAtLeast(scores[i - 1], scores[i]);
+    }
+    // Clicking "Review picks" inside demo Arena replaces demo-backup instead of warning.
+    const staged = transition(loaded, M.StartReviewFromOps());
+    assert.isTrue(staged.model.reviewBusy);
+    assert.strictEqual(staged.jobs.length, 1);
+    assert.isEmpty(staged.toasts);
+  });
 });

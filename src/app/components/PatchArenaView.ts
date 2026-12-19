@@ -415,7 +415,7 @@ function seat(
           .key('legacy')
           .class('mt-auto border-t pt-1 ' + disclosure)
           .children(
-            h.summary('Legacy raw paste'),
+            h.summary('Paste raw response'),
             h.div.class('mt-1 grid gap-2').children(
               h.input
                 .class('rw-field')
