@@ -56,7 +56,7 @@ const Format = S.Literals(['whole', 'diff', 'unified']);
 const Lens = S.Literals(['gravity', 'hotspots', 'ghosts']);
 const Action = S.Literals(['single', 'duel', 'copy', 'preview', 'harness']);
 const Panel = S.Literals(['compose', 'history']);
-const Menu = S.Literals(['studio', 'spells']);
+const Menu = S.Literals(['studio', 'spells', 'recent']);
 const Fields = S.Literals([
   'instructions',
   'filter',
@@ -336,6 +336,9 @@ export const AppModel = S.Struct({
   maxTurns: S.optionalKey(num),
   harness: S.optionalKey(S.NullOr(HarnessProgress)),
   pendingVerification: S.optionalKey(S.NullOr(HarnessVerification)),
+  fileLoading: S.optionalKey(bool),
+  evoLoading: S.optionalKey(bool),
+  evoVersion: S.optionalKey(num),
 });
 export type AppModel = typeof AppModel.Type;
 const request = { version: num };
@@ -381,11 +384,12 @@ export const AppMessage = UiSchema.TaggedEnum({
   ExportTarotPoster: { input: Poster },
   LoadedEvoKit: { ...request, evo: Evo },
   ReadEvo: file,
-  ReadEvoResult: { ...file, text: str },
+  ReadEvoResult: { ...file, text: str, version: S.optionalKey(num) },
   SetView: { view: ViewMode },
   TogglePalette: {},
   FindFile: {},
   MovePalette: { delta: num },
+  SelectPalette: { index: num },
   ChoosePalette: { index: num },
   OpenModal: { modal: Modal },
   CloseModal: {},
@@ -464,6 +468,7 @@ export const AppMessage = UiSchema.TaggedEnum({
   StartReviewFromOps: {},
   ReviewReady: { review: ReviewSession },
   SelectChange: id,
+  StepReviewChange: { delta: num },
   ToggleDiff: {},
   ApplyChange: id,
   RevertChange: id,
@@ -472,6 +477,8 @@ export const AppMessage = UiSchema.TaggedEnum({
   FinishReview: {},
   ReviewUpdated: { review: ReviewSession },
   ReviewFinished: {},
+  LoadDemoWorkspace: {},
+  DemoWorkspaceLoaded: { patch: dto<Partial<AppModel>>() },
   Notice: { title: str },
   Failed: { scope: str, error: str, version: S.optionalKey(num) },
 });

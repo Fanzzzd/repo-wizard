@@ -1,6 +1,5 @@
 @import 'tailwindcss';
 @import './tokens.css';
-@import './themes.css';
 @import './observatory.css';
 
 /* `dark:` follows the `dark` class on the root element, not the OS. */

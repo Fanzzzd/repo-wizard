@@ -8,6 +8,11 @@ import { Popover } from 'effect/ui/kit';
 import { PopoverPopup, PopoverPositioner } from '#ui/popover';
 import { M, type AppMessage, type H, type AppModel } from '../types';
 
+export const isMac = () =>
+  typeof navigator !== 'undefined' &&
+  /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent || '');
+export const modKey = (suffix: string) =>
+  isMac() ? '⌘' + suffix : 'Ctrl+' + suffix;
 export const icon = (h: H, node: IconNode, size = 15) =>
   Icon(h, node, { size });
 export const key = (h: H, label: string) => Kbd(h).children(label);

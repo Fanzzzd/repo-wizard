@@ -1,3 +1,4 @@
+import { isTauri } from '@tauri-apps/api/core';
 import {
   ArrowUpRight,
   BookOpen,
@@ -8,13 +9,20 @@ import {
   GitFork,
   Map,
   Microscope,
+  ShieldCheck,
   Sparkles,
 } from 'lucide';
 import { ARCANE_SPELLBOOK } from '#lib/spellbook';
 import { formatTokenCount as fmt } from '#lib/token_estimator';
 import { M, type AppModel, type H } from '../types';
 import { basename } from '../state/domain';
-import { button, icon, key } from './controls';
+import {
+  autoVerifyOn,
+  harnessArmed,
+  maxTurnsOf,
+  verifyCommand,
+} from '../state/turns';
+import { button, icon, key, modKey } from './controls';
 
 const portals = [
   {
@@ -151,6 +159,8 @@ function astrolabe(h: H) {
 }
 export function Launchpad(h: H, m: AppModel) {
   const g = m.constellation;
+  const cmd = verifyCommand(m);
+  const armed = harnessArmed(m);
   return h.section
     .class('rw-launchpad rw-observatory-bg thin-scrollbar')
     .children(
@@ -161,32 +171,67 @@ export function Launchpad(h: H, m: AppModel) {
           .attr('title', m.rootPath || 'Repo Wizard')
           .children(m.rootPath ? basename(m.rootPath) : 'Repo Wizard'),
         m.rootPath
-          ? h.div
-              .class('rw-metrics')
-              .children(
-                h.span(
-                  (g?.totalFiles ?? m.files.length).toLocaleString() + ' files'
+          ? h.div.children(
+              h.div
+                .class('rw-metrics')
+                .children(
+                  h.span(
+                    (g?.totalFiles ?? m.files.length).toLocaleString() +
+                      ' files'
+                  ),
+                  g && h.span(fmt(g.totalTokens) + ' tokens'),
+                  g && h.span(g.totalEdges.toLocaleString() + ' imports'),
+                  m.archaeology?.isGitRepo &&
+                    h.span(m.archaeology.commitsScanned + ' commits')
                 ),
-                g && h.span(fmt(g.totalTokens) + ' tokens'),
-                g && h.span(g.totalEdges.toLocaleString() + ' imports'),
-                m.archaeology?.isGitRepo &&
-                  h.span(m.archaeology.commitsScanned + ' commits')
-              )
-          : h.div
-              .class('rw-start')
-              .children(
-                h.p(
-                  'Explore a codebase, cast a patch, and review every change.'
+              cmd &&
+                h.div
+                  .class('rw-launchpad-harness')
+                  .children(
+                    icon(h, ShieldCheck, 14),
+                    h.span(
+                      armed
+                        ? `Harness v13 armed · ${maxTurnsOf(m)} turns`
+                        : autoVerifyOn(m)
+                          ? 'Verify command ready'
+                          : 'Auto-Verify paused'
+                    ),
+                    h.code(cmd)
+                  )
+            )
+          : h.div.class('rw-start').children(
+              h.p('Explore a codebase, cast a patch, and review every change.'),
+              h.div
+                .class('rw-start-actions')
+                .children(
+                  button(
+                    h,
+                    m.loading ? 'Opening…' : 'Open folder',
+                    M.OpenFolder(),
+                    FolderOpen,
+                    'brand',
+                    m.loading
+                  ),
+                  !isTauri() &&
+                    button(
+                      h,
+                      'Load Interactive Demo',
+                      M.LoadDemoWorkspace(),
+                      Sparkles,
+                      'outline',
+                      m.loading
+                    )
                 ),
-                button(
-                  h,
-                  m.loading ? 'Opening…' : 'Open folder',
-                  M.OpenFolder(),
-                  FolderOpen,
-                  'brand',
-                  m.loading
+              m.recentProjects.length > 0 &&
+                h.div.class('rw-launchpad-recent').children(
+                  m.recentProjects.slice(0, 5).map(rootPath =>
+                    h.button
+                      .attr('title', rootPath)
+                      .on('click', M.OpenProject({ rootPath }))
+                      .children(icon(h, FolderOpen, 13), basename(rootPath))
+                  )
                 )
-              ),
+            ),
         h.div.class('rw-portals').children(
           portals.map(p =>
             h.button
@@ -218,11 +263,11 @@ export function Launchpad(h: H, m: AppModel) {
         h.div
           .class('rw-legend')
           .children(
-            key(h, '⌘K'),
+            key(h, modKey('K')),
             'Commands',
-            key(h, '⌘P'),
+            key(h, modKey('P')),
             'Find file',
-            key(h, '⌘↵'),
+            key(h, modKey('↵')),
             'Cast'
           )
       )
@@ -236,5 +281,17 @@ export const EmptyWorkspace = (h: H, m: AppModel, label: string) =>
       h.h2(label),
       m.rootPath
         ? h.p('Scanning the repository…')
-        : button(h, 'Open folder', M.OpenFolder(), FolderOpen, 'brand')
+        : h.div
+            .class('rw-start-actions')
+            .children(
+              button(h, 'Open folder', M.OpenFolder(), FolderOpen, 'brand'),
+              !isTauri() &&
+                button(
+                  h,
+                  'Load Interactive Demo',
+                  M.LoadDemoWorkspace(),
+                  Sparkles,
+                  'outline'
+                )
+            )
     );

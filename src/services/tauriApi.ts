@@ -1,4 +1,8 @@
-import { invoke, Channel } from '@tauri-apps/api/core';
+import { invoke, isTauri, Channel } from '@tauri-apps/api/core';
+
+export const hasTauriIpc = () =>
+  isTauri() ||
+  (typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window);
 import type {
   FileNode,
   ChangeOperation,
@@ -61,11 +65,7 @@ export const isBinaryFile = async (path: string): Promise<boolean> => {
   try {
     return await invoke('is_binary_file', { path });
   } catch (err) {
-    // If check fails, assume it's binary to be safe.
-    console.warn(
-      new AppError(`Failed to check if file is binary: ${path}`, err)
-    );
-    return true;
+    throw new AppError(`Failed to check if file is binary: ${path}`, err);
   }
 };
 
@@ -254,7 +254,7 @@ export const writeToPty = async (text: string): Promise<void> => {
   try {
     await invoke('write_to_pty', { text });
   } catch (err) {
-    console.warn('Failed to write to PTY:', err);
+    throw new AppError('Failed to write to PTY', err);
   }
 };
 

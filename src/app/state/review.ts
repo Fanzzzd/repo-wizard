@@ -16,6 +16,10 @@ import { task } from './commands';
 
 const rootPath = S.String;
 async function stage(root: string, items: typeof ReviewItems.Type) {
+  if (!api.hasTauriIpc())
+    throw Error(
+      'Open Repo Wizard on desktop to stage patches against local files.'
+    );
   if (!items.length)
     throw Error('No patch operations found. Check the response format.');
   const seen = new Set<string>();
@@ -62,7 +66,7 @@ async function stage(root: string, items: typeof ReviewItems.Type) {
       },
     });
   } catch (e) {
-    await review.cleanupBackup(backupId);
+    await review.cleanupBackup(backupId).catch(err => console.warn(err));
     throw e;
   }
 }
@@ -70,14 +74,18 @@ export const StartReviewFromMarkdown = Command.make(
   'StartReviewFromMarkdown',
   { args: { rootPath, markdown: S.String, sourceModel: S.String } },
   ({ rootPath, markdown, sourceModel }) =>
-    task('review', async () =>
-      stage(
+    task('review', async () => {
+      if (!api.hasTauriIpc())
+        throw Error(
+          'Open Repo Wizard on desktop to parse and stage patches against local files.'
+        );
+      return stage(
         rootPath,
         (await api.parseChangesFromMarkdown(markdown, rootPath)).map(
           operation => ({ operation, sourceModel })
         )
-      )
-    )
+      );
+    })
 );
 export const StartReviewFromOps = Command.make(
   'StartReviewFromOps',
@@ -102,6 +110,9 @@ async function mutate(
   revert: boolean,
   id?: string
 ) {
+  const isDemo = state.backupId === 'demo-backup';
+  if (!isDemo && !api.hasTauriIpc())
+    throw Error('Open Repo Wizard on desktop to apply or revert local files.');
   const changes = state.changes.slice();
   const originals = new Map(state.originals);
   let error: string | null = null,
@@ -117,19 +128,21 @@ async function mutate(
       path = getOperationTargetPath(op),
       original = originals.get(c.id) ?? '';
     try {
-      if (op.type === 'move') {
-        await verify(root, revert ? op.toPath : op.fromPath, original);
-        await verify(root, revert ? op.fromPath : op.toPath, null);
-      } else {
-        const before = 'isNewFile' in op && op.isNewFile ? null : original;
-        await verify(
-          root,
-          path,
-          revert ? (op.type === 'delete' ? null : proposal(op)) : before
-        );
+      if (!isDemo) {
+        if (op.type === 'move') {
+          await verify(root, revert ? op.toPath : op.fromPath, original);
+          await verify(root, revert ? op.fromPath : op.toPath, null);
+        } else {
+          const before = 'isNewFile' in op && op.isNewFile ? null : original;
+          await verify(
+            root,
+            path,
+            revert ? (op.type === 'delete' ? null : proposal(op)) : before
+          );
+        }
+        if (revert) await review.revertChange(c, state.backupId, root);
+        else await review.applyChange(c, root);
       }
-      if (revert) await review.revertChange(c, state.backupId, root);
-      else await review.applyChange(c, root);
       changes[i] = { ...c, status: revert ? 'pending' : 'applied' };
       combo = revert ? 0 : combo + 1;
     } catch (e) {
@@ -178,7 +191,8 @@ export const FinishReview = Command.make(
   { args: { backupId: S.String } },
   ({ backupId }) =>
     task('review', async () => {
-      await review.cleanupBackup(backupId);
+      if (backupId !== 'demo-backup' && api.hasTauriIpc())
+        await review.cleanupBackup(backupId);
       return M.ReviewFinished();
     })
 );

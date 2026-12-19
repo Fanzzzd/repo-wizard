@@ -8,7 +8,7 @@ import { cn } from '#lib/cn';
 const base =
   'inline-flex h-8.5 shrink-0 items-center justify-center gap-1.5 rounded-md border border-transparent px-3.5 ' +
   'text-[13px] leading-none font-medium whitespace-nowrap no-underline select-none ' +
-  'transition-[background-color,border-color,color,opacity] duration-150 active:translate-y-px ' +
+  'transition-[background-color,border-color,color,opacity,transform] duration-150 active:scale-[0.98] ' +
   'data-[disabled]:cursor-not-allowed data-[disabled]:opacity-50 [&_svg]:size-[15px] [&_svg]:shrink-0 ' +
   'data-[loading]:before:size-3 data-[loading]:before:animate-spin data-[loading]:before:rounded-full ' +
   'data-[loading]:before:border-2 data-[loading]:before:border-current data-[loading]:before:border-r-transparent';

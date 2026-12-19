@@ -1,34 +1,47 @@
-/* The canvas stays neutral so source syntax, risk and theme accents can coexist. */
-html[data-theme].dark {
-  --background: #0c0c0d;
-  --card: #121214;
-  --popover: #161618;
-  --muted: #1b1b1e;
-  --secondary: #202024;
-  --accent: #26262b;
-  --border: #29292e;
-  --input: #34343a;
-  --foreground: #eeeef2;
-  --muted-foreground: #b0b0bc;
-  --success: #7fd6a5;
-  --shadow-float: 0 1px 2px #0004, 0 18px 65px -10px #000c;
-}
-html[data-theme='violet'].dark {
-  --brand: #b79bfa;
-  --brand-foreground: #1a102c;
-}
+/* Theme tokens from tokens.css drive surfaces in both light and dark modes. */
 html[data-theme] {
   --wash: color-mix(in oklab, var(--brand) 12%, var(--card));
   --line: color-mix(in oklab, var(--brand) 28%, var(--border));
   --dim: var(--muted-foreground);
   --panel-width: clamp(206px, 19vw, 295px);
   --inspector-width: clamp(292px, 26vw, 390px);
+  --chart-bg: radial-gradient(
+    ellipse at 48% 46%,
+    color-mix(in oklab, var(--brand) 7%, var(--card)) 0%,
+    var(--muted) 62%,
+    color-mix(in oklab, var(--muted) 88%, var(--border)) 100%
+  );
+  --chart-hud-bg: color-mix(in oklab, var(--popover) 92%, transparent);
+  --chart-pill-bg: color-mix(in oklab, var(--popover) 96%, transparent);
+  --chart-pill-border: var(--border);
+  --tarot-plate: linear-gradient(
+    155deg,
+    var(--card),
+    color-mix(in oklab, var(--muted) 65%, var(--card)) 82%
+  );
+  --tarot-well: var(--muted);
+  --tarot-hairline: color-mix(in oklab, var(--foreground) 12%, transparent);
+  --tarot-btn-fg: #ffffff;
 }
-html[data-theme]:not(.dark) {
-  --card: #f8f8fa;
-  --popover: #fff;
-  --muted-foreground: #575765;
-  --border: #dfdfe4;
+html[data-theme].dark {
+  --shadow-float: 0 1px 2px #0004, 0 18px 65px -10px #000c;
+  --chart-bg: radial-gradient(
+    ellipse at 48% 46%,
+    color-mix(in oklab, var(--brand) 15%, var(--card)) 0%,
+    var(--card) 58%,
+    var(--background) 100%
+  );
+  --chart-hud-bg: color-mix(in oklab, var(--popover) 84%, transparent);
+  --chart-pill-bg: color-mix(in oklab, var(--background) 92%, transparent);
+  --chart-pill-border: color-mix(in oklab, var(--foreground) 16%, transparent);
+  --tarot-plate: linear-gradient(
+    155deg,
+    color-mix(in oklab, var(--card) 92%, var(--foreground) 8%),
+    var(--background) 78%
+  );
+  --tarot-well: var(--background);
+  --tarot-hairline: color-mix(in oklab, var(--foreground) 13%, transparent);
+  --tarot-btn-fg: #111321;
 }
 .rw-app,
 .rw-shell,
@@ -68,13 +81,14 @@ input[type='checkbox'] {
   cursor: pointer;
 }
 button:not(:disabled):active {
-  translate: 0 1px;
+  transform: scale(0.98);
 }
 button {
   transition:
     background-color 0.14s,
     color 0.14s,
-    border-color 0.14s;
+    border-color 0.14s,
+    transform 0.12s cubic-bezier(0.23, 1, 0.32, 1);
 }
 button:disabled,
 select:disabled {
@@ -225,6 +239,21 @@ textarea.rw-field {
 .rw-header .rw-tab {
   font-size: 12.5px;
   padding-inline: 12px;
+  min-height: 30px;
+}
+.rw-review-count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--wash);
+  color: var(--brand);
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
 }
 .rw-header .rw-tab[data-active] svg,
 .rw-rail-tabs [data-active] svg {
@@ -345,6 +374,10 @@ textarea.rw-field {
   border: 1px solid transparent;
   border-radius: 7px;
   flex: 1;
+}
+.rw-swatches button:hover {
+  border-color: var(--input);
+  background: var(--accent);
 }
 .rw-swatches button[aria-pressed='true'] {
   border-color: var(--brand);
@@ -712,6 +745,18 @@ textarea.rw-field {
 }
 .rw-verify-cmd:focus {
   border-color: var(--brand);
+  box-shadow: 0 0 0 3px var(--wash);
+}
+.rw-turns-wrap {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+}
+.rw-turns-label {
+  font-size: 11px;
+  color: var(--dim);
+  user-select: none;
 }
 .rw-turns {
   display: flex;
@@ -723,10 +768,11 @@ textarea.rw-field {
   background: var(--background);
 }
 .rw-turns button {
-  width: 20px;
+  width: 22px;
   height: 22px;
   border-radius: 4px;
   font-size: 11px;
+  font-variant-numeric: tabular-nums;
   color: var(--dim);
 }
 .rw-turns button[aria-pressed='true'] {
@@ -734,12 +780,18 @@ textarea.rw-field {
   color: var(--foreground);
 }
 .rw-verify-switch {
+  position: relative;
   flex: none;
-  width: 26px;
+  width: 28px;
   border-radius: 10px;
   background: var(--input);
   padding: 3px;
-  transition: background 0.16s;
+  transition: background-color 0.16s;
+}
+.rw-verify-switch::before {
+  content: '';
+  position: absolute;
+  inset: -8px -4px;
 }
 .rw-verify-switch span {
   display: block;
@@ -747,18 +799,73 @@ textarea.rw-field {
   height: 10px;
   background: var(--foreground);
   border-radius: 50%;
-  transition: transform 0.16s;
+  transition: transform 0.16s cubic-bezier(0.23, 1, 0.32, 1);
 }
-.rw-verify-switch[aria-pressed='true'] {
+.rw-verify-switch[aria-checked='true'] {
   background: var(--success);
 }
-.rw-verify-switch[aria-pressed='true'] span {
-  transform: translateX(10px);
+.rw-verify-switch[aria-checked='true'] span {
+  transform: translateX(12px);
   background: var(--background);
 }
 .rw-verify :disabled {
   opacity: 0.55;
   cursor: default;
+}
+.rw-harness-armed {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  padding: 7px 9px;
+  border-radius: 7px;
+  border: 1px solid color-mix(in oklab, var(--success) 32%, var(--border));
+  background: color-mix(in oklab, var(--success) 8%, var(--background));
+  color: var(--foreground);
+  font-size: 11.5px;
+  line-height: 1.4;
+}
+.rw-harness-armed svg {
+  flex: none;
+  margin-top: 1px;
+  color: var(--success);
+}
+.rw-manual-bypassed {
+  opacity: 0.56;
+  transition: opacity 0.16s ease;
+}
+.rw-manual-bypassed:hover,
+.rw-manual-bypassed:focus-within {
+  opacity: 0.88;
+}
+.rw-live-pill {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 8px;
+  border-radius: 7px;
+  border: 1px solid var(--line);
+  background: var(--wash);
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+}
+.rw-live-pill > button:first-child {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex: 1;
+  text-align: left;
+  color: var(--foreground);
+}
+.rw-viewer-loading {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  color: var(--dim);
+  font-size: 12.5px;
+  background: var(--background);
 }
 /* Live four-stage pipeline in the ACP drawer. */
 .rw-harness {
@@ -950,6 +1057,7 @@ details.rw-verified .rw-output {
   line-height: 1.18;
   font-weight: 610;
   letter-spacing: -0.05em;
+  text-wrap: balance;
   margin: 7px 0 10px;
 }
 .rw-astrolabe {
@@ -1001,6 +1109,56 @@ details.rw-verified .rw-output {
 .rw-portals {
   margin: clamp(22px, 4.5vh, 52px) 0 clamp(21px, 3.8vh, 42px);
 }
+.rw-start-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+}
+.rw-launchpad-harness {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 12px;
+  padding: 5px 11px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in oklab, var(--success) 32%, var(--border));
+  background: color-mix(in oklab, var(--success) 9%, var(--card));
+  font-size: 11.5px;
+  color: var(--foreground);
+  font-variant-numeric: tabular-nums;
+}
+.rw-launchpad-harness svg {
+  color: var(--success);
+  flex: none;
+}
+.rw-launchpad-harness code {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--brand);
+}
+.rw-launchpad-recent {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 6px;
+  margin-top: 14px;
+}
+.rw-launchpad-recent button {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--card);
+  color: var(--foreground);
+  font-size: 12px;
+}
+.rw-launchpad-recent button:hover {
+  border-color: var(--brand);
+  background: var(--wash);
+}
 .rw-portal {
   --ink: var(--brand);
   display: flex;
@@ -1019,18 +1177,6 @@ details.rw-verified .rw-output {
     ),
     var(--card);
 }
-.rw-portal[data-portal='tarot'] {
-  --ink: #ba94ee;
-}
-.rw-portal[data-portal='arena'] {
-  --ink: #e7a57f;
-}
-html:not(.dark) .rw-portal[data-portal='tarot'] {
-  --ink: #8251a9;
-}
-html:not(.dark) .rw-portal[data-portal='arena'] {
-  --ink: #ac5933;
-}
 .rw-portal > svg:first-child {
   position: absolute;
   top: 11px;
@@ -1043,15 +1189,15 @@ html:not(.dark) .rw-portal[data-portal='arena'] {
   width: 82%;
   height: 64px;
   margin-bottom: 9px;
-  filter: drop-shadow(0 0 7px color-mix(in oklab, var(--ink) 30%, transparent));
-  transition: transform 0.3s;
+  filter: drop-shadow(0 0 7px color-mix(in oklab, var(--ink) 24%, transparent));
+  transition: transform 0.22s cubic-bezier(0.23, 1, 0.32, 1);
 }
 .rw-portal:hover {
-  transform: translateY(-3px);
+  transform: translateY(-2px);
   border-color: var(--ink);
 }
 .rw-portal:hover > svg:nth-child(2) {
-  transform: scale(1.06);
+  transform: scale(1.04);
 }
 .rw-portal strong {
   font-size: clamp(13px, 1.13vw, 16px);
@@ -1275,6 +1421,10 @@ html:not(.dark) .rw-portal[data-portal='arena'] {
   width: 100%;
   height: 100%;
 }
+.rw-chart-canvas {
+  background: var(--chart-bg);
+  border-color: var(--border);
+}
 .rw-map-readout {
   display: flex;
   align-items: center;
@@ -1282,7 +1432,7 @@ html:not(.dark) .rw-portal[data-portal='arena'] {
   flex: none;
   gap: 6px 16px;
   padding: 12px 12px 0;
-  color: #b5c2dc;
+  color: var(--muted-foreground);
   font-size: 11px;
 }
 .rw-star-hud {
@@ -1292,17 +1442,16 @@ html:not(.dark) .rw-portal[data-portal='arena'] {
   width: min(100%, 326px);
   margin-left: auto;
   padding: 8px 12px;
-  border: 1px solid #a5b4fc42;
+  border: 1px solid var(--line);
   border-radius: 10px;
-  background: linear-gradient(115deg, #242e50a8, #0c1329bf);
-  box-shadow:
-    inset 0 1px #ffffff0a,
-    0 5px 18px #02061742;
+  background: var(--chart-hud-bg);
+  box-shadow: var(--shadow-sm);
   backdrop-filter: blur(12px);
   font-variant-numeric: tabular-nums;
+  color: var(--muted-foreground);
 }
 .rw-star-hud strong {
-  color: #f1f5ff;
+  color: var(--foreground);
 }
 .rw-star-tip {
   pointer-events: none;
@@ -1312,19 +1461,23 @@ html:not(.dark) .rw-portal[data-portal='arena'] {
   transition: opacity 100ms ease;
 }
 .rw-star-tip rect {
-  fill: #0b1022;
+  fill: var(--popover);
   stroke-width: 1.5;
-  filter: drop-shadow(0 5px 8px #02061799);
+  filter: drop-shadow(
+    0 5px 10px color-mix(in oklab, var(--shadow-color) 28%, transparent)
+  );
 }
-.rw-star:hover .rw-star-tip {
+.rw-star:is(:hover, :focus-visible) .rw-star-tip {
   visibility: visible;
   opacity: 1;
 }
-.rw-star:hover .rw-star-target {
-  stroke: #eef2ff;
+.rw-star:focus-visible {
+  outline: none;
+}
+.rw-star:is(:hover, :focus-visible) .rw-star-target {
+  stroke: var(--brand);
   stroke-width: 2;
-  fill: #c7d2fe24;
-  filter: drop-shadow(0 0 6px #a5b4fc);
+  fill: color-mix(in oklab, var(--brand) 16%, transparent);
 }
 .rw-map-side {
   padding: 20px;
@@ -1336,7 +1489,7 @@ html:not(.dark) .rw-portal[data-portal='arena'] {
   gap: 20px;
   width: min(1100px, 94%);
   margin: auto;
-  padding: 30px 0;
+  padding: 18px 0 28px;
 }
 .rw-arcana {
   position: relative;
@@ -1346,15 +1499,20 @@ html:not(.dark) .rw-portal[data-portal='arena'] {
   flex-direction: column;
   gap: clamp(8px, 3vh - 12px, 16px);
   padding: clamp(16px, 2.6vh, 25px) clamp(14px, 1.8vw, 25px);
-  border: 1px solid color-mix(in oklab, var(--ink) 50%, transparent);
+  border: 1px solid color-mix(in oklab, var(--ink) 42%, var(--border));
   border-radius: 16px;
   --frame:
-    inset 0 0 0 4px #10111d,
-    inset 0 0 0 5px color-mix(in oklab, var(--ink) 14%, transparent);
-  box-shadow:
-    var(--frame),
-    0 15px 34px -18px #06081799;
-  color: #f5f3fc;
+    inset 0 0 0 4px var(--card),
+    inset 0 0 0 5px color-mix(in oklab, var(--ink) 16%, transparent);
+  background:
+    radial-gradient(
+      ellipse 100% 55% at 50% 0%,
+      color-mix(in oklab, var(--ink) 11%, transparent),
+      transparent
+    ),
+    var(--tarot-plate);
+  box-shadow: var(--frame), var(--shadow-sm);
+  color: var(--foreground);
   text-align: center;
   overflow-wrap: anywhere;
 }
@@ -1362,26 +1520,46 @@ html:not(.dark) .rw-portal[data-portal='arena'] {
   border-color: var(--ink);
   box-shadow:
     var(--frame),
-    0 18px 36px -16px #060817bb,
-    0 0 24px -9px color-mix(in oklab, var(--ink) 35%, transparent);
+    var(--shadow-float),
+    0 0 22px -10px color-mix(in oklab, var(--ink) 32%, transparent);
+}
+.rw-tarot-emblem {
+  border-color: var(--tarot-hairline);
+  background:
+    radial-gradient(
+      ellipse at 50% 0%,
+      color-mix(in oklab, var(--ink) 16%, transparent),
+      transparent 72%
+    ),
+    var(--tarot-well);
+}
+.rw-tarot-target {
+  border-color: var(--tarot-hairline);
+  background: var(--tarot-well);
+  color: var(--foreground);
+}
+.rw-tarot-target:hover,
+.rw-tarot-target:focus-visible {
+  border-color: var(--ink);
+  background: color-mix(in oklab, var(--ink) 9%, var(--tarot-well));
+  color: var(--ink);
+}
+.rw-tarot-metrics {
+  border-color: var(--tarot-hairline);
+  background: color-mix(in oklab, var(--tarot-well) 60%, transparent);
+}
+.rw-tarot-metrics > div {
+  border-color: var(--tarot-hairline);
 }
 .rw-score-basis {
   margin-top: 6px;
   font-size: 11px;
   line-height: 1.4;
   text-wrap: balance;
-  color: #b6b9cf;
+  color: var(--muted-foreground);
 }
 .rw-arcana:is(:hover, :focus-within) .rw-score-basis {
-  color: #f5f3fc;
-}
-.rw-target {
-  border-radius: 6px;
-  padding: 8px;
-  font: 12px var(--font-mono);
-  width: 100%;
-  background: var(--background);
-  overflow-wrap: anywhere;
+  color: var(--foreground);
 }
 .rw-seats {
   display: grid;
@@ -1417,12 +1595,6 @@ html:not(.dark) .rw-portal[data-portal='arena'] {
 .rw-seat .rw-select + .rw-select {
   flex: 1.55;
 }
-.rw-name {
-  font-size: 14px;
-  font-weight: 570;
-  min-width: 0;
-  flex: 1;
-}
 .rw-duel {
   display: flex;
   align-items: center;
@@ -1439,12 +1611,6 @@ html:not(.dark) .rw-portal[data-portal='arena'] {
 }
 .rw-proposal:is(:hover, :focus-visible):enabled {
   box-shadow: 0 4px 12px -5px color-mix(in oklab, var(--brand) 36%, transparent);
-}
-.rw-compare {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  padding: 10px;
-  gap: 15px;
 }
 .rw-review {
   display: grid;
@@ -1687,41 +1853,20 @@ html:not(.dark) .rw-portal[data-portal='arena'] {
 @keyframes rw-view-enter {
   from {
     opacity: 0;
-    transform: translateY(5px);
   }
   to {
     opacity: 1;
-    transform: translateY(0);
   }
 }
 
 @keyframes rw-card-deal {
   from {
     opacity: 0;
-    transform: translateY(10px) scale(0.985);
+    transform: translateY(8px) scale(0.985);
   }
   to {
     opacity: 1;
     transform: translateY(0) scale(1);
-  }
-}
-
-@keyframes rw-astrolabe-float {
-  0%,
-  100% {
-    transform: translateY(0px);
-  }
-  50% {
-    transform: translateY(-3px);
-  }
-}
-
-@keyframes rw-orbit-spin {
-  from {
-    transform: rotate(0deg);
-  }
-  to {
-    transform: rotate(360deg);
   }
 }
 
@@ -1731,18 +1876,6 @@ html:not(.dark) .rw-portal[data-portal='arena'] {
   }
   to {
     stroke-dashoffset: 0;
-  }
-}
-
-@keyframes rw-beacon-pulse {
-  0%,
-  100% {
-    opacity: 0.45;
-    transform: scale(1);
-  }
-  50% {
-    opacity: 0.9;
-    transform: scale(1.06);
   }
 }
 
@@ -1758,43 +1891,25 @@ html:not(.dark) .rw-portal[data-portal='arena'] {
 .rw-full,
 .rw-launchpad,
 .rw-viewer {
-  animation: rw-view-enter 220ms cubic-bezier(0.16, 1, 0.3, 1) backwards;
-}
-
-.rw-astrolabe {
-  animation: rw-astrolabe-float 5.6s ease-in-out infinite;
-}
-
-.rw-astrolabe circle[stroke-dasharray] {
-  transform-box: fill-box;
-  transform-origin: center;
-  animation: rw-orbit-spin 42s linear infinite;
+  animation: rw-view-enter 110ms ease-out backwards;
 }
 
 .rw-portal {
   /* Release transform to hover/active transitions once the entrance deal completes. */
-  animation: rw-card-deal 280ms cubic-bezier(0.16, 1, 0.3, 1) backwards;
+  animation: rw-card-deal 240ms cubic-bezier(0.23, 1, 0.32, 1) backwards;
   transition:
-    transform 190ms cubic-bezier(0.16, 1, 0.3, 1),
-    border-color 180ms ease,
-    box-shadow 220ms ease,
-    background-color 180ms ease;
+    transform 170ms cubic-bezier(0.23, 1, 0.32, 1),
+    border-color 160ms ease,
+    box-shadow 180ms ease,
+    background-color 160ms ease;
 }
 
 .rw-portal:nth-child(2) {
-  animation-delay: 55ms;
+  animation-delay: 45ms;
 }
 
 .rw-portal:nth-child(3) {
-  animation-delay: 110ms;
-}
-
-.rw-portal:hover {
-  transform: translateY(-2px);
-}
-
-.rw-portal:active {
-  transform: translateY(0px) scale(0.99);
+  animation-delay: 90ms;
 }
 
 @media (prefers-reduced-motion: no-preference) {
@@ -1804,20 +1919,20 @@ html:not(.dark) .rw-portal[data-portal='arena'] {
     transition:
       border-color 180ms ease,
       box-shadow 200ms ease,
-      transform 180ms cubic-bezier(0.16, 1, 0.3, 1);
+      transform 180ms cubic-bezier(0.23, 1, 0.32, 1);
   }
   .rw-arcana {
     /* Release transform to the hover transition after the deal. */
-    animation: rw-card-deal 300ms cubic-bezier(0.16, 1, 0.3, 1) backwards;
+    animation: rw-card-deal 260ms cubic-bezier(0.23, 1, 0.32, 1) backwards;
   }
   .rw-arcana:nth-child(2) {
-    animation-delay: 65ms;
+    animation-delay: 55ms;
   }
   .rw-arcana:nth-child(3) {
-    animation-delay: 130ms;
+    animation-delay: 110ms;
   }
   .rw-arcana:hover {
-    transform: translateY(-3px);
+    transform: translateY(-2px);
   }
   .rw-arcana:hover::after {
     content: '';
@@ -1841,9 +1956,12 @@ html:not(.dark) .rw-portal[data-portal='arena'] {
   }
 }
 
-.rw-chart path[stroke-dasharray],
-.rw-chart line[stroke-dasharray] {
+.rw-ghost-arc {
   animation: rw-ghost-march 3.2s linear infinite;
+  animation-play-state: paused;
+}
+.rw-chart:is(:hover, :focus-within) .rw-ghost-arc {
+  animation-play-state: running;
 }
 
 .rw-star {
@@ -1863,26 +1981,33 @@ html:not(.dark) .rw-portal[data-portal='arena'] {
     background-color 140ms ease,
     border-color 140ms ease,
     color 140ms ease,
-    transform 140ms cubic-bezier(0.16, 1, 0.3, 1);
+    transform 120ms cubic-bezier(0.23, 1, 0.32, 1);
 }
 
 .rw-recipes button:hover {
   transform: translateY(-1px);
 }
 
-.rw-result:active,
-.rw-recipes button:active {
-  transform: scale(0.99);
-}
-
 @media (prefers-reduced-motion: reduce) {
-  *,
-  *::before,
-  *::after {
-    transition-duration: 0s !important;
-    transition-delay: 0s !important;
-    animation-duration: 0s !important;
-    animation-delay: 0s !important;
+  .rw-full,
+  .rw-launchpad,
+  .rw-viewer,
+  .rw-portal,
+  .rw-arcana,
+  .rw-ghost-arc,
+  .rw-rail-step[data-state='active'],
+  .rw-shimmer {
+    animation: none !important;
+  }
+  .rw-portal:hover,
+  .rw-arcana:hover,
+  .rw-seat:hover,
+  .rw-proposal:is(:hover, :focus-visible):enabled,
+  .rw-recipes button:hover,
+  button:not(:disabled):active {
+    transform: none !important;
+  }
+  html {
     scroll-behavior: auto !important;
   }
 }

@@ -114,6 +114,12 @@ export function Sidebar(h: H, m: AppModel) {
               .attrs({
                 type: 'checkbox',
                 'aria-label': 'Select folder ' + name,
+                'aria-checked':
+                  count && count < total
+                    ? 'mixed'
+                    : count && count === total
+                      ? 'true'
+                      : 'false',
               })
               .disabled(!total)
               .checked(!!count && count === total)
@@ -255,19 +261,24 @@ export function FileViewer(h: H, m: AppModel) {
         ),
         iconButton(h, 'Close file', M.CloseFile())
       ),
-    m.media?.startsWith('image/')
-      ? h.img.class('rw-media').attrs({ src: m.content, alt: basename(path) })
-      : m.media?.startsWith('video/')
-        ? h.video.class('rw-media').attrs({ src: m.content, controls: '' })
-        : m.media
-          ? h.p.class('p-6').children(m.content)
-          : h.div.class('rw-editor').onMount(
-              AttachMonacoEditor({
-                content: m.content,
-                language: getLanguageForFilePath(path) ?? 'plaintext',
-                dark: m.dark,
-                readOnly: true,
-              }).pipe(Mount.map(content => M.EditorChanged({ content })))
-            )
+    m.fileLoading
+      ? h.div
+          .class('rw-viewer-loading')
+          .attrs({ role: 'status', 'aria-live': 'polite' })
+          .children('Loading ' + basename(path) + '…')
+      : m.media?.startsWith('image/')
+        ? h.img.class('rw-media').attrs({ src: m.content, alt: basename(path) })
+        : m.media?.startsWith('video/')
+          ? h.video.class('rw-media').attrs({ src: m.content, controls: '' })
+          : m.media
+            ? h.p.class('p-6').children(m.content)
+            : h.div.class('rw-editor').onMount(
+                AttachMonacoEditor({
+                  content: m.content,
+                  language: getLanguageForFilePath(path) ?? 'plaintext',
+                  dark: m.dark,
+                  readOnly: true,
+                }).pipe(Mount.map(content => M.EditorChanged({ content })))
+              )
   );
 }

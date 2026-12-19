@@ -14,7 +14,6 @@ import { buildPrompt } from '#lib/prompt_builder';
 import { getMimeTypeFromPath } from '#lib/mime_types';
 import { errorText } from '#lib/errorHandler';
 import { buildTarotPosterSvg, exportPosterSvg } from '#lib/poster_export';
-import * as audio from '#lib/arcane_audio';
 import {
   M,
   Preferences,
@@ -59,16 +58,37 @@ const projectKey = (path: string) => {
   }
 };
 const local = 'app-settings.json';
-async function load(key: string) {
-  if (!isTauri())
+const DEMO_ROOT = '/demo/repo-wizard-demo';
+const isDemoWorkspace = (rootPath: string) =>
+  !api.hasTauriIpc() && rootPath === DEMO_ROOT;
+const isDemoFile = (path: string) =>
+  !api.hasTauriIpc() && path.startsWith(DEMO_ROOT + '/');
+const DESKTOP_ONLY =
+  'Open Repo Wizard on desktop to run local filesystem, Git, or ACP commands.';
+
+function storageGet(key: string): string | null {
+  try {
     return typeof window === 'undefined'
-      ? {}
-      : JSON.parse(window.localStorage.getItem(key) ?? '{}');
+      ? null
+      : window.localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+function storageSet(key: string, value: string) {
+  try {
+    if (typeof window !== 'undefined') window.localStorage.setItem(key, value);
+  } catch {
+    // Ignore restricted/private storage errors.
+  }
+}
+async function load(key: string) {
+  if (!isTauri()) return JSON.parse(storageGet(key) ?? '{}');
   return (await Store.load(key)).get<Record<string, unknown>>('state');
 }
 async function save(key: string, data: Preferences | Project) {
   if (!isTauri()) {
-    localStorage.setItem(key, JSON.stringify(data));
+    storageSet(key, JSON.stringify(data));
     return;
   }
   const store = await Store.load(key);
@@ -94,7 +114,40 @@ export const InitWorkspace = Command.make('InitWorkspace', {}, () =>
       S.decodeUnknownOption(Preferences)({ ...settings, ...stored }),
       () => settings
     );
+    if (
+      !isTauri() &&
+      typeof window !== 'undefined' &&
+      window.location?.search
+    ) {
+      const params = new URLSearchParams(window.location.search);
+      if (params.get('demo') === '1' || params.get('demo') === 'true') {
+        const { parseDemoUrlParams, createDemoWorkspacePatch } = await import(
+          '#lib/demo_workspace'
+        );
+        const overrides = parseDemoUrlParams(window.location.search);
+        return M.DemoWorkspaceLoaded({
+          patch: {
+            ...preferences,
+            ...createDemoWorkspacePatch(overrides),
+          },
+        });
+      }
+    }
     return M.Initialized({ rootPath, preferences });
+  })
+);
+export const LoadDemoWorkspace = Command.make('LoadDemoWorkspace', {}, () =>
+  task('demo', async () => {
+    const { parseDemoUrlParams, createDemoWorkspacePatch } = await import(
+      '#lib/demo_workspace'
+    );
+    const overrides =
+      typeof window !== 'undefined' && window.location?.search
+        ? parseDemoUrlParams(window.location.search)
+        : {};
+    return M.DemoWorkspaceLoaded({
+      patch: createDemoWorkspacePatch(overrides),
+    });
   })
 );
 export const SaveSettings = Command.make(
@@ -119,10 +172,16 @@ export const ApplyTheme = Command.make(
   { args: { theme: ThemeName, dark: S.Boolean, sfx: S.Boolean } },
   ({ theme, dark, sfx }) =>
     Effect.sync(() => {
-      if (typeof document === 'undefined') return Component.noop;
-      document.documentElement.dataset.theme = theme;
-      document.documentElement.classList.toggle('dark', dark);
-      audio.setArcaneAudioEnabled(sfx);
+      if (typeof document !== 'undefined') {
+        document.documentElement.dataset.theme = theme;
+        document.documentElement.classList.toggle('dark', dark);
+      }
+      storageSet('repo-wizard.theme', theme);
+      storageSet('repo-wizard.scheme', dark ? 'dark' : 'light');
+      if (sfx)
+        void import('#lib/arcane_audio').then(audio =>
+          audio.setArcaneAudioEnabled(true)
+        );
       return Component.noop;
     })
 );
@@ -135,7 +194,9 @@ export const PlaySound = Command.make(
     },
   },
   ({ sound, combo }) =>
-    Effect.sync(() => {
+    Effect.promise(async () => {
+      const audio = await import('#lib/arcane_audio');
+      audio.setArcaneAudioEnabled(true);
       ({
         summon: audio.playSummonChime,
         cast: audio.playCastPulse,
@@ -149,7 +210,9 @@ export const PlaySound = Command.make(
 export const OpenFolder = Command.make('OpenFolder', {}, () =>
   task('open', async () => {
     if (!isTauri())
-      throw Error('Open Repo Wizard on desktop to choose a local repository.');
+      throw Error(
+        'Open Repo Wizard on desktop to choose a local folder, or try Load Interactive Demo.'
+      );
     const rootPath = await open({
       directory: true,
       multiple: false,
@@ -160,6 +223,7 @@ export const OpenFolder = Command.make('OpenFolder', {}, () =>
 );
 export const NewWindow = Command.make('NewWindow', {}, () =>
   task('window', async () => {
+    if (!api.hasTauriIpc()) throw Error(DESKTOP_ONLY);
     await invoke('create_new_window');
     return Component.noop;
   })
@@ -171,6 +235,19 @@ export const RefreshFiles = Command.make(
     task(
       'workspace',
       async () => {
+        if (isDemoWorkspace(rootPath)) {
+          const { createDemoWorkspacePatch } = await import(
+            '#lib/demo_workspace'
+          );
+          const demo = createDemoWorkspacePatch();
+          return M.LoadedWorkspace({
+            rootPath,
+            version,
+            tree: demo.fileTree!,
+            project: null,
+          });
+        }
+        if (!api.hasTauriIpc()) throw Error(DESKTOP_ONLY);
         const [tree, saved] = await Promise.all([
           api.listDirectoryRecursive(rootPath, settings),
           restore ? load(projectKey(rootPath)).catch(() => ({})) : null,
@@ -197,6 +274,15 @@ export const ReadFile = Command.make(
     task(
       'file',
       async () => {
+        if (isDemoFile(path)) {
+          const { readDemoFile } = await import('#lib/demo_workspace');
+          return M.FileLoaded({
+            version,
+            media: null,
+            content: readDemoFile(path) ?? '// Demo file not found',
+          });
+        }
+        if (!api.hasTauriIpc()) throw Error(DESKTOP_ONLY);
         const mime = getMimeTypeFromPath(path);
         if (mime !== 'application/octet-stream')
           return M.FileLoaded({
@@ -235,6 +321,32 @@ export const ReadContext = Command.make(
           const path = fullPath
             .slice(rootPath.replace(/[\\/]$/, '').length + 1)
             .replaceAll('\\', '/');
+          if (isDemoWorkspace(rootPath)) {
+            const { readDemoFile, skeletonizeDemoFile } = await import(
+              '#lib/demo_workspace'
+            );
+            if (lite.has(fullPath)) {
+              const s = skeletonizeDemoFile(fullPath);
+              return {
+                path,
+                content: s.skeleton,
+                isSkeleton: true,
+                tokens: s.skeletonTokens,
+                originalTokens: s.originalTokens,
+              };
+            }
+            const content = readDemoFile(fullPath);
+            if (content === null) throw Error('Demo file unavailable');
+            const tokens = estimateTokens(content);
+            return {
+              path,
+              content,
+              isSkeleton: false,
+              tokens,
+              originalTokens: tokens,
+            };
+          }
+          if (!api.hasTauriIpc()) throw Error(DESKTOP_ONLY);
           if (await api.isBinaryFile(fullPath)) throw Error('Binary file');
           if (lite.has(fullPath)) {
             const x = await api.skeletonizeFile(fullPath);
@@ -275,6 +387,22 @@ export const AutoCastContext = Command.make(
     task(
       'context',
       async () => {
+        if (isDemoWorkspace(rootPath)) {
+          return M.AutoCastResult({
+            version,
+            full: [
+              `${DEMO_ROOT}/src-tauri/src/harness.rs`,
+              `${DEMO_ROOT}/src-tauri/src/diff_engine.rs`,
+              `${DEMO_ROOT}/src/app/state/turns.ts`,
+            ],
+            skeleton: [
+              `${DEMO_ROOT}/src-tauri/src/context_packer.rs`,
+              `${DEMO_ROOT}/src/app/components/DiffReviewView.ts`,
+            ],
+            terms: ['harness', 'snapshot', 'rollback', 'verify'],
+          });
+        }
+        if (!api.hasTauriIpc()) throw Error(DESKTOP_ONLY);
         const r = await api.castIncantationContext(
           rootPath,
           prompt,
@@ -298,8 +426,36 @@ export const SummonDeps = Command.make(
   ({ rootPath, settings, version, paths }) =>
     task(
       'context',
-      async () =>
-        M.FoundDeps({
+      async () => {
+        if (isDemoWorkspace(rootPath)) {
+          return M.FoundDeps({
+            version,
+            files: [
+              {
+                path: `${DEMO_ROOT}/src-tauri/src/diff_engine.rs`,
+                relativePath: 'src-tauri/src/diff_engine.rs',
+                score: 0.92,
+                hopDistance: 1,
+                reason: 'Imported by harness.rs',
+                estimatedTokens: 980,
+                skeletonTokens: 210,
+                language: 'rust',
+              },
+              {
+                path: `${DEMO_ROOT}/src/app/components/DiffReviewView.ts`,
+                relativePath: 'src/app/components/DiffReviewView.ts',
+                score: 0.78,
+                hopDistance: 1,
+                reason: 'Co-changed in 9 commits',
+                estimatedTokens: 890,
+                skeletonTokens: 190,
+                language: 'typescript',
+              },
+            ],
+          });
+        }
+        if (!api.hasTauriIpc()) throw Error(DESKTOP_ONLY);
+        return M.FoundDeps({
           version,
           files: await api.summonRelatedContext(
             rootPath,
@@ -307,7 +463,8 @@ export const SummonDeps = Command.make(
             settings,
             20
           ),
-        }),
+        });
+      },
       version
     )
 );
@@ -317,11 +474,22 @@ export const LoadConstellation = Command.make(
   ({ rootPath, settings, version }) =>
     task(
       'graph',
-      async () =>
-        M.LoadedConstellation({
+      async () => {
+        if (isDemoWorkspace(rootPath)) {
+          const { createDemoWorkspacePatch } = await import(
+            '#lib/demo_workspace'
+          );
+          return M.LoadedConstellation({
+            version,
+            graph: createDemoWorkspacePatch().constellation!,
+          });
+        }
+        if (!api.hasTauriIpc()) throw Error(DESKTOP_ONLY);
+        return M.LoadedConstellation({
           version,
           graph: await api.getRepoConstellation(rootPath, settings, 120),
-        }),
+        });
+      },
       version
     )
 );
@@ -331,11 +499,22 @@ export const LoadArchaeology = Command.make(
   ({ rootPath, version }) =>
     task(
       'graph',
-      async () =>
-        M.LoadedArchaeology({
+      async () => {
+        if (isDemoWorkspace(rootPath)) {
+          const { createDemoWorkspacePatch } = await import(
+            '#lib/demo_workspace'
+          );
+          return M.LoadedArchaeology({
+            version,
+            data: createDemoWorkspacePatch().archaeology!,
+          });
+        }
+        if (!api.hasTauriIpc()) throw Error(DESKTOP_ONLY);
+        return M.LoadedArchaeology({
           version,
           data: await api.analyzeRepoArchaeology(rootPath, 200),
-        }),
+        });
+      },
       version
     )
 );
@@ -345,20 +524,48 @@ export const LoadEvoKit = Command.make(
   ({ rootPath, version }) =>
     task(
       'graph',
-      async () =>
-        M.LoadedEvoKit({ version, evo: await api.getEvoKitSummary(rootPath) }),
+      async () => {
+        if (isDemoWorkspace(rootPath)) {
+          const { createDemoWorkspacePatch } = await import(
+            '#lib/demo_workspace'
+          );
+          return M.LoadedEvoKit({
+            version,
+            evo: createDemoWorkspacePatch().evo!,
+          });
+        }
+        if (!api.hasTauriIpc()) throw Error(DESKTOP_ONLY);
+        return M.LoadedEvoKit({
+          version,
+          evo: await api.getEvoKitSummary(rootPath),
+        });
+      },
       version
     )
 );
 export const ReadEvo = Command.make(
   'ReadEvo',
-  { args: { rootPath: str, path: str } },
-  ({ path, rootPath }) =>
-    task('evo', async () =>
-      M.ReadEvoResult({
-        path,
-        text: await api.readFileContent(rootPath + '/' + path),
-      })
+  { mode: 'switch', args: { rootPath: str, path: str, version } },
+  ({ path, rootPath, version }) =>
+    task(
+      'evo',
+      async () => {
+        if (isDemoWorkspace(rootPath)) {
+          const { readDemoFile } = await import('#lib/demo_workspace');
+          return M.ReadEvoResult({
+            path,
+            version,
+            text: readDemoFile(path) ?? 'Document unavailable in demo.',
+          });
+        }
+        if (!api.hasTauriIpc()) throw Error(DESKTOP_ONLY);
+        return M.ReadEvoResult({
+          path,
+          version,
+          text: await api.readFileContent(rootPath + '/' + path),
+        });
+      },
+      version
     )
 );
 export const ExportTarotPoster = Command.make(
@@ -454,6 +661,7 @@ export const Cli = Command.make(
   { args: { install: S.Boolean } },
   ({ install }) =>
     task('cli', async () => {
+      if (!api.hasTauriIpc()) throw Error(DESKTOP_ONLY);
       if (install) await api.installCliShim();
       const result = await api.getCliStatus();
       return M.CliResult({ status: result.error || result.status });
@@ -464,6 +672,7 @@ export const TerminalInput = Command.make(
   { args: { text: S.NullOr(str) } },
   ({ text }) =>
     task('terminal', async () => {
+      if (!api.hasTauriIpc()) throw Error(DESKTOP_ONLY);
       if (text === null) await api.killPty();
       else await api.writeToPty(text + '\r');
       return Component.noop;
@@ -475,6 +684,14 @@ export const RunTerminal = Command.make(
   ({ rootPath, command }) =>
     Stream.callback<AppMessage>(
       Effect.fnUntraced(function* (queue) {
+        if (!api.hasTauriIpc()) {
+          Queue.offerUnsafe(
+            queue,
+            M.Failed({ scope: 'terminal', error: DESKTOP_ONLY })
+          );
+          Queue.endUnsafe(queue);
+          return;
+        }
         const channel = new Channel<CommandStreamEvent>(),
           decoder = new TextDecoder();
         let finished = false;

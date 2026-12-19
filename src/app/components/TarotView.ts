@@ -36,6 +36,7 @@ const horizons = [
     roman: 'I',
     horizon: 'Past',
     accentHex: '#ff9686',
+    lightHex: '#b83b2a',
     meter: 'Danger',
     action: 'Cast Raid Fix',
     glyph: WandSparkles,
@@ -45,6 +46,7 @@ const horizons = [
     roman: 'II',
     horizon: 'Present',
     accentHex: '#b7b1ff',
+    lightHex: '#4f46b5',
     meter: 'Gravity',
     action: 'Audit Pillar',
     glyph: Orbit,
@@ -54,6 +56,7 @@ const horizons = [
     roman: 'III',
     horizon: 'Future',
     accentHex: '#75e5c9',
+    lightHex: '#0f766e',
     meter: 'Dormancy',
     action: 'Excavate',
     glyph: Pickaxe,
@@ -392,10 +395,7 @@ function deal(m: AppModel, graph: RepoConstellation) {
 
 function emblem(h: H, kind: Emblem, ink: string, roman: string) {
   return h.div
-    .class('relative h-[96px] w-full rounded-lg border border-white/10')
-    .style({
-      background: `radial-gradient(ellipse at 50% 0%, ${ink}29, transparent 72%), #080b16`,
-    })
+    .class('rw-tarot-emblem relative h-[96px] w-full rounded-lg border')
     .children(
       h
         .el('svg')
@@ -418,7 +418,7 @@ function emblem(h: H, kind: Emblem, ink: string, roman: string) {
         ),
       h.span
         .class(
-          'absolute top-1.5 left-2 font-mono text-[9px] tracking-widest text-white/60'
+          'absolute top-1.5 left-2 font-mono text-[11px] tracking-widest text-muted-foreground'
         )
         .children('ARCANA ' + roman)
     );
@@ -426,6 +426,7 @@ function emblem(h: H, kind: Emblem, ink: string, roman: string) {
 
 function renderCard(
   h: H,
+  dark: boolean,
   {
     reading,
     slot,
@@ -437,7 +438,7 @@ function renderCard(
   }: NonNullable<ReturnType<typeof deal>>['cards'][number]
 ) {
   const { target, kind, score, basis, metrics } = reading;
-  const ink = slot.accentHex;
+  const ink = dark ? slot.accentHex : slot.lightHex;
   const rule = () =>
     h.span
       .class('h-px w-12')
@@ -453,10 +454,7 @@ function renderCard(
     .join('\n');
   return h.article
     .class('rw-arcana')
-    .style({
-      '--ink': ink,
-      background: `radial-gradient(ellipse 100% 55% at 50% 0%, ${ink}1c, transparent), linear-gradient(155deg,#171926,#0f111d 72%)`,
-    })
+    .style({ '--ink': ink })
     .children(
       h.div
         .class(
@@ -470,22 +468,22 @@ function renderCard(
       emblem(h, kind, ink, slot.roman),
       h.div.children(
         h.h2
+          .class('text-foreground')
           .style({
             font: 'normal clamp(21px, 2.15vw, 26px)/1.18 Georgia, serif',
             letterSpacing: '-.025em',
-            color: '#fff2d9',
           })
           .children(card.arcanaTitle),
         h.div
           .class(
-            'mt-1 text-[10px] leading-4 font-semibold tracking-[.16em] whitespace-nowrap text-(--ink) uppercase'
+            'mt-1 text-[11px] leading-4 font-semibold tracking-[.14em] whitespace-nowrap text-(--ink) uppercase'
           )
           .children(card.subtitle)
       ),
       h.div.class('min-w-0').children(
         h.button
           .class(
-            'group flex w-full min-w-0 flex-col items-center rounded-md border border-white/10 bg-black/30 px-3 py-1.5 font-mono text-xs text-[#f4f4ff] transition-colors hover:border-(--ink) hover:bg-white/5 hover:text-(--ink) focus-visible:text-(--ink) focus-visible:outline-(--ink)'
+            'rw-tarot-target group flex w-full min-w-0 flex-col items-center rounded-md border px-3 py-1.5 font-mono text-xs transition-colors focus-visible:outline-(--ink)'
           )
           .attr('aria-label', 'Open ' + target)
           .on('click', M.ReadFile({ path }))
@@ -498,13 +496,13 @@ function renderCard(
               ),
             h.span
               .class(
-                'text-[11px] wrap-anywhere text-[#b6b9cf] group-hover:text-[#f4f4ff] group-focus-visible:text-[#f4f4ff]'
+                'text-[11px] wrap-anywhere text-muted-foreground group-hover:text-foreground group-focus-visible:text-foreground'
               )
               .children(directory)
           ),
         h.div
           .class(
-            'mt-1.5 flex min-h-4 min-w-0 items-center justify-center gap-1.5 text-[11px] text-[#b6b9cf] [&_svg]:shrink-0'
+            'mt-1.5 flex min-h-4 min-w-0 items-center justify-center gap-1.5 text-[11px] text-muted-foreground [&_svg]:shrink-0'
           )
           .children(
             icon(h, Link2, 13),
@@ -513,23 +511,21 @@ function renderCard(
       ),
       h.div
         .class(
-          'grid grid-cols-2 rounded-lg border border-white/10 bg-white/[.025] text-xs tabular-nums'
+          'rw-tarot-metrics grid grid-cols-2 rounded-lg border text-xs tabular-nums'
         )
         .children(
           metrics.map(([label, value], i) =>
             h.div
               .class(
                 'flex min-w-0 items-center justify-between gap-1 px-2.5 py-2 ' +
-                  [
-                    'border-r border-white/10',
-                    '',
-                    'col-span-2 border-t border-white/10',
-                  ][i]
+                  ['border-r', '', 'col-span-2 border-t'][i]
               )
               .children(
-                h.span.class('shrink-0 text-[#bfc2d6]').children(label),
+                h.span.class('shrink-0 text-muted-foreground').children(label),
                 h.strong
-                  .class('text-right font-mono text-[12px] wrap-anywhere')
+                  .class(
+                    'text-right font-mono text-[12px] text-foreground wrap-anywhere'
+                  )
                   .children(String(value))
               )
           )
@@ -545,24 +541,32 @@ function renderCard(
               .class('font-mono')
               .children(score === null ? 'No Git age' : score + '/100')
           ),
-        h.div.class('h-1 rounded-full bg-white/10').children(
-          h.div.class('h-full rounded-full').style({
-            width: (score ?? 0) + '%',
-            background: `linear-gradient(90deg,${ink}88, ${ink})`,
-            boxShadow: '0 0 9px ' + ink + '88',
+        h.div
+          .class('h-1.5 rounded-full bg-border')
+          .attrs({
+            role: 'meter',
+            'aria-label': slot.meter + ' score',
+            'aria-valuemin': '0',
+            'aria-valuemax': '100',
+            'aria-valuenow': String(score ?? 0),
           })
-        ),
+          .children(
+            h.div.class('h-full rounded-full').style({
+              width: (score ?? 0) + '%',
+              background: `linear-gradient(90deg,${ink}aa, ${ink})`,
+            })
+          ),
         score !== null && h.div.class('rw-score-basis').children(basis)
       ),
       h.p
         .class(
-          'flex min-h-11 grow items-center justify-center text-[13px] leading-[1.5] text-pretty text-[#d7d8e8]'
+          'flex min-h-11 grow items-center justify-center text-[13px] leading-[1.5] text-pretty text-muted-foreground'
         )
         .children(card.lore),
       Button(h, {
         onPress: M.CastTarot({ path, instructions, mode: slot.mode }),
         class:
-          'h-9 w-full bg-(--ink) font-semibold text-[#111321] hover:bg-(--ink) hover:brightness-110 focus-visible:outline-(--ink)',
+          'h-9 w-full bg-(--ink) font-semibold text-(--tarot-btn-fg) hover:bg-(--ink) hover:brightness-110 focus-visible:outline-(--ink)',
       }).children(icon(h, slot.glyph, 16), slot.action)
     );
 }
@@ -610,7 +614,6 @@ export function TarotView(h: H, m: AppModel) {
     h.div
       .key('spread-' + m.tarotSeed)
       .class('rw-tarot')
-      .style({ padding: '14px 0' })
-      .children(cards.map(c => renderCard(h, c)))
+      .children(cards.map(c => renderCard(h, m.dark, c)))
   );
 }

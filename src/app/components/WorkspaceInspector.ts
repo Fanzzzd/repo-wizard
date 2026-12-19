@@ -10,6 +10,7 @@ import {
 } from '#ui/meter';
 import {
   BookOpen,
+  CircleStop,
   Clipboard,
   Clock3,
   Cpu,
@@ -43,6 +44,7 @@ import {
   icon,
   iconButton,
   key,
+  modKey,
   picker,
   popover,
   row,
@@ -52,7 +54,7 @@ import {
 import { spellIcons } from './Launchpad';
 import { titleCase } from './CommandPalette';
 
-function cauldron(h: H, m: AppModel) {
+function cauldron(h: H, m: AppModel, bypassed: boolean) {
   const tokens = sumTokens(m) + estimateTokens(m.instructions),
     max = m.contextBudgetLimit,
     saved = savings(m);
@@ -65,70 +67,73 @@ function cauldron(h: H, m: AppModel) {
     uShapedOrdering: m.uShapedOrdering,
     arcaneQuips: m.arcaneQuipsEnabled,
   });
-  return h.section.class('rw-cauldron').children(
-    Meter(h, {
-      props: {
-        value: Math.min(tokens, max),
-        max,
-        valueText: fmt(tokens) + ' of ' + fmt(max),
-      },
-      view: meter =>
-        MeterRoot(h, meter, {
-          level:
-            tokens > max ? 'high' : tokens > max * 0.7 ? 'medium' : undefined,
-        })
-          .attr('title', m.arcaneQuipsEnabled ? mood.quip : mood.serious)
-          .children(
-            MeterLabel(h, meter).children('Token Cauldron'),
-            MeterValue(h, meter).children(fmt(tokens) + ' / ' + fmt(max)),
-            MeterTrack(h, meter, { class: 'h-1.5' }).children(
-              MeterIndicator(h, meter)
-            )
-          ),
-    }),
-    h.div.class('rw-line').children(
-      h.small(
-        m.contextPending
-          ? 'Reading files…'
-          : m.selectedFilePaths.length -
-              m.skeletonFilePaths.length +
-              ' full · ' +
-              m.skeletonFilePaths.length +
-              ' skel' +
-              (saved ? ' · −' + fmt(saved) : '')
-      ),
-      picker(
-        h,
-        'Token budget',
-        String(max),
-        CONTEXT_BUDGET_PRESETS.map(p => ({
-          id: String(p.limit),
-          name: fmt(p.limit),
-        })),
-        v => M.SetBudget({ value: Number(v) })
-      )
-    ),
-    report.diagnostics.length > 0 &&
-      h.details(
-        h.summary('Context quality · ' + report.score + '/100'),
-        report.diagnostics.map(d =>
-          h.div.class('rw-hint').children(
-            d.message,
-            d.actionType &&
-              button(
-                h,
-                d.actionLabel!,
-                M.Optimize({
-                  kind: d.actionType,
-                  paths: d.targetPaths ?? [],
-                }),
-                undefined,
-                'secondary'
+  return h.section
+    .class('rw-cauldron' + (bypassed ? ' rw-manual-bypassed' : ''))
+    .attr('data-bypassed', bypassed ? 'true' : 'false')
+    .children(
+      Meter(h, {
+        props: {
+          value: Math.min(tokens, max),
+          max,
+          valueText: fmt(tokens) + ' of ' + fmt(max),
+        },
+        view: meter =>
+          MeterRoot(h, meter, {
+            level:
+              tokens > max ? 'high' : tokens > max * 0.7 ? 'medium' : undefined,
+          })
+            .attr('title', m.arcaneQuipsEnabled ? mood.quip : mood.serious)
+            .children(
+              MeterLabel(h, meter).children('Token Cauldron'),
+              MeterValue(h, meter).children(fmt(tokens) + ' / ' + fmt(max)),
+              MeterTrack(h, meter, { class: 'h-1.5' }).children(
+                MeterIndicator(h, meter)
               )
+            ),
+      }),
+      h.div.class('rw-line').children(
+        h.small(
+          m.contextPending
+            ? 'Reading files…'
+            : m.selectedFilePaths.length -
+                m.skeletonFilePaths.length +
+                ' full · ' +
+                m.skeletonFilePaths.length +
+                ' skel' +
+                (saved ? ' · −' + fmt(saved) : '')
+        ),
+        picker(
+          h,
+          'Token budget',
+          String(max),
+          CONTEXT_BUDGET_PRESETS.map(p => ({
+            id: String(p.limit),
+            name: fmt(p.limit),
+          })),
+          v => M.SetBudget({ value: Number(v) })
+        )
+      ),
+      report.diagnostics.length > 0 &&
+        h.details(
+          h.summary('Context quality · ' + report.score + '/100'),
+          report.diagnostics.map(d =>
+            h.div.class('rw-hint').children(
+              d.message,
+              d.actionType &&
+                button(
+                  h,
+                  d.actionLabel!,
+                  M.Optimize({
+                    kind: d.actionType,
+                    paths: d.targetPaths ?? [],
+                  }),
+                  undefined,
+                  'secondary'
+                )
+            )
           )
         )
-      )
-  );
+    );
 }
 // One compact row: the command, the turn budget, and the auto-verify switch.
 function verifyRow(h: H, m: AppModel, busy: boolean) {
@@ -154,26 +159,30 @@ function verifyRow(h: H, m: AppModel, busy: boolean) {
         .value(m.verifyCmd ?? '')
         .disabled(busy)
         .on('input', ({ value }) => M.SetVerifyCmd({ value })),
-      h.div
-        .class('rw-turns')
-        .attrs({ role: 'group', 'aria-label': 'Max turns' })
-        .children(
-          ([1, 2] as const).map(n =>
-            h.button
-              .attrs({
-                'aria-pressed': turns === n ? 'true' : 'false',
-                title: n === 1 ? 'Single attempt' : 'Allow one repair turn',
-              })
-              .disabled(busy)
-              .on('click', M.SetMaxTurns({ value: n }))
-              .children(String(n))
+      h.div.class('rw-turns-wrap').children(
+        h.span.class('rw-turns-label').children('Turns'),
+        h.div
+          .class('rw-turns')
+          .attrs({ role: 'group', 'aria-label': 'Max turns' })
+          .children(
+            ([1, 2] as const).map(n =>
+              h.button
+                .attrs({
+                  'aria-pressed': turns === n ? 'true' : 'false',
+                  title: n === 1 ? 'Single attempt' : 'Allow one repair turn',
+                })
+                .disabled(busy)
+                .on('click', M.SetMaxTurns({ value: n }))
+                .children(String(n))
+            )
           )
-        ),
+      ),
       h.button
         .class('rw-verify-switch')
         .attrs({
+          role: 'switch',
           'aria-label': 'Auto-verify',
-          'aria-pressed': on ? 'true' : 'false',
+          'aria-checked': on ? 'true' : 'false',
           title: on ? 'Auto-verify on' : 'Auto-verify off',
         })
         .disabled(busy)
@@ -181,12 +190,27 @@ function verifyRow(h: H, m: AppModel, busy: boolean) {
         .children(h.span())
     );
 }
+function liveStageSummary(m: AppModel) {
+  const p = m.harness;
+  if (!p) return 'Live response · ' + m.single.elapsed + 's';
+  const stageLabel =
+    p.stage === 'pack'
+      ? 'Pack'
+      : p.stage === 'patch'
+        ? 'Patch'
+        : p.stage === 'verify'
+          ? 'Verify'
+          : titleCase(p.stage);
+  const turn = p.turn ? ` · Turn ${p.turn}/${p.maxTurns}` : '';
+  return `${stageLabel}${turn} · ${m.single.elapsed}s`;
+}
 function compose(h: H, m: AppModel) {
   const probe = getProbe(m),
     advice = recommendEditFormat([...m.context]),
     edit = m.composerMode === 'edit',
     closedLoop = harnessArmed(m);
   const busy = !!m.runs.length || !!m.preparing || m.reviewBusy;
+  const singleRun = m.runs.find(r => r.target === 'single');
   const agents = allAgents(m).filter(a => a.available);
   const models = probe?.models ?? [];
   return h.div.class('rw-compose pb-5').children(
@@ -238,7 +262,7 @@ function compose(h: H, m: AppModel) {
           h.small(fmt(estimateTokens(m.instructions)) + ' tok')
         )
     ),
-    cauldron(h, m),
+    cauldron(h, m, closedLoop),
     h.div.class('rw-agent').children(
       h.div
         .class('rw-line')
@@ -297,7 +321,17 @@ function compose(h: H, m: AppModel) {
           id => M.SelectModel({ id }),
           busy || !models.length
         ),
-      edit && verifyRow(h, m, busy)
+      edit && verifyRow(h, m, busy),
+      closedLoop &&
+        h.div
+          .class('rw-harness-armed')
+          .attrs({ role: 'note', 'data-harness-note': 'true' })
+          .children(
+            icon(h, Sparkles, 13),
+            h.span(
+              'Auto-Cast packs context automatically while Auto-Verify is armed. Manual file selection and prompt options are bypassed until toggled off.'
+            )
+          )
     ),
     Button(h, {
       onPress: M.RunAcpSingle(),
@@ -306,98 +340,119 @@ function compose(h: H, m: AppModel) {
     }).children(
       icon(h, closedLoop ? ShieldCheck : WandSparkles),
       closedLoop ? 'Run & Verify' : edit ? 'Cast Patch via ACP' : 'Ask via ACP',
-      key(h, '⌘↵')
+      key(h, modKey('↵'))
     ),
-    (m.single.rawMarkdown || m.single.streamStatus) &&
-      button(
-        h,
-        m.runs.some(r => r.target === 'single')
-          ? 'Live response · ' + m.single.elapsed + 's'
-          : 'Last response',
-        M.OpenModal({ modal: 'answer' }),
-        Clock3,
-        'secondary'
-      ),
-    h.div.class('rw-secondary').children(
-      edit &&
-        h.details(
-          h.summary(
-            'Edit format',
-            h.span.class('ml-auto').children(titleCase(m.editFormat))
-          ),
-          h.div.class('rw-mini-tabs').children(
-            (['whole', 'diff', 'unified'] as const).map(format =>
-              h.button
-                .attr(
-                  'aria-pressed',
-                  m.editFormat === format ? 'true' : 'false'
-                )
-                .on('click', M.SetFormat({ format }))
-                .children(titleCase(format))
-            )
-          ),
-          advice &&
-            h.div
-              .class('rw-hint')
+    singleRun && m.modal !== 'answer'
+      ? h.div
+          .class('rw-live-pill')
+          .attrs({ role: 'status', 'aria-live': 'polite' })
+          .children(
+            h.button
+              .on('click', M.OpenModal({ modal: 'answer' }))
               .children(
-                button(
-                  h,
-                  'AdaEdit · ' + titleCase(advice.recommended),
-                  M.SetFormat({ format: advice.recommended }),
-                  Zap,
-                  'brand'
-                ),
-                advice.reason
-              )
-        ),
-      toggleButton(
-        h,
-        'U-shaped ordering',
-        M.ToggleUOrder(),
-        m.uShapedOrdering,
-        Layers
-      ),
-      row(
-        h,
-        'Meta prompts' +
-          (m.enabledMetaPromptIds.length
-            ? ' (' + m.enabledMetaPromptIds.length + ')'
-            : ''),
-        M.OpenModal({ modal: 'meta' }),
-        BookOpen
-      ),
-      h.details(
-        h.summary('Legacy Clipboard'),
-        h.div.class('rw-stack').children(
-          h.div
-            .class('rw-line')
-            .children(
-              button(h, 'Preview', M.PreviewPrompt()),
-              button(h, 'Copy prompt', M.CopyPrompt(), Clipboard, 'secondary')
-            ),
-          h.textarea
-            .class('rw-field')
-            .attrs({
-              placeholder: 'Paste a Markdown patch…',
-              'aria-label': 'Markdown response',
-              rows: '6',
-            })
-            .value(m.legacy)
-            .on('input', valueField('legacy')),
+                icon(h, singleRun.harness ? ShieldCheck : Clock3, 13),
+                h.span.class('truncate').children(liveStageSummary(m))
+              ),
+            button(
+              h,
+              'Cancel',
+              M.CancelAcpRun({ id: singleRun.id }),
+              CircleStop,
+              'outline'
+            )
+          )
+      : (m.single.rawMarkdown || m.single.streamStatus) &&
           button(
             h,
-            'Review response',
-            M.StartReviewFromMarkdown({
-              markdown: m.legacy,
-              sourceModel: 'Clipboard',
-            }),
-            undefined,
-            'brand',
-            !m.legacy.trim() || busy
+            singleRun
+              ? 'Live response · ' + m.single.elapsed + 's'
+              : 'Last response',
+            M.OpenModal({ modal: 'answer' }),
+            Clock3,
+            'secondary'
+          ),
+    h.div
+      .class('rw-secondary' + (closedLoop ? ' rw-manual-bypassed' : ''))
+      .children(
+        edit &&
+          h.details(
+            h.summary(
+              'Edit format',
+              h.span.class('ml-auto').children(titleCase(m.editFormat))
+            ),
+            h.div.class('rw-mini-tabs').children(
+              (['whole', 'diff', 'unified'] as const).map(format =>
+                h.button
+                  .attr(
+                    'aria-pressed',
+                    m.editFormat === format ? 'true' : 'false'
+                  )
+                  .on('click', M.SetFormat({ format }))
+                  .children(titleCase(format))
+              )
+            ),
+            advice &&
+              h.div
+                .class('rw-hint')
+                .children(
+                  button(
+                    h,
+                    'AdaEdit · ' + titleCase(advice.recommended),
+                    M.SetFormat({ format: advice.recommended }),
+                    Zap,
+                    'brand'
+                  ),
+                  advice.reason
+                )
+          ),
+        toggleButton(
+          h,
+          'U-shaped ordering',
+          M.ToggleUOrder(),
+          m.uShapedOrdering,
+          Layers
+        ),
+        row(
+          h,
+          'Meta prompts' +
+            (m.enabledMetaPromptIds.length
+              ? ' (' + m.enabledMetaPromptIds.length + ')'
+              : ''),
+          M.OpenModal({ modal: 'meta' }),
+          BookOpen
+        ),
+        h.details(
+          h.summary('Legacy Clipboard'),
+          h.div.class('rw-stack').children(
+            h.div
+              .class('rw-line')
+              .children(
+                button(h, 'Preview', M.PreviewPrompt()),
+                button(h, 'Copy prompt', M.CopyPrompt(), Clipboard, 'secondary')
+              ),
+            h.textarea
+              .class('rw-field')
+              .attrs({
+                placeholder: 'Paste a Markdown patch…',
+                'aria-label': 'Markdown response',
+                rows: '6',
+              })
+              .value(m.legacy)
+              .on('input', valueField('legacy')),
+            button(
+              h,
+              'Review response',
+              M.StartReviewFromMarkdown({
+                markdown: m.legacy,
+                sourceModel: 'Clipboard',
+              }),
+              undefined,
+              'brand',
+              !m.legacy.trim() || busy
+            )
           )
         )
       )
-    )
   );
 }
 export function WorkspaceInspector(h: H, m: AppModel) {

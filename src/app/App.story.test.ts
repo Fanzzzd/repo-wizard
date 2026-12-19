@@ -455,10 +455,27 @@ describe('Arena verdicts', () => {
         );
         scene
           .expect(details)
-          .toHaveText(
-            /Fuzzy.*1 hunk.*ab12cd34.*LOO Curse Meter · Cursed · z 2\.35/
-          );
+          .toHaveText(/Fuzzy.*1 hunk.*ab12cd34.*Entropy · Cursed · z 2\.35/);
       }
+      scene.given({
+        ...base,
+        arcaneQuipsEnabled: true,
+        view: 'arena',
+        contestants: [
+          { ...base.contestants[0], analysis: analyzed },
+          base.contestants[1],
+        ],
+      });
+      scene
+        .expect(
+          Locator.inside(
+            Locator.className('rw-seat'),
+            Locator.className('rw-patch-inspection')
+          )
+        )
+        .toHaveText(
+          /Fuzzy.*1 hunk.*ab12cd34.*LOO Curse Meter · Cursed · z 2\.35/
+        );
     })
   );
 
@@ -1127,6 +1144,25 @@ describe('Closed-loop harness', () => {
     Effect.gen(function* () {
       const scene = yield* HtmlScene.make(Observatory, {});
       scene.given(armed()).expect(Locator.text('Run & Verify')).toHaveCount(1);
+      scene.expect(Locator.attr('data-harness-note', 'true')).toHaveCount(1);
+      scene
+        .expect(
+          Locator.and(
+            Locator.className('rw-cauldron'),
+            Locator.attr('data-bypassed', 'true')
+          )
+        )
+        .toHaveCount(1);
+      scene
+        .expect(
+          Locator.and(
+            Locator.className('rw-verify-switch'),
+            Locator.attr('role', 'switch'),
+            Locator.attr('aria-checked', 'true')
+          )
+        )
+        .toHaveCount(1);
+      scene.expect(Locator.className('rw-turns-label')).toHaveText('Turns');
       scene
         .given({ ...armed(), composerMode: 'qa' })
         .expect(Locator.text('Ask via ACP'))
@@ -1150,6 +1186,8 @@ describe('Closed-loop harness', () => {
               stage: 'patch',
               turn: 2,
               files: 5,
+              skeletonFiles: 2,
+              promptTokens: 4200,
               skeletonTokensSaved: 3400,
               repairStage: 'verify',
               diagnostic: 'expected 2, got 3',
@@ -1161,10 +1199,19 @@ describe('Closed-loop harness', () => {
       scene.expect(Locator.className('rw-rail-repair')).toHaveCount(1);
       scene
         .expect(Locator.className('rw-harness-metrics'))
-        .toHaveText(/5 files · −3\.4k skel · Turn 2\/2/);
+        .toHaveText(/5 files \(2 skel\) · 4\.2k tok · −3\.4k skel · Turn 2\/2/);
       scene
         .expect(Locator.className('rw-harness-diagnostic'))
         .toHaveText(/expected 2, got 3/);
+      // Closing the drawer reveals the inline live stage pill + Cancel control.
+      scene
+        .given({
+          ...active,
+          modal: null,
+          harness: { ...active.harness!, stage: 'verify', turn: 2 },
+        })
+        .expect(Locator.className('rw-live-pill'))
+        .toHaveText(/Verify · Turn 2\/2.*Cancel/);
     })
   );
 
@@ -1219,7 +1266,9 @@ describe('Closed-loop harness', () => {
           .given(reviewing(verification))
           .expectMount(editor)
           .expect(badge('verified'))
-          .toHaveText(/✓ Verified · pnpm test · 840ms · 1 turn · −3\.4k skel/);
+          .toHaveText(
+            /^Verified · pnpm test · 840ms · 4\.2k tok · 1 turn · −3\.4k skel$/
+          );
         // Each review mounts Monaco, so the failed case gets its own scene.
         const failed = yield* HtmlScene.make(Observatory, {});
         failed
@@ -1232,9 +1281,390 @@ describe('Closed-loop harness', () => {
             })
           )
           .expectMount(editor)
-          .expect(badge('failed'))
+          .expect(Locator.and(badge('failed'), Locator.attr('open', '')))
           .toHaveText(/Verify failed · 2 turns[\s\S]*expected 2, got 3/);
         failed.expect(badge('verified')).toHaveCount(0);
       })
   );
+});
+
+describe('UX Craft, State Reliability & Demo Mode', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  it('defaults arcaneQuipsEnabled to false and blocks SetVerifyCmd while busy', () => {
+    const base = initialModel();
+    assert.isFalse(base.arcaneQuipsEnabled);
+    const active = startTurn('single');
+    const blocked = transition(
+      active,
+      M.SetVerifyCmd({ value: 'cargo test' })
+    ).model;
+    assert.strictEqual(blocked.verifyCmd, active.verifyCmd);
+    const allowed = transition(
+      base,
+      M.SetVerifyCmd({ value: 'cargo test' })
+    ).model;
+    assert.strictEqual(allowed.verifyCmd, 'cargo test');
+  });
+
+  it('preserves unchanged context entries on ToggleFile and skips ReadContext on unselect', () => {
+    const base: AppModel = {
+      ...initialModel(),
+      rootPath: '/repo',
+      files: ['/repo/a.ts', '/repo/b.ts'],
+      selectedFilePaths: ['/repo/a.ts'],
+      context: [
+        {
+          path: 'a.ts',
+          content: 'const a = 1;',
+          isSkeleton: false,
+          tokens: 12,
+          originalTokens: 12,
+        },
+      ],
+    };
+    const added = transition(base, M.ToggleFile({ path: '/repo/b.ts' }));
+    assert.strictEqual(added.model.context.length, 1);
+    assert.strictEqual(added.model.context[0].path, 'a.ts');
+    assert.isTrue(added.model.contextPending);
+    assert.include(
+      added.jobs.map(j => j.name),
+      'ReadContext'
+    );
+
+    const loaded: AppModel = {
+      ...added.model,
+      contextPending: false,
+      context: [
+        ...base.context,
+        {
+          path: 'b.ts',
+          content: 'const b = 2;',
+          isSkeleton: false,
+          tokens: 14,
+          originalTokens: 14,
+        },
+      ],
+    };
+    const removed = transition(loaded, M.ToggleFile({ path: '/repo/b.ts' }));
+    assert.strictEqual(removed.model.context.length, 1);
+    assert.strictEqual(removed.model.context[0].path, 'a.ts');
+    assert.isFalse(removed.model.contextPending);
+    assert.notInclude(
+      removed.jobs.map(j => j.name),
+      'ReadContext'
+    );
+  });
+
+  it('keeps workspaceVersion and probing stable when OpenProject fails', () => {
+    const base: AppModel = {
+      ...initialModel(),
+      rootPath: '/repo-a',
+      workspaceVersion: 7,
+      probing: ['native'],
+    };
+    const opening = transition(
+      base,
+      M.OpenProject({ rootPath: '/repo-b' })
+    ).model;
+    assert.strictEqual(opening.workspaceVersion, 7);
+    assert.deepEqual(opening.probing, ['native']);
+    const failed = transition(
+      opening,
+      M.Failed({
+        scope: 'workspace',
+        error: 'Permission denied',
+        version: opening.graphVersion,
+      })
+    ).model;
+    assert.isFalse(failed.loading);
+    assert.strictEqual(failed.rootPath, '/repo-a');
+    assert.strictEqual(failed.workspaceVersion, 7);
+    assert.deepEqual(failed.probing, ['native']);
+  });
+
+  it('guards ReadEvo against stale responses and propagates isBinaryFile IPC errors', async () => {
+    const base: AppModel = {
+      ...initialModel(),
+      rootPath: '/repo',
+      evo: {
+        enabled: true,
+        profile: 'eng',
+        counts: { note: 2 },
+        records: [
+          {
+            id: '1',
+            kind: 'note',
+            title: 'First',
+            status: 'active',
+            relativePath: 'evo/1.md',
+          },
+          {
+            id: '2',
+            kind: 'note',
+            title: 'Second',
+            status: 'active',
+            relativePath: 'evo/2.md',
+          },
+        ],
+      },
+    };
+    const first = transition(base, M.ReadEvo({ path: 'evo/1.md' })).model;
+    const second = transition(first, M.ReadEvo({ path: 'evo/2.md' })).model;
+    assert.isTrue(second.evoLoading);
+    const stale = transition(
+      second,
+      M.ReadEvoResult({
+        path: 'evo/2.md',
+        version: first.evoVersion!,
+        text: 'stale',
+      })
+    ).model;
+    assert.strictEqual(stale.evoText, '');
+    const fresh = transition(
+      stale,
+      M.ReadEvoResult({
+        path: 'evo/2.md',
+        version: second.evoVersion!,
+        text: '# Fresh',
+      })
+    ).model;
+    assert.strictEqual(fresh.evoText, '# Fresh');
+    assert.isFalse(fresh.evoLoading);
+
+    vi.stubGlobal('window', { crypto: globalThis.crypto });
+    mockIPC(() => {
+      throw new Error('EACCES: permission denied');
+    });
+    await expect(api.isBinaryFile('/repo/secret.txt')).rejects.toThrow(
+      /Failed to check if file is binary/
+    );
+  });
+
+  it.effect('dispatches all toasts emitted during a single transition', () =>
+    Effect.gen(function* () {
+      const base: AppModel = {
+        ...initialModel(),
+        rootPath: '/repo',
+        files: ['/repo/a.ts'],
+      };
+      // CastTarot emits a notice and triggers ReadFile/AddContext; verify Observatory sends every toast cleanly.
+      const res = transition(
+        base,
+        M.CastTarot({ path: '/repo/a.ts', instructions: 'Audit', mode: 'qa' })
+      );
+      assert.strictEqual(res.toasts.length, 1);
+      const play = yield* HtmlPlay.make(App, {});
+      yield* play.expect(HtmlLocator.role('main')).toExist();
+    }).pipe(Effect.provide(TestHost.layer()))
+  );
+
+  it.effect(
+    'guards Escape from closing FileViewer when focus is inside an input or Monaco editor',
+    () =>
+      Effect.gen(function* () {
+        const play = yield* HtmlPlay.make(App, {});
+        // Open FileViewer by clicking a file after loading demo workspace.
+        const demoBtn = HtmlLocator.role('button', {
+          name: 'Load Interactive Demo',
+        });
+        yield* play.click(demoBtn);
+        const pkgBtn = HtmlLocator.role('button', { name: 'package.json' });
+        yield* play.expect(pkgBtn).toExist();
+        yield* play.click(pkgBtn);
+        const closeBtn = HtmlLocator.role('button', { name: 'Close file' });
+        yield* play.expect(closeBtn).toExist();
+        // Focusing the Explorer filter input and pressing Escape must NOT close FileViewer.
+        yield* play.focus(HtmlLocator.label('Filter files…'));
+        yield* play.press('Escape');
+        yield* play.expectIgnored();
+        yield* play.expect(closeBtn).toExist();
+        // Focusing a regular button and pressing Escape DOES close FileViewer.
+        yield* play.focus(closeBtn);
+        yield* play.press('Escape');
+        yield* play.expect(closeBtn).toBeAbsent();
+      }).pipe(Effect.provide(TestHost.layer()))
+  );
+
+  it.effect(
+    'renders DiffReview error status in destructive color, hides Combo ×0, and steps changes',
+    () =>
+      Effect.gen(function* () {
+        const scene = yield* HtmlScene.make(Observatory, {});
+        const base = initialModel();
+        const op = (filePath: string, content: string) => ({
+          type: 'modify' as const,
+          filePath,
+          content,
+          isNewFile: false,
+          matchInfo: {
+            strategy: 'exact' as const,
+            confidence: 1,
+            hunksApplied: 1,
+            addedLines: 1,
+            removedLines: 1,
+            warnings: [],
+            entropy: {
+              meanBits: 3.1,
+              baselineBits: 3.0,
+              zScore: 0.12,
+              curseLevel: 'calm' as const,
+              suspiciousLines: [],
+            },
+          },
+        });
+        const reviewModel: AppModel = {
+          ...base,
+          rootPath: '/repo',
+          view: 'review',
+          review: {
+            backupId: 'demo-backup',
+            activeId: 'c1',
+            combo: 0,
+            sideBySide: true,
+            originals: [
+              ['c1', 'old1'],
+              ['c2', 'old2'],
+            ],
+            error: null,
+            changes: [
+              { id: 'c1', status: 'error', operation: op('a.ts', 'new1') },
+              { id: 'c2', status: 'pending', operation: op('b.ts', 'new2') },
+            ],
+          },
+        };
+        const editor = AttachMonacoDiff({
+          original: 'old1',
+          modified: 'new1',
+          language: 'typescript',
+          renderSideBySide: true,
+          dark: base.dark,
+        });
+        scene
+          .given(reviewModel)
+          .expectMount(editor)
+          .expect(Locator.text('Combo ×0'))
+          .toHaveCount(0);
+        scene
+          .expect(
+            Locator.and(
+              Locator.className('text-destructive'),
+              Locator.text('error', { exact: true })
+            )
+          )
+          .toHaveCount(1);
+        scene.expect(Locator.text('Entropy · normal · z 0.12')).toHaveCount(1);
+
+        const stepped = transition(
+          reviewModel,
+          M.StepReviewChange({ delta: 1 })
+        ).model;
+        assert.strictEqual(stepped.review?.activeId, 'c2');
+        const toggled = transition(stepped, M.ToggleDiff()).model;
+        assert.isFalse(toggled.review?.sideBySide);
+      })
+  );
+
+  it('bootstraps interactive demo workspace with URL overrides for view, theme, and scheme', async () => {
+    const { parseDemoUrlParams, createDemoWorkspacePatch, DEMO_ROOT } =
+      await import('#lib/demo_workspace');
+    const overrides = parseDemoUrlParams(
+      '?demo=1&view=review&theme=ember&scheme=light'
+    );
+    assert.deepEqual(overrides, {
+      demo: true,
+      view: 'review',
+      theme: 'ember',
+      dark: false,
+    });
+    const patch = createDemoWorkspacePatch(overrides);
+    const loaded = transition(
+      initialModel(),
+      M.DemoWorkspaceLoaded({ patch })
+    ).model;
+    assert.strictEqual(loaded.rootPath, DEMO_ROOT);
+    assert.strictEqual(loaded.view, 'review');
+    assert.strictEqual(loaded.theme, 'ember');
+    assert.isFalse(loaded.dark);
+    assert.isNotNull(loaded.constellation);
+    assert.isNotNull(loaded.archaeology);
+    assert.isNotNull(loaded.review?.harnessVerification);
+    assert.strictEqual(loaded.review?.harnessVerification?.promptTokens, 1180);
+  });
+
+  it.effect(
+    'exposes ARIA semantics on partial folders, Constellation stars, and Tarot meters',
+    () =>
+      Effect.gen(function* () {
+        const { createDemoWorkspacePatch } = yield* Effect.promise(
+          () => import('#lib/demo_workspace')
+        );
+        const demoModel: AppModel = {
+          ...initialModel(),
+          ...createDemoWorkspacePatch(),
+        };
+        const ws = yield* HtmlScene.make(Observatory, {});
+        ws.given(demoModel)
+          .expect(Locator.attr('aria-checked', 'mixed'))
+          .toHaveCount(5);
+
+        const constellation = yield* HtmlScene.make(Observatory, {});
+        constellation
+          .given({ ...demoModel, view: 'constellation' })
+          .expect(
+            Locator.and(
+              Locator.attr('role', 'group'),
+              Locator.attr('aria-label', 'Repository Constellation')
+            )
+          )
+          .toHaveCount(1);
+        constellation
+          .expect(
+            Locator.and(
+              Locator.className('rw-star'),
+              Locator.attr('role', 'button'),
+              Locator.attr('tabindex', '0')
+            )
+          )
+          .toHaveCount(demoModel.constellation!.nodes.length);
+
+        const tarot = yield* HtmlScene.make(Observatory, {});
+        tarot
+          .given({ ...demoModel, view: 'tarot' })
+          .expect(Locator.attr('role', 'meter'))
+          .toHaveCount(3);
+      })
+  );
+
+  it('preserves pending context refresh when deselecting a file mid-reload', () => {
+    const base: AppModel = {
+      ...initialModel(),
+      rootPath: '/repo',
+      selectedFilePaths: ['/repo/a.ts', '/repo/b.ts'],
+      contextPending: true,
+      context: [
+        {
+          path: 'a.ts',
+          content: 'stale-a',
+          isSkeleton: false,
+          tokens: 4,
+          originalTokens: 4,
+        },
+        {
+          path: 'b.ts',
+          content: 'stale-b',
+          isSkeleton: false,
+          tokens: 4,
+          originalTokens: 4,
+        },
+      ],
+    };
+    const next = transition(base, M.ToggleFile({ path: '/repo/b.ts' }));
+    assert.deepEqual(next.model.selectedFilePaths, ['/repo/a.ts']);
+    assert.isTrue(next.model.contextPending);
+    assert.strictEqual(next.jobs.length, 1);
+  });
 });

@@ -114,8 +114,16 @@ function providers(h: H, m: AppModel) {
     }),
     h.hr,
     h.strong('Custom ACP command'),
-    input(h, m, 'customName', 'Provider name'),
-    input(h, m, 'customCommand', 'Executable and arguments'),
+    input(h, m, 'customName', 'Provider name').on('keydown', e =>
+      e.key === 'Enter' && m.customName.trim() && m.customCommand.trim()
+        ? M.AddAgent()
+        : undefined
+    ),
+    input(h, m, 'customCommand', 'Executable and arguments').on('keydown', e =>
+      e.key === 'Enter' && m.customName.trim() && m.customCommand.trim()
+        ? M.AddAgent()
+        : undefined
+    ),
     button(
       h,
       'Add command',
@@ -268,7 +276,11 @@ function meta(h: H, m: AppModel) {
         )
       ),
     h.hr,
-    input(h, m, 'metaName', 'Rule name'),
+    input(h, m, 'metaName', 'Rule name').on('keydown', e =>
+      e.key === 'Enter' && m.metaName.trim() && m.metaContent.trim()
+        ? M.AddMeta({ kind: 'custom' })
+        : undefined
+    ),
     h.textarea
       .class('rw-field')
       .attrs({
@@ -278,44 +290,58 @@ function meta(h: H, m: AppModel) {
       })
       .value(m.metaContent)
       .on('input', valueField('metaContent')),
-    button(h, 'Add rule', M.AddMeta({ kind: 'custom' }), Plus, 'brand')
+    button(
+      h,
+      'Add rule',
+      M.AddMeta({ kind: 'custom' }),
+      Plus,
+      'brand',
+      !m.metaName.trim() || !m.metaContent.trim()
+    )
   );
 }
 function terminal(h: H, m: AppModel) {
-  return h.div
-    .class('rw-stack')
-    .children(
-      h.p(
-        'Runs a local command in this workspace. Review the output before adding it to a prompt.'
+  return h.div.class('rw-stack').children(
+    h.p(
+      'Runs a local command in this workspace. Review the output before adding it to a prompt.'
+    ),
+    input(h, m, 'terminalCommand', 'Command')
+      .disabled(m.terminalBusy)
+      .on('keydown', e =>
+        e.key === 'Enter' &&
+        !m.terminalBusy &&
+        m.rootPath &&
+        m.terminalCommand.trim()
+          ? M.RunTerminal()
+          : undefined
       ),
-      input(h, m, 'terminalCommand', 'Command').disabled(m.terminalBusy),
-      m.terminalBusy
-        ? button(h, 'Stop terminal', M.TerminalStop(), CircleStop, 'outline')
-        : button(
-            h,
-            'Run command',
-            M.RunTerminal(),
-            Terminal,
-            'secondary',
-            !m.rootPath || !m.terminalCommand.trim()
-          ),
-      h.pre.class('rw-output').children(m.terminalOutput),
-      m.terminalBusy &&
-        h.div
-          .class('rw-line')
-          .children(
-            input(h, m, 'terminalInput', 'Shell input'),
-            button(h, 'Send', M.TerminalSend())
-          ),
-      button(
-        h,
-        'Include terminal output',
-        M.AddMeta({ kind: 'terminal' }),
-        Plus,
-        'brand',
-        !m.terminalOutput
-      )
-    );
+    m.terminalBusy
+      ? button(h, 'Stop terminal', M.TerminalStop(), CircleStop, 'outline')
+      : button(
+          h,
+          'Run command',
+          M.RunTerminal(),
+          Terminal,
+          'secondary',
+          !m.rootPath || !m.terminalCommand.trim()
+        ),
+    h.pre.class('rw-output').children(m.terminalOutput),
+    m.terminalBusy &&
+      h.div.class('rw-line').children(
+        input(h, m, 'terminalInput', 'Shell input').on('keydown', e =>
+          e.key === 'Enter' ? M.TerminalSend() : undefined
+        ),
+        button(h, 'Send', M.TerminalSend())
+      ),
+    button(
+      h,
+      'Include terminal output',
+      M.AddMeta({ kind: 'terminal' }),
+      Plus,
+      'brand',
+      !m.terminalOutput
+    )
+  );
 }
 const RAIL = [
   ['pack', 'Pack'],
@@ -345,53 +371,62 @@ function stepStates(p: HarnessProgress, live: boolean): StepState[] {
 }
 function harnessRail(h: H, p: HarnessProgress, live: boolean) {
   const states = stepStates(p, live);
-  return h.div.class('rw-harness').children(
-    h.ol
-      .class('rw-rail')
-      .attr('aria-label', 'Closed-loop progress')
-      .children(
-        RAIL.map(([stage, label], i) =>
-          h.li
-            .class('rw-rail-step')
-            .attrs({
-              'data-stage': stage,
-              'data-state': states[i],
-              ...(states[i] === 'active' ? { 'aria-current': 'step' } : {}),
-            })
-            .children(
-              stage === 'done' && p.stage === 'done' && p.verified === false
-                ? 'Failed'
-                : label
-            )
-        ),
-        p.repairStage &&
-          h.li
-            .class('rw-rail-repair')
-            .attr('title', 'Repair after ' + p.repairStage + ' failure')
-            .children('Repair')
-      ),
-    h.small
-      .class('rw-harness-metrics')
-      .children(
-        [
-          p.files ? p.files + ' files' : 'Packing…',
-          p.skeletonTokensSaved
-            ? '−' + fmt(p.skeletonTokensSaved) + ' skel'
-            : '',
-          p.turn ? 'Turn ' + p.turn + '/' + p.maxTurns : '',
-          p.command,
-        ]
-          .filter(Boolean)
-          .join(' · ')
-      ),
-    p.diagnostic &&
-      h.details
-        .class('rw-harness-diagnostic')
+  const filesMetric = p.files
+    ? p.skeletonFiles
+      ? `${p.files} files (${p.skeletonFiles} skel)`
+      : `${p.files} files`
+    : 'Packing…';
+  return h.div
+    .class('rw-harness')
+    .attrs({ role: 'region', 'aria-live': 'polite' })
+    .children(
+      h.ol
+        .class('rw-rail')
+        .attr('aria-label', 'Closed-loop progress')
         .children(
-          h.summary('Repair diagnostic · ' + (p.repairStage ?? 'verify')),
-          h.pre.class('rw-output').children(p.diagnostic.slice(-2400))
-        )
-  );
+          RAIL.map(([stage, label], i) =>
+            h.li
+              .class('rw-rail-step')
+              .attrs({
+                'data-stage': stage,
+                'data-state': states[i],
+                ...(states[i] === 'active' ? { 'aria-current': 'step' } : {}),
+              })
+              .children(
+                stage === 'done' && p.stage === 'done' && p.verified === false
+                  ? 'Failed'
+                  : label
+              )
+          ),
+          p.repairStage &&
+            h.li
+              .class('rw-rail-repair')
+              .attr('title', 'Repair after ' + p.repairStage + ' failure')
+              .children('Repair')
+        ),
+      h.small
+        .class('rw-harness-metrics')
+        .children(
+          [
+            filesMetric,
+            p.promptTokens ? fmt(p.promptTokens) + ' tok' : '',
+            p.skeletonTokensSaved
+              ? '−' + fmt(p.skeletonTokensSaved) + ' skel'
+              : '',
+            p.turn ? 'Turn ' + p.turn + '/' + p.maxTurns : '',
+            p.command,
+          ]
+            .filter(Boolean)
+            .join(' · ')
+        ),
+      p.diagnostic &&
+        h.details
+          .class('rw-harness-diagnostic')
+          .children(
+            h.summary('Repair diagnostic · ' + (p.repairStage ?? 'verify')),
+            h.pre.class('rw-output').children(p.diagnostic.slice(-2400))
+          )
+    );
 }
 function answer(h: H, m: AppModel) {
   const run = m.runs.find(r => r.target === 'single'),
@@ -500,15 +535,17 @@ function grimoire(h: H, m: AppModel) {
       h.article
         .class('rw-markdown')
         .children(
-          m.evoPath
-            ? m.evoText
-                .split('\n')
-                .map(line =>
-                  line.startsWith('#')
-                    ? h.h3(line.replace(/^#+\s*/, ''))
-                    : h.p(line || '\u00a0')
-                )
-            : h.p('Select an entry to read the original Markdown.')
+          m.evoLoading
+            ? h.p('Loading document…')
+            : m.evoPath
+              ? m.evoText
+                  .split('\n')
+                  .map(line =>
+                    line.startsWith('#')
+                      ? h.h3(line.replace(/^#+\s*/, ''))
+                      : h.p(line || '\u00a0')
+                  )
+              : h.p('Select an entry to read the original Markdown.')
         )
     )
   );
@@ -523,75 +560,93 @@ const titles = {
   preview: 'Prompt preview',
   evo: 'EvoKit Grimoire',
 };
+const drawerModals = ['evo', 'answer'] as const;
+const dialogModals = [
+  'acp',
+  'settings',
+  'meta',
+  'deps',
+  'terminal',
+  'preview',
+] as const;
+
 export function Modals(h: H, m: AppModel) {
-  const modal = m.modal;
-  if (!modal || modal === 'palette') return null;
-  const onEmit = {
-    RequestedOpen: () => undefined,
-    RequestedClose: () => M.CloseModal(),
-    Settled: () => undefined,
-  };
-  if (modal === 'evo' || modal === 'answer')
-    return Drawer(h, {
-      key: modal,
-      props: { open: true, swipeDirection: 'right' },
-      onEmit: { ...onEmit, Snapped: () => undefined },
-      view: d =>
-        h.div(
-          d.portal(h.div)?.children(
-            DrawerBackdrop(h, d),
-            DrawerViewport(h, d).children(
-              DrawerPopup(h, d, {
-                class:
-                  modal === 'evo' ? 'rw-grimoire-panel' : 'rw-answer-panel',
-              }).children(
-                h.div
-                  .class('rw-line p-5 border-b')
-                  .children(
-                    DrawerTitle(h, d).children(titles[modal]),
-                    iconButton(h, 'Close', M.CloseModal(), X)
-                  ),
-                d
-                  .content(h.div.class('rw-drawer-body'))
-                  .children(modal === 'evo' ? grimoire(h, m) : answer(h, m))
+  const active = m.modal;
+  const dialogBody = (kind: (typeof dialogModals)[number]) =>
+    kind === 'acp'
+      ? providers(h, m)
+      : kind === 'settings'
+        ? settings(h, m)
+        : kind === 'meta'
+          ? meta(h, m)
+          : kind === 'deps'
+            ? deps(h, m)
+            : kind === 'terminal'
+              ? terminal(h, m)
+              : h.pre.class('rw-output').children(m.preview);
+  return h.div.class('contents').children(
+    drawerModals.map(kind =>
+      Drawer(h, {
+        key: kind,
+        props: { open: active === kind, swipeDirection: 'right' },
+        onEmit: {
+          RequestedOpen: () => undefined,
+          RequestedClose: () => (active === kind ? M.CloseModal() : undefined),
+          Settled: () => undefined,
+          Snapped: () => undefined,
+        },
+        view: d =>
+          h.div.class('contents').children(
+            d.portal(h.div)?.children(
+              DrawerBackdrop(h, d),
+              DrawerViewport(h, d).children(
+                DrawerPopup(h, d, {
+                  class:
+                    kind === 'evo' ? 'rw-grimoire-panel' : 'rw-answer-panel',
+                }).children(
+                  h.div
+                    .class('rw-line p-5 border-b')
+                    .children(
+                      DrawerTitle(h, d).children(titles[kind]),
+                      iconButton(h, 'Close', M.CloseModal(), X)
+                    ),
+                  d
+                    .content(h.div.class('rw-drawer-body'))
+                    .children(kind === 'evo' ? grimoire(h, m) : answer(h, m))
+                )
               )
             )
-          )
-        ),
-    });
-  return Dialog(h, {
-    key: modal,
-    props: { open: true },
-    onEmit,
-    view: d =>
-      h.div(
-        d.portal(h.div)?.children(
-          DialogBackdrop(h, d),
-          DialogViewport(h, d).children(
-            DialogPopup(h, d, {
-              size: modal === 'settings' ? 'default' : 'lg',
-              class: 'rw-dialog',
-            }).children(
-              DialogTitle(h, d).children(titles[modal]),
-              DialogCloseIcon(h, d),
-              h.div
-                .class('rw-dialog-body thin-scrollbar')
-                .children(
-                  modal === 'acp'
-                    ? providers(h, m)
-                    : modal === 'settings'
-                      ? settings(h, m)
-                      : modal === 'meta'
-                        ? meta(h, m)
-                        : modal === 'deps'
-                          ? deps(h, m)
-                          : modal === 'terminal'
-                            ? terminal(h, m)
-                            : h.pre.class('rw-output').children(m.preview)
+          ),
+      })
+    ),
+    dialogModals.map(kind =>
+      Dialog(h, {
+        key: kind,
+        props: { open: active === kind },
+        onEmit: {
+          RequestedOpen: () => undefined,
+          RequestedClose: () => (active === kind ? M.CloseModal() : undefined),
+          Settled: () => undefined,
+        },
+        view: d =>
+          h.div.class('contents').children(
+            d.portal(h.div)?.children(
+              DialogBackdrop(h, d),
+              DialogViewport(h, d).children(
+                DialogPopup(h, d, {
+                  size: kind === 'settings' ? 'default' : 'lg',
+                  class: 'rw-dialog',
+                }).children(
+                  DialogTitle(h, d).children(titles[kind]),
+                  DialogCloseIcon(h, d),
+                  h.div
+                    .class('rw-dialog-body thin-scrollbar')
+                    .children(dialogBody(kind))
                 )
+              )
             )
-          )
-        )
-      ),
-  });
+          ),
+      })
+    )
+  );
 }

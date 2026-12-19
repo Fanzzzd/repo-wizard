@@ -81,12 +81,46 @@ function pillSize(text: string, fontSize: number) {
   return { textWidth, width: textWidth + 16, height: fontSize + 6, fontSize };
 }
 
-function labelLayer(
-  h: H,
+interface PlacedLabel {
+  readonly x: number;
+  readonly y: number;
+  readonly width: number;
+  readonly height: number;
+  readonly fontSize: number;
+  readonly textWidth: number;
+  readonly text: string;
+  readonly focused: boolean;
+  readonly x1: number;
+  readonly y1: number;
+  readonly x2: number;
+  readonly y2: number;
+}
+interface LabelCache {
+  readonly graph: AppModel['constellation'];
+  readonly lens: AppModel['lens'];
+  readonly query: string;
+  readonly activeId: string | undefined;
+  readonly placed: PlacedLabel[];
+}
+let labelCache: LabelCache | null = null;
+
+function computeLabels(
+  graph: AppModel['constellation'],
   stars: Star[],
   basenameCounts: Map<string, number>,
-  lens: AppModel['lens']
-) {
+  lens: AppModel['lens'],
+  query: string,
+  activeId: string | undefined
+): PlacedLabel[] {
+  if (
+    labelCache &&
+    labelCache.graph === graph &&
+    labelCache.lens === lens &&
+    labelCache.query === query &&
+    labelCache.activeId === activeId
+  )
+    return labelCache.placed;
+
   const starObstacles = stars.map(({ node, extent }) => ({
     x: node.x,
     y: node.y,
@@ -124,8 +158,7 @@ function labelLayer(
       b.node.fanIn - a.node.fanIn ||
       b.node.tokens - a.node.tokens
   );
-  const labels = [];
-  const connectors = [];
+  const placed: PlacedLabel[] = [];
   let staticCount = 0;
   for (const { node, focused, extent, radius } of candidates) {
     if (!focused && staticCount >= 11) break;
@@ -169,45 +202,82 @@ function labelLayer(
     const tx = Math.max(left, Math.min(x, left + width));
     const ty = Math.max(top, Math.min(y, top + height));
     const scale = (radius + 2) / Math.hypot(tx - x, ty - y);
-    connectors.push(
-      h.line.attrs({
-        x1: String(x + (tx - x) * scale),
-        y1: String(y + (ty - y) * scale),
-        x2: String(tx),
-        y2: String(ty),
-        stroke: focused ? '#e0e7ff' : '#94a3b8',
-        'stroke-width': '0.6',
-        opacity: '0.8',
-      })
-    );
-    labels.push(
-      h.g.children(
-        h.rect.attrs({
-          x: String(left),
-          y: String(top),
-          width: String(width),
-          height: String(height),
-          rx: '4',
-          fill: 'rgba(9, 12, 24, 0.88)',
-          stroke: focused ? '#a5b4fc' : 'rgba(148,163,184,0.28)',
-          'stroke-width': '0.75',
-        }),
-        h.svgText
-          .class('font-mono')
-          .attrs({
-            x: String(box.x),
-            y: String(box.y + fontSize * 0.34),
-            'text-anchor': 'middle',
-            'font-size': String(fontSize),
-            'font-weight': focused ? '600' : '500',
-            textLength: String(textWidth),
-            lengthAdjust: 'spacingAndGlyphs',
-            fill: focused ? '#ffffff' : '#e2e8f0',
-          })
-          .children(text)
-      )
-    );
+    placed.push({
+      x: box.x,
+      y: box.y,
+      width,
+      height,
+      fontSize,
+      textWidth,
+      text,
+      focused,
+      x1: x + (tx - x) * scale,
+      y1: y + (ty - y) * scale,
+      x2: tx,
+      y2: ty,
+    });
   }
+  labelCache = { graph, lens, query, activeId, placed };
+  return placed;
+}
+
+function labelLayer(
+  h: H,
+  graph: AppModel['constellation'],
+  stars: Star[],
+  basenameCounts: Map<string, number>,
+  lens: AppModel['lens'],
+  query: string,
+  activeId: string | undefined
+) {
+  const placed = computeLabels(
+    graph,
+    stars,
+    basenameCounts,
+    lens,
+    query,
+    activeId
+  );
+  const connectors = placed.map(p =>
+    h.line.attrs({
+      x1: String(p.x1),
+      y1: String(p.y1),
+      x2: String(p.x2),
+      y2: String(p.y2),
+      stroke: p.focused ? 'var(--brand)' : 'var(--muted-foreground)',
+      'stroke-width': '0.75',
+      opacity: p.focused ? '0.85' : '0.55',
+    })
+  );
+  const labels = placed.map(p => {
+    const left = p.x - p.width / 2,
+      top = p.y - p.height / 2;
+    return h.g.children(
+      h.rect.attrs({
+        x: String(left),
+        y: String(top),
+        width: String(p.width),
+        height: String(p.height),
+        rx: '4',
+        fill: 'var(--chart-pill-bg)',
+        stroke: p.focused ? 'var(--brand)' : 'var(--chart-pill-border)',
+        'stroke-width': p.focused ? '1' : '0.75',
+      }),
+      h.svgText
+        .class('font-mono')
+        .attrs({
+          x: String(p.x),
+          y: String(p.y + p.fontSize * 0.34),
+          'text-anchor': 'middle',
+          'font-size': String(p.fontSize),
+          'font-weight': p.focused ? '600' : '500',
+          textLength: String(p.textWidth),
+          lengthAdjust: 'spacingAndGlyphs',
+          fill: 'var(--foreground)',
+        })
+        .children(p.text)
+    );
+  });
   return h.g
     .class('constellation-labels pointer-events-none')
     .children(connectors, labels);
@@ -242,23 +312,27 @@ function drawStar(h: H, star: Star, lens: AppModel['lens']) {
       focused &&
         h.circle.class('motion-safe:animate-pulse').attrs({
           r: String(radius + 13),
-          fill: '#a5b4fc',
-          'fill-opacity': '0.12',
-          stroke: '#c7d2fe',
+          fill: 'var(--brand)',
+          'fill-opacity': '0.14',
+          stroke: 'var(--brand)',
           'stroke-width': '2',
         }),
       (selected || skeleton) &&
-        h.circle.style({ filter: 'drop-shadow(0 0 3px #67e8f9)' }).attrs({
+        h.circle.attrs({
           r: String(radius + 4),
           fill: 'none',
-          stroke: skeleton ? '#67e8f9' : '#f8fafc',
+          stroke: skeleton ? 'var(--brand)' : 'var(--foreground)',
           'stroke-width': '2',
           'stroke-dasharray': skeleton ? '4 3' : 'none',
         }),
-      h.circle.style({ filter: `drop-shadow(0 0 4px ${color}88)` }).attrs({
+      h.circle.style({ filter: `drop-shadow(0 0 4px ${color}66)` }).attrs({
         r: String(radius),
         fill: color,
-        stroke: focused ? '#fff' : endpoint ? '#f0abfc' : '#ffffff66',
+        stroke: focused
+          ? 'var(--foreground)'
+          : endpoint
+            ? '#d946ef'
+            : 'color-mix(in oklab, var(--foreground) 32%, transparent)',
         'stroke-width': focused || endpoint ? '1.8' : '0.8',
       }),
       h.circle.attrs({ r: String(radius), fill: 'url(#star-light)' })
@@ -295,8 +369,19 @@ function starProbe(h: H, star: Star, basenameCounts: Map<string, number>) {
   const top = node.y > height + gap + 8 ? node.y - gap - height : node.y + gap;
   return h.g
     .class('rw-star')
-    .attrs({ transform: `translate(${node.x} ${node.y})`, 'aria-label': title })
+    .attrs({
+      transform: `translate(${node.x} ${node.y})`,
+      tabindex: '0',
+      role: 'button',
+      'aria-label': title,
+      'aria-pressed': star.focused ? 'true' : 'false',
+    })
     .on('click', M.SelectStar({ path: node.path }))
+    .on('keydown', e =>
+      e.key === 'Enter' || e.key === ' '
+        ? M.SelectStar({ path: node.path })
+        : undefined
+    )
     .children(
       h.el('title').children(title),
       h.circle.class('rw-star-target').attrs({
@@ -321,7 +406,11 @@ function starProbe(h: H, star: Star, basenameCounts: Map<string, number>) {
               .attrs({
                 x: '14',
                 y: String(21 + index * 22),
-                fill: ['#fff', '#dbeafe', '#f5d0fe'][index],
+                fill: [
+                  'var(--foreground)',
+                  'var(--muted-foreground)',
+                  'var(--brand)',
+                ][index],
                 'font-weight': index ? '400' : '600',
                 textLength: String(pillSize(text, 15).textWidth),
                 lengthAdjust: 'spacingAndGlyphs',
@@ -339,7 +428,7 @@ function starHud(h: H, star: Star) {
       .class('whitespace-nowrap')
       .children(label + ' ', h.strong(String(value)));
   return h.div.class('rw-map-readout').children(
-    h.span('Click any star to inspect · Hover for details'),
+    h.span('Click or press Enter on any star to inspect · Hover for details'),
     h.div
       .class('rw-star-hud')
       .attr('aria-label', 'Active Star')
@@ -354,7 +443,7 @@ function starHud(h: H, star: Star) {
               .children(basename(node.relativePath)),
             h.span
               .class(
-                'ml-auto inline-flex shrink-0 items-center gap-1 text-fuchsia-200'
+                'ml-auto inline-flex shrink-0 items-center gap-1 text-brand'
               )
               .children(icon(h, Ghost, 12), coChangeLabel(star))
           ),
@@ -400,25 +489,25 @@ function sky(h: H) {
         .attrs({
           transform: 'translate(500 320)',
           fill: 'none',
-          stroke: '#94a3b8',
+          stroke: 'var(--muted-foreground)',
         })
         .children(
           [90, 180, 270].map(r =>
             h.ellipse.attrs({
               rx: String(r * 1.45),
               ry: String(r * 0.96),
-              opacity: '0.16',
+              opacity: '0.18',
               'stroke-dasharray': r === 270 ? 'none' : '3 6',
             })
           ),
           h.path.attrs({
             d: 'M-465 0H465 M0 -298V298',
-            opacity: '0.12',
+            opacity: '0.14',
             'stroke-dasharray': '2 6',
           }),
           h.path.attrs({
             d: 'M-8 0H8M0 -8V8M-392 -6v12M392 -6v12M-6 -259h12M-6 259h12',
-            opacity: '0.55',
+            opacity: '0.45',
           })
         )
     );
@@ -427,26 +516,20 @@ function sky(h: H) {
 function legend(h: H) {
   return h.div
     .class(
-      'mx-3 mb-3 flex w-fit flex-wrap items-center gap-x-4 gap-y-1 rounded-lg border border-slate-700/60 bg-slate-950/65 px-3 py-1.5 text-[11px] text-slate-300'
+      'mx-3 mb-3 flex w-fit flex-wrap items-center gap-x-4 gap-y-1 rounded-lg border border-border bg-popover/85 px-3 py-1.5 text-[11px] text-foreground backdrop-blur-sm'
     )
     .children(
       [
-        ['Selected', 'size-2.5 rounded-full border-2 border-white'],
-        [
-          'Skeleton',
-          'size-2.5 rounded-full border border-dashed border-cyan-300',
-        ],
-        [
-          'Hotspot',
-          'size-2 rounded-full bg-orange-400 shadow-[0_0_6px_#fb923c]',
-        ],
-        ['Co-Change Ghost', 'w-4 border-t-2 border-dashed border-fuchsia-400'],
+        ['Selected', 'size-2.5 rounded-full border-2 border-foreground'],
+        ['Skeleton', 'size-2.5 rounded-full border border-dashed border-brand'],
+        ['Hotspot', 'size-2 rounded-full bg-warning'],
+        ['Co-Change Ghost', 'w-4 border-t-2 border-dashed border-fuchsia-500'],
       ].map(([name, mark]) =>
         h.span
           .class('inline-flex items-center gap-1.5')
           .children(h.span.class(mark), name)
       ),
-      h.span.class('text-slate-400').children('Size = Tokens')
+      h.span.class('text-muted-foreground').children('Size = Tokens')
     );
 }
 
@@ -733,20 +816,16 @@ export function ConstellationView(h: H, m: AppModel) {
           ),
         h.div
           .class(
-            'relative flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border border-slate-700/80 shadow-sm'
+            'rw-chart-canvas relative flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border shadow-sm'
           )
-          .style({
-            background:
-              'radial-gradient(ellipse at 48% 46%, #171f3b 0%, #0b1022 58%, #060915 100%)',
-          })
           .children(
             current && starHud(h, current),
             h.svg
               .class('min-h-0 w-full flex-1')
               .attrs({
                 viewBox: '0 0 1000 640',
-                'aria-label': 'Repository dependencies',
-                role: 'img',
+                'aria-label': 'Repository Constellation',
+                role: 'group',
               })
               .children(
                 sky(h),
@@ -760,18 +839,19 @@ export function ConstellationView(h: H, m: AppModel) {
                     y1: String(a.y),
                     x2: String(b.x),
                     y2: String(b.y),
-                    stroke: lit ? '#c7d2fe' : '#94a3b8',
-                    opacity: lit ? '0.92' : '0.14',
+                    stroke: lit ? 'var(--brand)' : 'var(--muted-foreground)',
+                    opacity: lit ? '0.88' : '0.22',
                     'stroke-width': lit ? '1.8' : '1',
                   });
                 }),
                 beams.map(({ a, b, pair }) => {
                   const lit = connected(a.id, b.id);
                   return h.path
+                    .class('rw-ghost-arc')
                     .attrs({
                       d: ghostPath(a, b),
                       fill: 'none',
-                      stroke: '#e879f9',
+                      stroke: '#d946ef',
                       'stroke-dasharray': '5 4',
                       'stroke-width': lit ? '2.6' : '1.8',
                       opacity: lit
@@ -789,13 +869,21 @@ export function ConstellationView(h: H, m: AppModel) {
                     );
                 }),
                 stars.map(star => drawStar(h, star, m.lens)),
-                labelLayer(h, stars, basenameCounts, m.lens),
+                labelLayer(
+                  h,
+                  g,
+                  stars,
+                  basenameCounts,
+                  m.lens,
+                  query,
+                  active?.id
+                ),
                 stars.map(star => starProbe(h, star, basenameCounts))
               ),
             !nodes.length &&
               h.button
                 .class(
-                  'absolute inset-0 m-auto h-fit w-fit rounded-lg border border-slate-700 px-3 py-2 text-slate-200 hover:bg-slate-800'
+                  'absolute inset-0 m-auto h-fit w-fit rounded-lg border border-border bg-popover px-3 py-2 text-foreground hover:bg-accent'
                 )
                 .on('click', filter(''))
                 .children('Show all stars'),

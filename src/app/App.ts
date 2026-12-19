@@ -58,9 +58,12 @@ export function shortcuts(m: AppModel) {
       ? M.Menu({ menu: null })
       : m.arenaComparePath && m.view === 'arena'
         ? M.CloseArenaCompare()
-        : m.view === 'workspace' && m.activeFilePath
-          ? M.CloseFile()
-          : null;
+        : null;
+  const reviewChange =
+    m.view === 'review' && m.review && !m.modal && !m.menu
+      ? (m.review.changes.find(c => c.id === m.review!.activeId) ??
+        m.review.changes[0])
+      : null;
   return HtmlSubscription.keySequences(
     [
       { ...shortcut('k', M.TogglePalette()), whileModal: true },
@@ -89,9 +92,46 @@ export function shortcuts(m: AppModel) {
             },
           ]
         : []),
+      ...(reviewChange
+        ? [
+            { key: 'j', message: M.StepReviewChange({ delta: 1 }) },
+            { key: 'k', message: M.StepReviewChange({ delta: -1 }) },
+            { key: 'd', message: M.ToggleDiff() },
+            ...(reviewChange.status === 'pending' ||
+            reviewChange.status === 'error'
+              ? [{ key: 'a', message: M.ApplyChange({ id: reviewChange.id }) }]
+              : []),
+            ...(reviewChange.status === 'applied'
+              ? [{ key: 'r', message: M.RevertChange({ id: reviewChange.id }) }]
+              : []),
+          ]
+        : []),
     ],
     { capture: true }
   );
+}
+function closeFileEscape(m: AppModel) {
+  return HtmlSubscription.onDocument('keydown', e => {
+    if (
+      e.key !== 'Escape' ||
+      e.defaultPrevented ||
+      e.modal ||
+      e.editable ||
+      m.modal ||
+      m.menu ||
+      m.view !== 'workspace' ||
+      !m.activeFilePath
+    )
+      return undefined;
+    if (
+      typeof document !== 'undefined' &&
+      document.activeElement?.closest?.(
+        '.monaco-editor, input, textarea, select, [contenteditable="true"]'
+      )
+    )
+      return undefined;
+    return M.CloseFile();
+  });
 }
 export const Observatory = Html.component({
   name: 'Observatory',
@@ -106,17 +146,23 @@ export const Observatory = Html.component({
       jobs.push(
         SaveProject.make({ rootPath: model.rootPath, data: projectData(model) })
       );
-    const step = $.set(model).run(...jobs);
-    const toast = toasts.at(-1);
-    return toast
-      ? step.send(ToastProvider, {
-          _tag: 'RequestedAdd',
-          toast: { ...toast, id: 'rw-' + model.serial },
-        })
-      : step;
+    const base = $.set(model).run(...jobs);
+    if (!toasts.length) return base;
+    let step = base.send(ToastProvider, {
+      _tag: 'RequestedAdd',
+      toast: { ...toasts[0], id: 'rw-' + model.serial + '-0' },
+    });
+    for (let i = 1; i < toasts.length; i++) {
+      step = step.send(ToastProvider, {
+        _tag: 'RequestedAdd',
+        toast: { ...toasts[i], id: 'rw-' + model.serial + '-' + i },
+      });
+    }
+    return step;
   },
   subscriptions: ({ model: m }) => [
     shortcuts(m),
+    m.view === 'workspace' && !!m.activeFilePath && closeFileEscape(m),
     isTauri() && instanceEvents,
     isTauri() && !!m.rootPath && watchProject(m),
     ...m.runs.map(liveTurn),

@@ -378,7 +378,7 @@ export function updateTurn(t: Transition, msg: AppMessage) {
       break;
     }
     case 'SetVerifyCmd':
-      patch({ verifyCmd: msg.value });
+      if (!busy) patch({ verifyCmd: msg.value });
       break;
     case 'ToggleAutoVerify':
       if (!busy) patch({ autoVerify: !autoVerifyOn(m) });

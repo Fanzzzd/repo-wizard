@@ -44,7 +44,13 @@ export const ProbeAcp = Command.make(
   { args: { config: Agent, rootPath: S.String, version: S.Number } },
   ({ config, rootPath, version }) =>
     Effect.tryPromise({
-      try: () => api.probeAcpAgent(config, rootPath || '.'),
+      try: async () => {
+        if (!api.hasTauriIpc())
+          throw Error(
+            'Open Repo Wizard on desktop to probe local ACP providers.'
+          );
+        return api.probeAcpAgent(config, rootPath || '.');
+      },
       catch: errorText,
     }).pipe(
       Effect.match({
@@ -76,7 +82,13 @@ export const AnalyzeArenaMarkdown = Command.make(
   },
   ({ id, rootPath, markdown, revision }) =>
     Effect.tryPromise({
-      try: () => api.analyzeMarkdownResponse(markdown, rootPath),
+      try: async () => {
+        if (!api.hasTauriIpc())
+          throw Error(
+            'Open Repo Wizard on desktop to analyze patches against local files.'
+          );
+        return api.analyzeMarkdownResponse(markdown, rootPath);
+      },
       catch: errorText,
     }).pipe(
       Effect.match({
@@ -88,6 +100,7 @@ export const AnalyzeArenaMarkdown = Command.make(
 // Explicit cancellation and unmount may close the same turn in the same flush.
 const cancellations = new Map<string, Promise<boolean>>();
 function cancelOnce(id: string) {
+  if (!api.hasTauriIpc()) return Promise.resolve(false);
   const existing = cancellations.get(id);
   if (existing) return existing;
   // A cancellation can start during the grace period, after prompt IPC settled.

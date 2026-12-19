@@ -14,7 +14,7 @@ import {
 export const settings: Preferences = {
   theme: 'cornflower',
   dark: true,
-  arcaneQuipsEnabled: true,
+  arcaneQuipsEnabled: false,
   sfxEnabled: false,
   respectGitignore: true,
   customIgnorePatterns: '.git',

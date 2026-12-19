@@ -2,6 +2,26 @@
 <html lang="en" data-theme="cornflower" class="dark">
   <head>
     <meta charset="UTF-8" />
+    <script>
+      (function () {
+        try {
+          var p = new URLSearchParams(location.search);
+          var allowed = ['cornflower', 'ember', 'violet', 'sage', 'effect'];
+          var qt = p.get('theme');
+          var qs = p.get('scheme');
+          var t =
+            (qt && allowed.indexOf(qt) !== -1 && qt) ||
+            localStorage.getItem('repo-wizard.theme');
+          var s =
+            (qs === 'light' || qs === 'dark' ? qs : null) ||
+            localStorage.getItem('repo-wizard.scheme');
+          if (t && allowed.indexOf(t) !== -1)
+            document.documentElement.dataset.theme = t;
+          if (s === 'light') document.documentElement.classList.remove('dark');
+          else if (s === 'dark') document.documentElement.classList.add('dark');
+        } catch (e) {}
+      })();
+    </script>
     <link rel="icon" type="image/svg+xml" href="/observatory.svg" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <link rel="stylesheet" href="/src/styles/tailwind.css" />

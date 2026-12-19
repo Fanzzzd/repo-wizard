@@ -1,29 +1,61 @@
-import * as monaco from 'monaco-editor';
+import * as monaco from 'monaco-editor/esm/vs/editor/editor.api';
+import 'monaco-editor/esm/vs/editor/contrib/find/browser/findController.js';
+import 'monaco-editor/esm/vs/editor/contrib/folding/browser/folding.js';
+import 'monaco-editor/esm/vs/editor/contrib/bracketMatching/browser/bracketMatching.js';
+import 'monaco-editor/esm/vs/basic-languages/typescript/typescript.contribution';
+import 'monaco-editor/esm/vs/basic-languages/javascript/javascript.contribution';
+import 'monaco-editor/esm/vs/basic-languages/rust/rust.contribution';
+import 'monaco-editor/esm/vs/basic-languages/python/python.contribution';
+import 'monaco-editor/esm/vs/basic-languages/go/go.contribution';
+import 'monaco-editor/esm/vs/basic-languages/css/css.contribution';
+import 'monaco-editor/esm/vs/basic-languages/scss/scss.contribution';
+import 'monaco-editor/esm/vs/basic-languages/html/html.contribution';
+import 'monaco-editor/esm/vs/basic-languages/markdown/markdown.contribution';
+import 'monaco-editor/esm/vs/basic-languages/shell/shell.contribution';
+import 'monaco-editor/esm/vs/basic-languages/yaml/yaml.contribution';
+import 'monaco-editor/esm/vs/basic-languages/sql/sql.contribution';
+import 'monaco-editor/esm/vs/basic-languages/cpp/cpp.contribution';
+import 'monaco-editor/esm/vs/basic-languages/ini/ini.contribution';
 import EditorWorker from 'monaco-editor/esm/vs/editor/editor.worker?worker';
-import TsWorker from 'monaco-editor/esm/vs/language/typescript/ts.worker?worker';
-import JsonWorker from 'monaco-editor/esm/vs/language/json/json.worker?worker';
-import CssWorker from 'monaco-editor/esm/vs/language/css/css.worker?worker';
-import HtmlWorker from 'monaco-editor/esm/vs/language/html/html.worker?worker';
+
+// Lightweight Monarch syntax highlighting for JSON and TOML without heavy language workers.
+if (!monaco.languages.getLanguages().some(l => l.id === 'json')) {
+  monaco.languages.register({ id: 'json', extensions: ['.json', '.jsonc'] });
+  monaco.languages.setMonarchTokensProvider('json', {
+    tokenizer: {
+      root: [
+        [/[{}[\],:]/, 'delimiter'],
+        [/"(?:[^"\\]|\\.)*"(?=\s*:)/, 'type'],
+        [/"(?:[^"\\]|\\.)*"/, 'string'],
+        [/-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?/, 'number'],
+        [/\b(?:true|false|null)\b/, 'keyword'],
+        [/\/\/.*$/, 'comment'],
+      ],
+    },
+  });
+}
+
+if (!monaco.languages.getLanguages().some(l => l.id === 'toml')) {
+  monaco.languages.register({ id: 'toml', extensions: ['.toml'] });
+  monaco.languages.setMonarchTokensProvider('toml', {
+    tokenizer: {
+      root: [
+        [/#.*$/, 'comment'],
+        [/^\s*\[+[^\]]+\]+/, 'type'],
+        [/"""[\s\S]*?"""|'''[\s\S]*?'''/, 'string'],
+        [/"(?:[^"\\]|\\.)*"|'[^']*'/, 'string'],
+        [/\b(?:true|false)\b/, 'keyword'],
+        [/[+-]?\d[\d_]*(?:\.[\d_]+)?/, 'number'],
+        [/[A-Za-z0-9_-]+(?=\s*=)/, 'identifier'],
+      ],
+    },
+  });
+}
 
 self.MonacoEnvironment = {
-  getWorker(_, label) {
-    switch (label) {
-      case 'typescript':
-      case 'javascript':
-        return new TsWorker();
-      case 'json':
-        return new JsonWorker();
-      case 'css':
-      case 'scss':
-      case 'less':
-        return new CssWorker();
-      case 'html':
-      case 'handlebars':
-      case 'razor':
-        return new HtmlWorker();
-      default:
-        return new EditorWorker();
-    }
+  getWorker() {
+    return new EditorWorker();
   },
 };
+
 export { monaco };

@@ -14,6 +14,26 @@ export default defineConfig({
     __APP_VERSION__: JSON.stringify(packageJson.version),
   },
 
+  build: {
+    chunkSizeWarningLimit: 2600,
+    rollupOptions: {
+      output: {
+        manualChunks(id) {
+          if (id.includes('/node_modules/effect/dist/ui/'))
+            return 'vendor-effect-ui';
+          if (id.includes('/node_modules/effect/dist/'))
+            return 'vendor-effect-core';
+          if (id.includes('/node_modules/@tauri-apps/')) return 'vendor-tauri';
+          if (
+            id.includes('/node_modules/lucide/') ||
+            id.includes('/node_modules/tailwind-merge/')
+          )
+            return 'vendor-ui';
+        },
+      },
+    },
+  },
+
   // Vite options tailored for Tauri development and only applied in `tauri dev` or `tauri build`
   //
   // 1. prevent vite from obscuring rust errors

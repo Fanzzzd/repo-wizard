@@ -133,7 +133,7 @@ function stream(h: H, c: ArenaContestantState, runId: string) {
   );
 }
 
-function patchInspection(h: H, info: PatchTelemetry) {
+function patchInspection(h: H, info: PatchTelemetry, quips: boolean) {
   const { strategy, hunksApplied, canonicalHash, entropy } = info;
   const approximate = strategy === 'fuzzy' || strategy === 'indent_normalized';
   return h.span
@@ -164,8 +164,12 @@ function patchInspection(h: H, info: PatchTelemetry) {
             entropy.curseLevel === 'calm' ? 'text-success' : 'text-warning'
           )
           .children(
-            'LOO Curse Meter · ' +
-              titleCase(entropy.curseLevel) +
+            (quips
+              ? 'LOO Curse Meter · ' + titleCase(entropy.curseLevel)
+              : 'Entropy · ' +
+                (entropy.curseLevel === 'calm'
+                  ? 'Normal'
+                  : titleCase(entropy.curseLevel))) +
               ' · z ' +
               entropy.zScore.toFixed(2)
           )
@@ -192,7 +196,7 @@ function verdictCard(
             h.span
               .class('text-xs text-foreground wrap-anywhere')
               .children(getOperationTargetPath(op)),
-          patchInspection(h, info)
+          patchInspection(h, info, m.arcaneQuipsEnabled)
         ),
     ];
   });
@@ -575,44 +579,48 @@ function compare(
           ),
         reviewPicks(h, m, busy)
       ),
-    h.div.class('grid shrink-0 grid-cols-2 divide-x border-b bg-card').children(
-      pair.map(({ c, op }, i) => {
-        const picked = winner === c.id;
-        const info = telemetry(op);
-        const side = i ? 'Right' : 'Left';
-        return h.div
-          .class(
-            'flex min-w-0 flex-wrap items-center gap-2 px-4 py-3 ' +
-              (picked ? 'bg-brand-wash' : '')
-          )
-          .children(
-            h.div.class('grid min-w-0 flex-1 gap-0.5').children(
-              h.strong
-                .class('truncate')
-                .attr('title', c.name)
-                .children(
-                  h.span
-                    .class(
-                      'mr-2 inline-block size-2 rounded-full ' +
-                        lanes[m.contestants.indexOf(c)]
-                    )
-                    .children(),
-                  side.toUpperCase() + ' · ' + c.name
-                ),
-              h.small(proposalMetrics(c, op)),
-              info && patchInspection(h, info)
-            ),
-            button(
-              h,
-              picked ? 'Picked' : 'Pick ' + side,
-              M.PickWinner({ id: c.id, path }),
-              picked ? Check : undefined,
-              picked ? 'brand' : 'outline',
-              busy || m.reviewBusy
-            ).attr('aria-pressed', picked ? 'true' : 'false')
-          );
-      })
-    ),
+    h.div
+      .class(
+        'grid shrink-0 grid-cols-1 divide-y border-b bg-card sm:grid-cols-2 sm:divide-x sm:divide-y-0'
+      )
+      .children(
+        pair.map(({ c, op }, i) => {
+          const picked = winner === c.id;
+          const info = telemetry(op);
+          const side = i ? 'Right' : 'Left';
+          return h.div
+            .class(
+              'flex min-w-0 flex-wrap items-center gap-2 px-4 py-3 ' +
+                (picked ? 'bg-brand-wash' : '')
+            )
+            .children(
+              h.div.class('grid min-w-0 flex-1 gap-0.5').children(
+                h.strong
+                  .class('truncate')
+                  .attr('title', c.name)
+                  .children(
+                    h.span
+                      .class(
+                        'mr-2 inline-block size-2 rounded-full ' +
+                          lanes[m.contestants.indexOf(c)]
+                      )
+                      .children(),
+                    side.toUpperCase() + ' · ' + c.name
+                  ),
+                h.small(proposalMetrics(c, op)),
+                info && patchInspection(h, info, m.arcaneQuipsEnabled)
+              ),
+              button(
+                h,
+                picked ? 'Picked' : 'Pick ' + side,
+                M.PickWinner({ id: c.id, path }),
+                picked ? Check : undefined,
+                picked ? 'brand' : 'outline',
+                busy || m.reviewBusy
+              ).attr('aria-pressed', picked ? 'true' : 'false')
+            );
+        })
+      ),
     h.div.class('rw-editor').onMount(
       AttachMonacoDiff({
         original: proposal(opA),
@@ -721,7 +729,7 @@ function consensusList(h: H, m: AppModel, busy: boolean) {
                           )
                           .children(proposalMetrics(c, op))
                       ),
-                    info && patchInspection(h, info)
+                    info && patchInspection(h, info, m.arcaneQuipsEnabled)
                   );
               })
             )

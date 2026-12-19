@@ -35,7 +35,7 @@ import {
 } from 'lucide';
 import { M, themes, type AppMessage, type AppModel, type H } from '../types';
 import { allAgents, getProbe, relative } from '../state/domain';
-import { icon, input, key } from './controls';
+import { icon, input, key, modKey } from './controls';
 
 interface Item {
   title: string;
@@ -43,6 +43,7 @@ interface Item {
   action: AppMessage;
   node: IconNode;
   hint?: string;
+  shortcut?: boolean;
 }
 export const titleCase = (s: string) =>
   s.slice(0, 1).toUpperCase() + s.slice(1);
@@ -63,21 +64,69 @@ function score(text: string, q: string) {
   }
   return 300 - cost;
 }
+interface PaletteCache {
+  query: string;
+  rootPath: string;
+  files: AppModel['files'];
+  selected: AppModel['selectedFilePaths'];
+  agents: AppModel['agents'];
+  customAgents: AppModel['customAcpAgents'];
+  probes: AppModel['probes'];
+  selectedAgentId: string;
+  recent: AppModel['recentProjects'];
+  dark: boolean;
+  hasReview: boolean;
+  result: Item[];
+}
+let paletteCache: PaletteCache | null = null;
+
 export function paletteItems(m: AppModel) {
+  const hasReview = m.review !== null;
+  if (
+    paletteCache &&
+    paletteCache.query === m.paletteQuery &&
+    paletteCache.rootPath === m.rootPath &&
+    paletteCache.files === m.files &&
+    paletteCache.selected === m.selectedFilePaths &&
+    paletteCache.agents === m.agents &&
+    paletteCache.customAgents === m.customAcpAgents &&
+    paletteCache.probes === m.probes &&
+    paletteCache.selectedAgentId === m.selectedAgentId &&
+    paletteCache.recent === m.recentProjects &&
+    paletteCache.dark === m.dark &&
+    paletteCache.hasReview === hasReview
+  )
+    return paletteCache.result;
+
   const items: Item[] = [];
   function add(
     title: string,
     node: IconNode,
     action: AppMessage,
     section = 'Action',
-    hint = ''
+    hint = '',
+    shortcut = false
   ) {
-    items.push({ title, node, action, section, hint });
+    items.push({ title, node, action, section, hint, shortcut });
   }
-  add('Open folder', FolderOpen, M.OpenFolder(), 'Workspace', '⌘O');
+  add(
+    'Open folder',
+    FolderOpen,
+    M.OpenFolder(),
+    'Workspace',
+    modKey('O'),
+    true
+  );
   add('Auto-Cast Context', Sparkles, M.AutoCastContext());
   add('Summon Deps', Network, M.SummonDeps());
-  add('Cast Patch via ACP', WandSparkles, M.RunAcpSingle(), 'Action', '⌘↵');
+  add(
+    'Cast Patch via ACP',
+    WandSparkles,
+    M.RunAcpSingle(),
+    'Action',
+    modKey('↵'),
+    true
+  );
   add('Launch Wizard Duel', Swords, M.RunAcpDuel());
   add('Workspace', Layers, M.SetView({ view: 'workspace' }), 'View');
   add(
@@ -159,10 +208,25 @@ export function paletteItems(m: AppModel) {
     );
     if (!query && ranked.length >= 120) break;
   }
-  return ranked
+  const result = ranked
     .sort((a, b) => b.rank - a.rank)
     .slice(0, 120)
     .map(x => x.item);
+  paletteCache = {
+    query: m.paletteQuery,
+    rootPath: m.rootPath,
+    files: m.files,
+    selected: m.selectedFilePaths,
+    agents: m.agents,
+    customAgents: m.customAcpAgents,
+    probes: m.probes,
+    selectedAgentId: m.selectedAgentId,
+    recent: m.recentProjects,
+    dark: m.dark,
+    hasReview,
+    result,
+  };
+  return result;
 }
 const Reveal = Mount.make('RevealCommand', {}, (node: HTMLElement) =>
   Effect.sync(() => {
@@ -181,13 +245,14 @@ export function CommandPalette(h: H, m: AppModel) {
       Settled: () => undefined,
     },
     view: d =>
-      h.div(
+      h.div.class('contents').children(
         d.portal(h.div)?.children(
-          DialogBackdrop(h, d),
+          DialogBackdrop(h, d, { class: 'duration-0' }),
           DialogViewport(h, d, { class: 'items-start pt-[11vh]' }).children(
             DialogPopup(h, d, {
               size: 'lg',
-              class: 'p-0 gap-0 overflow-hidden max-w-[610px] rw-palette',
+              class:
+                'p-0 gap-0 overflow-hidden max-w-[610px] duration-0 rw-palette',
             }).children(
               DialogTitle(h, d, { class: 'sr-only' }).children(
                 'Command palette'
@@ -205,6 +270,7 @@ export function CommandPalette(h: H, m: AppModel) {
                   )
                   .attrs({
                     role: 'combobox',
+                    'aria-autocomplete': 'list',
                     'aria-expanded': 'true',
                     'aria-controls': 'command-results',
                     'aria-activedescendant': items.length
@@ -239,12 +305,19 @@ export function CommandPalette(h: H, m: AppModel) {
                         tabindex: '-1',
                         title: item.hint || item.title,
                       })
+                      .on('pointerenter', M.SelectPalette({ index }))
                       .on('click', M.ChoosePalette({ index }));
                     return (
                       active ? option.onMount(Reveal({})) : option
                     ).children(
                       icon(h, item.node),
                       h.span.class('grow truncate').children(item.title),
+                      item.hint &&
+                        (item.shortcut
+                          ? key(h, item.hint)
+                          : h.small
+                              .class('font-mono max-w-[140px] truncate')
+                              .children(item.hint)),
                       h.small(item.section),
                       active && icon(h, CornerDownLeft, 13)
                     );

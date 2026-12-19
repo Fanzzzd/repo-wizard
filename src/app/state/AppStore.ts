@@ -68,6 +68,7 @@ export function transition(previous: AppModel, message: AppMessage) {
   t.send(message);
   if (
     message._tag === 'Initialized' ||
+    message._tag === 'DemoWorkspaceLoaded' ||
     previous.dark !== model.dark ||
     previous.theme !== model.theme ||
     previous.sfxEnabled !== model.sfxEnabled
@@ -100,24 +101,37 @@ function update(t: Transition, msg: AppMessage) {
   }
   function select(
     paths: readonly string[],
-    lite: readonly string[] = skeleton
+    lite: readonly string[] = skeleton,
+    forceReload = false
   ) {
     const chosen = unique(paths);
     const set = new Set(chosen),
       skel = unique(lite).filter(x => set.has(x));
+    const skelSet = new Set(skel);
+    const wanted = new Map<string, boolean>();
+    for (const p of chosen) wanted.set(relative(t.model, p), skelSet.has(p));
+    const retained = t.model.context.filter(
+      f => wanted.get(f.path) === f.isSkeleton
+    );
+    const have = new Set(retained.map(f => f.path));
+    const needsRead =
+      chosen.length > 0 &&
+      (forceReload ||
+        t.model.contextPending ||
+        chosen.some(p => !have.has(relative(t.model, p))));
     patch({
       selectedFilePaths: chosen,
       skeletonFilePaths: skel,
       contextVersion: serial,
-      contextPending: !!chosen.length,
+      contextPending: needsRead,
       contextBusy: false,
-      context: [],
+      context: retained,
       selectedOnly: chosen.length > 0 && t.model.selectedOnly,
     });
-    if (chosen.length)
+    if (needsRead)
       issue(
         cmd.ReadContext.make({
-          rootPath,
+          rootPath: t.model.rootPath,
           paths: chosen,
           skeleton: skel,
           version: serial,
@@ -129,6 +143,27 @@ function update(t: Transition, msg: AppMessage) {
       patch({ ...msg.preferences });
       if (msg.rootPath) send(M.OpenProject({ rootPath: msg.rootPath }));
       else send(M.DiscoverAcp());
+      break;
+    case 'LoadDemoWorkspace':
+      if (!m.loading) {
+        patch({ loading: true, menu: null, modal: null });
+        issue(cmd.LoadDemoWorkspace.make());
+      }
+      break;
+    case 'DemoWorkspaceLoaded':
+      patch({
+        ...initialModel(),
+        ...preferences(m),
+        ...msg.patch,
+        serial,
+        log: m.log,
+        workspaceVersion: serial,
+        graphVersion: serial,
+        contextVersion: serial,
+        fileVersion: serial,
+        loading: false,
+      });
+      notice('Interactive demo loaded');
       break;
     case 'OpenFolder':
       patch({ menu: null });
@@ -146,9 +181,7 @@ function update(t: Transition, msg: AppMessage) {
         loading: true,
         menu: null,
         modal: null,
-        workspaceVersion: serial,
         graphVersion: serial,
-        probing: [],
       });
       issue(
         cmd.RefreshFiles.make({
@@ -180,6 +213,8 @@ function update(t: Transition, msg: AppMessage) {
       const files = listFiles(msg.tree),
         valid = new Set(files);
       if (msg.project) {
+        const switched = !!m.rootPath && m.rootPath !== msg.rootPath;
+        const nextWorkspaceVersion = switched ? serial : m.workspaceVersion;
         patch({
           ...initialModel(),
           ...preferences(m),
@@ -187,7 +222,7 @@ function update(t: Transition, msg: AppMessage) {
           serial,
           log: m.log,
           rootPath: msg.rootPath,
-          workspaceVersion: m.workspaceVersion,
+          workspaceVersion: nextWorkspaceVersion,
           graphVersion: serial,
           contextVersion: serial,
           fileVersion: serial,
@@ -207,16 +242,19 @@ function update(t: Transition, msg: AppMessage) {
         issue(
           cmd.DetectVerify.make({
             rootPath: msg.rootPath,
-            version: m.workspaceVersion,
+            version: nextWorkspaceVersion,
           })
         );
       }
       patch({ files, fileTree: msg.tree, loading: false });
-      if (t.model.selectedFilePaths.length)
-        send(M.AddContext({ paths: [], skeleton: false }));
+      if (t.model.selectedFilePaths.length) {
+        const allowed = new Set(files);
+        const kept = t.model.selectedFilePaths.filter(p => allowed.has(p));
+        select(kept, t.model.skeletonFilePaths, true);
+      }
       if (m.activeFilePath && !msg.project) {
         if (valid.has(m.activeFilePath)) {
-          patch({ fileVersion: serial });
+          patch({ fileVersion: serial, fileLoading: true });
           issue(cmd.ReadFile.make({ path: m.activeFilePath, version: serial }));
         } else send(M.CloseFile());
       }
@@ -254,12 +292,21 @@ function update(t: Transition, msg: AppMessage) {
       break;
     case 'ReadEvo':
       if (m.evo?.records.some(r => r.relativePath === msg.path)) {
-        patch({ evoPath: msg.path, evoText: '' });
-        issue(cmd.ReadEvo.make({ rootPath, path: msg.path }));
+        patch({
+          evoPath: msg.path,
+          evoText: '',
+          evoLoading: true,
+          evoVersion: serial,
+        });
+        issue(cmd.ReadEvo.make({ rootPath, path: msg.path, version: serial }));
       }
       break;
     case 'ReadEvoResult':
-      if (msg.path === m.evoPath) patch({ evoText: msg.text });
+      if (
+        msg.path === m.evoPath &&
+        (msg.version === undefined || msg.version === m.evoVersion)
+      )
+        patch({ evoText: msg.text, evoLoading: false });
       break;
     case 'SetLens':
       patch({ lens: msg.lens });
@@ -294,6 +341,7 @@ function update(t: Transition, msg: AppMessage) {
         activeFilePath: path,
         content: '',
         media: null,
+        fileLoading: true,
         fileVersion: serial,
         expanded: unique([
           ...m.expanded,
@@ -305,7 +353,7 @@ function update(t: Transition, msg: AppMessage) {
     }
     case 'FileLoaded':
       if (msg.version === m.fileVersion)
-        patch({ content: msg.content, media: msg.media });
+        patch({ content: msg.content, media: msg.media, fileLoading: false });
       break;
     case 'EditorChanged':
       patch({ content: msg.content });
@@ -315,6 +363,7 @@ function update(t: Transition, msg: AppMessage) {
         activeFilePath: null,
         content: '',
         media: null,
+        fileLoading: false,
         fileVersion: serial,
       });
       break;
@@ -479,6 +528,12 @@ function update(t: Transition, msg: AppMessage) {
     case 'MovePalette': {
       const n = paletteItems(m).length;
       patch({ paletteIndex: n ? (m.paletteIndex + msg.delta + n) % n : 0 });
+      break;
+    }
+    case 'SelectPalette': {
+      const n = paletteItems(m).length;
+      if (msg.index >= 0 && msg.index < n && msg.index !== m.paletteIndex)
+        patch({ paletteIndex: msg.index });
       break;
     }
     case 'ChoosePalette': {
@@ -706,6 +761,20 @@ function update(t: Transition, msg: AppMessage) {
       }
       break;
     }
+    case 'StepReviewChange': {
+      if (!session || m.reviewBusy || !session.changes.length) break;
+      const idx = Math.max(
+        0,
+        session.changes.findIndex(x => x.id === session.activeId)
+      );
+      const next =
+        session.changes[
+          (idx + msg.delta + session.changes.length) % session.changes.length
+        ];
+      if (next && next.id !== session.activeId)
+        send(M.SelectChange({ id: next.id }));
+      break;
+    }
     case 'ToggleDiff':
       if (session)
         patch({ review: { ...session, sideBySide: !session.sideBySide } });
@@ -755,13 +824,18 @@ function update(t: Transition, msg: AppMessage) {
             ? m.contextVersion
             : scope === 'file'
               ? m.fileVersion
-              : m.graphVersion)
+              : scope === 'evo'
+                ? m.evoVersion
+                : m.graphVersion)
       )
         break;
-      if (scope === 'workspace') patch({ loading: false });
+      if (scope === 'workspace' || scope === 'demo') patch({ loading: false });
+      if (scope === 'file') patch({ fileLoading: false });
+      if (scope === 'evo') patch({ evoLoading: false });
       if (scope === 'review')
         patch({ reviewBusy: false, pendingVerification: null });
-      if (scope === 'context') patch({ contextBusy: false });
+      if (scope === 'context')
+        patch({ contextBusy: false, contextPending: false });
       if (scope === 'prompt') patch({ preparing: null });
       if (scope === 'terminal') patch({ terminalBusy: false });
       if (scope === 'discover') patch({ discovering: false });

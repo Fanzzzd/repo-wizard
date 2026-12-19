@@ -1,4 +1,7 @@
-import { v4 as uuidv4 } from 'uuid';
+const makeId = () =>
+  typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+    ? crypto.randomUUID()
+    : 'rw-' + Math.random().toString(36).slice(2, 11) + '-' + Date.now();
 
 export interface FileNode {
   path: string;
@@ -77,7 +80,7 @@ export const createReviewChange = (
   operation: ChangeOperation,
   sourceModel?: string
 ): ReviewChange => ({
-  id: uuidv4(),
+  id: makeId(),
   operation,
   status: 'pending',
   ...(sourceModel === undefined ? {} : { sourceModel }),

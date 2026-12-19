@@ -3,7 +3,9 @@ import { Mount } from 'effect/ui';
 
 let monacoConfigured = false;
 
-function ensureMonacoThemes(monaco: typeof import('monaco-editor')) {
+type MonacoApi = typeof import('./monaco_runtime').monaco;
+
+function ensureMonacoThemes(monaco: MonacoApi) {
   if (monacoConfigured) return;
   monacoConfigured = true;
 
@@ -76,7 +78,7 @@ export const AttachMonacoEditor = Mount.makeStream(
               readOnly: initial.readOnly,
               automaticLayout: false,
               links: false,
-              minimap: { enabled: true, scale: 1 },
+              minimap: { enabled: false },
               scrollBeyondLastLine: false,
               fontSize: 12.5,
               lineHeight: 20,

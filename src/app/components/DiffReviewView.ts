@@ -18,6 +18,7 @@ import { button, icon } from './controls';
 
 function verificationBadge(h: H, v: HarnessVerification) {
   const turns = v.turns + (v.turns === 1 ? ' turn' : ' turns');
+  const tokens = v.promptTokens ? ' · ' + fmt(v.promptTokens) + ' tok' : '';
   const skel = v.skeletonTokensSaved
     ? ' · −' + fmt(v.skeletonTokensSaved) + ' skel'
     : '';
@@ -27,19 +28,27 @@ function verificationBadge(h: H, v: HarnessVerification) {
       .attrs({ role: 'status', 'data-state': 'verified' })
       .children(
         icon(h, ShieldCheck, 14),
-        h.strong('✓ Verified'),
+        h.strong('Verified'),
         h.span(
-          ' · ' + v.verifyCmd + ' · ' + v.verifyMs + 'ms · ' + turns + skel
+          ' · ' +
+            v.verifyCmd +
+            ' · ' +
+            v.verifyMs +
+            'ms' +
+            tokens +
+            ' · ' +
+            turns +
+            skel
         )
       );
   return h.details
     .class('rw-verified')
-    .attrs({ role: 'alert', 'data-state': 'failed' })
+    .attrs({ role: 'alert', 'data-state': 'failed', open: '' })
     .children(
       h.summary(
         icon(h, ShieldAlert, 14),
         h.strong('Verify failed · ' + turns),
-        h.span(' · ' + v.verifyCmd + skel)
+        h.span(' · ' + v.verifyCmd + tokens + skel)
       ),
       h.pre
         .class('rw-output')
@@ -83,7 +92,13 @@ export function DiffReviewView(h: H, m: AppModel) {
                 .children(
                   h.small('Risk ' + computeChangeRiskScore(c)),
                   h.small
-                    .class(c.status === 'applied' ? 'text-success' : '')
+                    .class(
+                      c.status === 'applied'
+                        ? 'text-success'
+                        : c.status === 'error'
+                          ? 'text-destructive'
+                          : ''
+                    )
                     .children(c.status)
                 ),
               h.strong(getOperationTargetPath(c.operation)),
@@ -126,7 +141,9 @@ export function DiffReviewView(h: H, m: AppModel) {
             'outline',
             m.reviewBusy
           ),
-          h.small('Finish keeps applied changes and releases the backup.')
+          h.small(
+            'Finish keeps applied changes and releases the backup. Keys: j/k navigate · a apply · r revert · d diff.'
+          )
         )
     ),
     h.div.class('rw-viewer').children(
@@ -136,7 +153,7 @@ export function DiffReviewView(h: H, m: AppModel) {
           .class('truncate grow')
           .attr('title', path)
           .children(path, op.type === 'move' ? ' → ' + op.toPath : ''),
-        h.small('Combo ×' + s.combo),
+        m.arcaneQuipsEnabled && s.combo >= 2 && h.small('Combo ×' + s.combo),
         button(h, s.sideBySide ? 'Inline' : 'Split', M.ToggleDiff(), Columns2),
         change.status === 'applied'
           ? button(
@@ -189,8 +206,12 @@ export function DiffReviewView(h: H, m: AppModel) {
                 entropy.baselineBits.toFixed(2)
             )
             .children(
-              'LOO Curse Meter · ' +
-                entropy.curseLevel +
+              (m.arcaneQuipsEnabled
+                ? 'LOO Curse Meter · ' + entropy.curseLevel
+                : 'Entropy · ' +
+                  (entropy.curseLevel === 'calm'
+                    ? 'normal'
+                    : entropy.curseLevel)) +
                 ' · z ' +
                 entropy.zScore.toFixed(2)
             )
