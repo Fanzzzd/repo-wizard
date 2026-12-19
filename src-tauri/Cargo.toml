@@ -4,6 +4,12 @@ default-run = "repo-wizard"
 version = "1.7.0"
 description = "A code refactoring staging area to safely and efficiently apply LLM-suggested code changes."
 authors = ["fanzzzd"]
+license = "Apache-2.0"
+repository = "https://github.com/Fanzzzd/repo-wizard"
+homepage = "https://github.com/Fanzzzd/repo-wizard"
+readme = "../README.md"
+keywords = ["ai", "coding-agent", "llm", "diff", "developer-tools"]
+categories = ["development-tools", "command-line-utilities"]
 edition = "2021"
 
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
@@ -46,10 +52,10 @@ name = "rw"
 path = "src/bin/rw.rs"
 
 [build-dependencies]
-tauri-build = { version = "2.0.0-beta.18", features = [], optional = true }
+tauri-build = { version = "2.3.1", features = [], optional = true }
 
 [dependencies]
-tauri = { version = "2.0.0-beta.21", features = [], optional = true }
+tauri = { version = "2.7.0", features = [], optional = true }
 tauri-plugin-fs = { version = "2", features = ["watch"], optional = true }
 tauri-plugin-shell = { version = "2", optional = true }
 
@@ -77,7 +83,6 @@ notify = { version = "8.1.0", features = ["serde"], optional = true }
 notify-debouncer-full = { version = "0.5.0", optional = true }
 ignore = { git = "https://github.com/Fanzzzd/ripgrep.git" }
 tempfile = "3.10.1"
-lru = "0.16.0"
 oxc_allocator = "=0.133.0"
 oxc_span = "=0.133.0"
 oxc_parser = "=0.133.0"

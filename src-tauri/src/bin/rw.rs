@@ -4,6 +4,7 @@ use repo_wizard::{
     services::{
         acp_service::discover_acp_agents,
         context_graph_service::pack_harness_context,
+        git_service,
         harness_service::{
             hybrid_tool_schema_sha256, hybrid_tool_schemas_json, oneshot_edit_rules,
             run_harness_loop, run_verify_command, DEFAULT_TERMINAL_TOOL_CALLS,
@@ -23,25 +24,233 @@ use std::{
     time::Instant,
 };
 
-const HELP: &str = "rw pack <prompt> [--repo DIR] [--budget 12000] [--mode auto|naive]
-rw run (<prompt> | - | --prompt-file PATH|-) [--repo DIR] [--verify CMD | --no-verify] [--dry-run] [--max-turns 2]
-                [--agent opencode | --responses-url http://HOST:PORT/PATH] [--model ID]
-                [--reasoning-effort LEVEL] [--result-json PATH] [--budget 12000]
-                [--mode auto|naive] [--max-full N] [--max-skeleton N] [--editable-root DIR] [--keep-failed]
-                [--hybrid [--max-turns 12] [--max-tool-calls 24]] [--terminal-mode] [--dump-prompts DIR]
-                --terminal-mode implies --hybrid and allows absolute paths and Git workflows
-                in a trusted container (defaults to 24 turns and 48 calls).
-                Direct HTTP broker requests use OPENAI_API_KEY when set.
-                --hybrid: shared Turn-0 pack plus inspect/edit/verify tools (Responses broker only);
-                edits are kept unless --dry-run. --dump-prompts writes the frozen prompts and
-                tool schemas (and exits when no prompt is given).
-rw bench micro [--repo DIR] [--out JSON]
-rw bench e2e --suite FILE.jsonl [--modes naive-full,rw-oneshot,rw-loop]
-             [--agent opencode] [--model ID] [--budget 12000] [--limit N] [--task ID] [--concurrency 4] [--out JSON]";
+const PACK_HELP: &str =
+    "Usage: rw pack (<prompt> | - | -- <prompt>) [--repo DIR] [--budget 12000] [--mode auto|naive]
 
+Pack repository context for a prompt and print pretty JSON to stdout.
+Pass '-' to read the prompt from stdin, or '-- <prompt>' for prompts starting with '-'.";
+
+const RUN_HELP: &str = "Usage: rw run (<prompt> | - | -- <prompt> | --prompt-file PATH|-) [--repo DIR]
+              [--verify CMD | --no-verify] [--dry-run] [--max-turns 2]
+              [--agent opencode | --responses-url http://HOST:PORT/PATH] [--model ID]
+              [--reasoning-effort LEVEL] [--result-json PATH] [--budget 12000]
+              [--mode auto|naive] [--max-full N] [--max-skeleton N] [--editable-root DIR] [--keep-failed]
+              [--hybrid [--max-turns 12] [--max-tool-calls 24]] [--terminal-mode] [--dump-prompts DIR]
+
+  --terminal-mode  Implies --hybrid and allows absolute paths and Git workflows
+                   in a trusted container (defaults to 24 turns and 48 calls).
+  --hybrid         Shared Turn-0 pack plus inspect/edit/verify tools (Responses broker only);
+                   edits are kept unless --dry-run.
+  --dump-prompts   Write the frozen prompts and tool schemas (exits when no prompt is given).
+  Direct HTTP broker requests use OPENAI_API_KEY when set.";
+
+const DOCTOR_HELP: &str = "Usage: rw doctor [--json] [--repo DIR]
+
+Read-only environment diagnostics: rw version, Git availability, repository status,
+and locally discovered ACP agents (no model calls, no environment dumps).";
+
+const BENCH_MICRO_HELP: &str = "Usage: rw bench micro [--repo DIR] [--out JSON]
+
+Run offline micro-benchmarks for patch parsing/application and context packing.";
+
+const BENCH_E2E_HELP: &str =
+    "Usage: rw bench e2e --suite FILE.jsonl [--modes naive-full,rw-oneshot,rw-loop]
+                    [--agent opencode] [--model ID] [--budget 12000] [--limit N]
+                    [--task ID] [--concurrency 4] [--out JSON]
+
+Run isolated end-to-end benchmark trials against a JSONL task suite.";
+
+const BENCH_HELP: &str = "Usage: rw bench <micro|e2e> [OPTIONS]
+
+Subcommands:
+  micro   Run offline micro-benchmarks [--repo DIR] [--out JSON]
+  e2e     Run end-to-end suite benchmarks --suite FILE.jsonl [...]
+
+Run 'rw bench <subcommand> --help' for subcommand options.";
+
+const HELP: &str = "Usage: rw <command> [OPTIONS]
+
+Commands:
+  pack    rw pack (<prompt> | - | -- <prompt>) [--repo DIR] [--budget 12000] [--mode auto|naive]
+  run     rw run (<prompt> | - | -- <prompt> | --prompt-file PATH|-) [--repo DIR] [...]
+  doctor  rw doctor [--json] [--repo DIR]
+  bench   rw bench <micro|e2e> [...]
+
+Global flags:
+  -h, --help     Show help (also supported on every subcommand)
+  -V, --version  Show rw version
+
+Run 'rw <command> --help' for full command options.";
+
+const PACK_ALLOWED: &[&str] = &["--repo", "--budget", "--mode"];
+const RUN_ALLOWED: &[&str] = &[
+    "--repo",
+    "--verify",
+    "--no-verify",
+    "--agent",
+    "--model",
+    "--budget",
+    "--max-turns",
+    "--mode",
+    "--dry-run",
+    "--prompt-file",
+    "--result-json",
+    "--max-full",
+    "--max-skeleton",
+    "--editable-root",
+    "--responses-url",
+    "--reasoning-effort",
+    "--hybrid",
+    "--terminal-mode",
+    "--max-tool-calls",
+    "--keep-failed",
+    "--dump-prompts",
+];
+const RUN_BOOL_FLAGS: &[&str] = &[
+    "--dry-run",
+    "--no-verify",
+    "--hybrid",
+    "--terminal-mode",
+    "--keep-failed",
+];
+const DOCTOR_ALLOWED: &[&str] = &["--json", "--repo"];
+const DOCTOR_BOOL_FLAGS: &[&str] = &["--json"];
+const BENCH_MICRO_ALLOWED: &[&str] = &["--repo", "--out"];
+const BENCH_E2E_ALLOWED: &[&str] = &[
+    "--suite",
+    "--modes",
+    "--agent",
+    "--model",
+    "--budget",
+    "--limit",
+    "--task",
+    "--concurrency",
+    "--out",
+];
+
+fn rw_version() -> &'static str {
+    option_env!("REPO_WIZARD_RELEASE_TAG")
+        .filter(|s| !s.is_empty())
+        .unwrap_or(env!("CARGO_PKG_VERSION"))
+}
+
+#[derive(Debug, Default)]
 struct Options(BTreeMap<String, String>);
 
+enum ParseOutcome {
+    Help,
+    Parsed {
+        positional: Option<String>,
+        opts: Options,
+    },
+}
+
+#[derive(Debug)]
+enum CliCommand {
+    Print(String),
+    Pack {
+        positional: Option<String>,
+        opts: Options,
+    },
+    Run {
+        positional: Option<String>,
+        opts: Options,
+    },
+    Doctor {
+        json: bool,
+        repo: Option<String>,
+    },
+    BenchMicro(Options),
+    BenchE2e(Options),
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct DoctorAgentReport {
+    id: String,
+    name: String,
+    command: String,
+    available: bool,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct DoctorReport {
+    version: String,
+    git_available: bool,
+    git_version: Option<String>,
+    cwd_is_git_repo: bool,
+    acp_agents: Vec<DoctorAgentReport>,
+}
+
+fn parse_args_with_help(
+    args: impl Iterator<Item = String>,
+    allowed: &[&str],
+    bool_flags: &[&str],
+    allow_positional: bool,
+    help_text: &str,
+) -> Result<ParseOutcome> {
+    let mut args = args.peekable();
+    let mut values = BTreeMap::new();
+    let mut positional: Option<String> = None;
+
+    while let Some(token) = args.next() {
+        if allow_positional && token == "--" {
+            if let Some(lit) = args.next() {
+                ensure!(
+                    positional.is_none(),
+                    "Unexpected extra positional argument {lit:?}\n\n{help_text}"
+                );
+                positional = Some(lit);
+            }
+            if let Some(extra) = args.next() {
+                bail!("Unexpected extra positional argument {extra:?}\n\n{help_text}");
+            }
+            break;
+        }
+
+        if matches!(token.as_str(), "-h" | "--help") {
+            return Ok(ParseOutcome::Help);
+        }
+
+        if token.starts_with('-') && token != "-" {
+            if !allowed.contains(&token.as_str()) {
+                if allow_positional {
+                    bail!(
+                        "Unknown option {token} (use -- before a prompt starting with '-')\n\n{help_text}"
+                    );
+                } else {
+                    bail!("Unknown option {token}\n\n{help_text}");
+                }
+            }
+            let value = if bool_flags.contains(&token.as_str()) {
+                String::new()
+            } else {
+                args.next()
+                    .filter(|s| !s.starts_with("--") && !s.is_empty())
+                    .with_context(|| format!("Expected a value for {token}"))?
+            };
+            ensure!(
+                values.insert(token.clone(), value).is_none(),
+                "Duplicate option {token}"
+            );
+        } else if allow_positional {
+            ensure!(
+                positional.is_none(),
+                "Unexpected extra positional argument {token:?}\n\n{help_text}"
+            );
+            positional = Some(token);
+        } else {
+            bail!("Unexpected positional argument {token:?}\n\n{help_text}");
+        }
+    }
+
+    Ok(ParseOutcome::Parsed {
+        positional,
+        opts: Options(values),
+    })
+}
+
 impl Options {
+    #[cfg_attr(not(test), allow(dead_code))]
     fn parse(args: impl Iterator<Item = String>, allowed: &[&str]) -> Result<Self> {
         let mut args = args.peekable();
         let mut values = BTreeMap::new();
@@ -50,10 +259,7 @@ impl Options {
                 allowed.contains(&key.as_str()),
                 "Unknown option {key}\n{HELP}"
             );
-            let value = if matches!(
-                key.as_str(),
-                "--dry-run" | "--no-verify" | "--hybrid" | "--terminal-mode" | "--keep-failed"
-            ) {
+            let value = if RUN_BOOL_FLAGS.contains(&key.as_str()) {
                 String::new()
             } else {
                 args.next()
@@ -220,7 +426,7 @@ fn agent_config(name: &str) -> Result<AcpAgentConfig> {
         return Ok(AcpAgentConfig {
             id: agent.id,
             name: agent.name,
-            command: agent.command,
+            command: sanitize_doctor_command(&agent.command),
             args: agent.args,
             env: None,
         });
@@ -367,85 +573,184 @@ async fn execute_run(opts: &Options, positional: Option<String>) -> Result<Strin
     Ok(result.final_markdown)
 }
 
-#[tokio::main]
-async fn main() -> Result<()> {
-    let mut args = env::args().skip(1);
+fn parse_cli(args: impl IntoIterator<Item = String>) -> Result<CliCommand> {
+    let mut args = args.into_iter();
     match args.next().as_deref() {
-        None | Some("-h" | "--help" | "help") => println!("{HELP}"),
-        Some(cmd @ ("pack" | "run")) => {
-            let mut args = args.peekable();
-            let positional = args.next_if(|s| !s.starts_with("--"));
-            if cmd == "pack" {
-                let prompt = task_prompt(positional, None)?;
-                let opts = Options::parse(args, &["--repo", "--budget", "--mode"])?;
-                let packed = pack_harness_context(
-                    &opts.root()?,
-                    &prompt,
-                    IgnoreSettings::default(),
-                    opts.number("--budget", DEFAULT_TOKEN_BUDGET)?,
-                    opts.mode()?,
-                )?;
-                println!("{}", serde_json::to_string_pretty(&packed)?);
-            } else {
-                let opts = Options::parse(
-                    args,
-                    &[
-                        "--repo",
-                        "--verify",
-                        "--no-verify",
-                        "--agent",
-                        "--model",
-                        "--budget",
-                        "--max-turns",
-                        "--mode",
-                        "--dry-run",
-                        "--prompt-file",
-                        "--result-json",
-                        "--max-full",
-                        "--max-skeleton",
-                        "--editable-root",
-                        "--responses-url",
-                        "--reasoning-effort",
-                        "--hybrid",
-                        "--terminal-mode",
-                        "--max-tool-calls",
-                        "--keep-failed",
-                        "--dump-prompts",
-                    ],
-                )?;
-                if let Some(dir) = opts.get("--dump-prompts") {
-                    dump_prompts(Path::new(dir))?;
-                    if positional.is_none() && opts.get("--prompt-file").is_none() {
-                        eprintln!("Wrote frozen prompts and tool schemas to {dir}");
-                        return Ok(());
-                    }
+        None | Some("-h" | "--help") => Ok(CliCommand::Print(HELP.to_string())),
+        Some("help") => match args.next().as_deref() {
+            None => Ok(CliCommand::Print(HELP.to_string())),
+            Some("pack") => Ok(CliCommand::Print(PACK_HELP.to_string())),
+            Some("run") => Ok(CliCommand::Print(RUN_HELP.to_string())),
+            Some("doctor") => Ok(CliCommand::Print(DOCTOR_HELP.to_string())),
+            Some("bench") => match args.next().as_deref() {
+                None => Ok(CliCommand::Print(BENCH_HELP.to_string())),
+                Some("micro") => Ok(CliCommand::Print(BENCH_MICRO_HELP.to_string())),
+                Some("e2e") => Ok(CliCommand::Print(BENCH_E2E_HELP.to_string())),
+                Some(other) => bail!("Unknown bench subcommand '{other}'\n\n{BENCH_HELP}"),
+            },
+            Some(other) => bail!("Unknown command '{other}'\n\n{HELP}"),
+        },
+        Some("-V" | "--version") => Ok(CliCommand::Print(format!("rw {}", rw_version()))),
+        Some("pack") => match parse_args_with_help(args, PACK_ALLOWED, &[], true, PACK_HELP)? {
+            ParseOutcome::Help => Ok(CliCommand::Print(PACK_HELP.to_string())),
+            ParseOutcome::Parsed { positional, opts } => Ok(CliCommand::Pack { positional, opts }),
+        },
+        Some("run") => {
+            match parse_args_with_help(args, RUN_ALLOWED, RUN_BOOL_FLAGS, true, RUN_HELP)? {
+                ParseOutcome::Help => Ok(CliCommand::Print(RUN_HELP.to_string())),
+                ParseOutcome::Parsed { positional, opts } => {
+                    Ok(CliCommand::Run { positional, opts })
                 }
-                let markdown = execute_run(&opts, positional).await?;
-                println!("{markdown}");
+            }
+        }
+        Some("doctor") => {
+            match parse_args_with_help(args, DOCTOR_ALLOWED, DOCTOR_BOOL_FLAGS, false, DOCTOR_HELP)?
+            {
+                ParseOutcome::Help => Ok(CliCommand::Print(DOCTOR_HELP.to_string())),
+                ParseOutcome::Parsed { opts, .. } => Ok(CliCommand::Doctor {
+                    json: opts.get("--json").is_some(),
+                    repo: opts.get("--repo").map(str::to_owned),
+                }),
             }
         }
         Some("bench") => match args.next().as_deref() {
-            Some("micro") => micro(&Options::parse(args, &["--repo", "--out"])?).await?,
-            Some("e2e") => {
-                e2e(&Options::parse(
-                    args,
-                    &[
-                        "--suite",
-                        "--modes",
-                        "--agent",
-                        "--model",
-                        "--budget",
-                        "--limit",
-                        "--task",
-                        "--concurrency",
-                        "--out",
-                    ],
-                )?)
-                .await?
+            None | Some("-h" | "--help" | "help") => Ok(CliCommand::Print(BENCH_HELP.to_string())),
+            Some("micro") => {
+                match parse_args_with_help(args, BENCH_MICRO_ALLOWED, &[], false, BENCH_MICRO_HELP)?
+                {
+                    ParseOutcome::Help => Ok(CliCommand::Print(BENCH_MICRO_HELP.to_string())),
+                    ParseOutcome::Parsed { opts, .. } => Ok(CliCommand::BenchMicro(opts)),
+                }
             }
-            _ => bail!("{HELP}"),
+            Some("e2e") => {
+                match parse_args_with_help(args, BENCH_E2E_ALLOWED, &[], false, BENCH_E2E_HELP)? {
+                    ParseOutcome::Help => Ok(CliCommand::Print(BENCH_E2E_HELP.to_string())),
+                    ParseOutcome::Parsed { opts, .. } => Ok(CliCommand::BenchE2e(opts)),
+                }
+            }
+            Some(other) => bail!("Unknown bench subcommand '{other}'\n\n{BENCH_HELP}"),
         },
-        _ => bail!("{HELP}"),
+        Some(other) => bail!("Unknown command '{other}'\n\n{HELP}"),
+    }
+}
+
+fn sanitize_doctor_command(command: &str) -> String {
+    command
+        .rsplit(['/', '\\'])
+        .find(|part| !part.is_empty())
+        .unwrap_or(command)
+        .to_string()
+}
+
+async fn run_doctor(json_output: bool, repo: Option<&str>) -> Result<String> {
+    let dir = match repo {
+        Some(path) => {
+            let resolved = Path::new(path)
+                .canonicalize()
+                .with_context(|| format!("Cannot access directory {path}"))?;
+            ensure!(resolved.is_dir(), "Expected a directory for --repo");
+            resolved
+        }
+        None => env::current_dir()?,
+    };
+
+    let git_version = git_service::get_git_version(&dir).await.ok();
+    let git_available = git_version.is_some();
+    let cwd_is_git_repo = if git_available {
+        git_service::is_git_repository(&dir).await.unwrap_or(false)
+    } else {
+        false
+    };
+
+    let acp_agents: Vec<DoctorAgentReport> = discover_acp_agents()
+        .into_iter()
+        .map(|agent| DoctorAgentReport {
+            id: agent.id,
+            name: agent.name,
+            command: sanitize_doctor_command(&agent.command),
+            available: agent.available,
+        })
+        .collect();
+
+    let report = DoctorReport {
+        version: rw_version().to_string(),
+        git_available,
+        git_version,
+        cwd_is_git_repo,
+        acp_agents,
+    };
+
+    if json_output {
+        Ok(serde_json::to_string_pretty(&report)?)
+    } else {
+        let mut lines = vec![
+            format!("rw {}", report.version),
+            match &report.git_version {
+                Some(ver) => format!("git: available ({ver})"),
+                None => "git: unavailable".to_string(),
+            },
+            format!(
+                "git repo: {}",
+                if report.cwd_is_git_repo { "yes" } else { "no" }
+            ),
+            "acp agents:".to_string(),
+        ];
+        for agent in &report.acp_agents {
+            let status = if agent.available {
+                "available"
+            } else {
+                "not found"
+            };
+            lines.push(format!(
+                "  - {} ({}): {}",
+                agent.name, agent.command, status
+            ));
+        }
+        Ok(lines.join("\n"))
+    }
+}
+
+async fn dispatch_cli(args: impl IntoIterator<Item = String>) -> Result<Option<String>> {
+    match parse_cli(args)? {
+        CliCommand::Print(text) => Ok(Some(text)),
+        CliCommand::Doctor { json, repo } => Ok(Some(run_doctor(json, repo.as_deref()).await?)),
+        CliCommand::Pack { positional, opts } => {
+            let prompt = task_prompt(positional, None)?;
+            let packed = pack_harness_context(
+                &opts.root()?,
+                &prompt,
+                IgnoreSettings::default(),
+                opts.number("--budget", DEFAULT_TOKEN_BUDGET)?,
+                opts.mode()?,
+            )?;
+            Ok(Some(serde_json::to_string_pretty(&packed)?))
+        }
+        CliCommand::Run { positional, opts } => {
+            if let Some(dir) = opts.get("--dump-prompts") {
+                dump_prompts(Path::new(dir))?;
+                if positional.is_none() && opts.get("--prompt-file").is_none() {
+                    eprintln!("Wrote frozen prompts and tool schemas to {dir}");
+                    return Ok(None);
+                }
+            }
+            let markdown = execute_run(&opts, positional).await?;
+            Ok(Some(markdown))
+        }
+        CliCommand::BenchMicro(opts) => {
+            micro(&opts).await?;
+            Ok(None)
+        }
+        CliCommand::BenchE2e(opts) => {
+            e2e(&opts).await?;
+            Ok(None)
+        }
+    }
+}
+
+#[tokio::main]
+async fn main() -> Result<()> {
+    if let Some(output) = dispatch_cli(env::args().skip(1)).await? {
+        println!("{output}");
     }
     Ok(())
 }
@@ -1378,6 +1683,150 @@ for raw in sys.stdin:
         assert!(saved["error"]
             .as_str()
             .is_some_and(|s| s.contains("http://")));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn cli_help_and_version_are_side_effect_free() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let marker = dir.path().join("agent_was_invoked");
+        let fake_agent = dir.path().join("fake-agent.sh");
+        fs::write(
+            &fake_agent,
+            format!("#!/bin/sh\necho invoked > \"{}\"\n", marker.display()),
+        )?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&fake_agent, fs::Permissions::from_mode(0o755))?;
+        }
+
+        // `rw run -h` must print help and NEVER invoke the agent or open a repo.
+        let run_help = dispatch_cli(
+            [
+                "run",
+                "-h",
+                "--agent",
+                fake_agent.to_str().unwrap(),
+                "--repo",
+                "/nonexistent-rw-help-path",
+            ]
+            .into_iter()
+            .map(str::to_owned),
+        )
+        .await?
+        .expect("run -h prints help");
+        assert!(run_help.contains("Usage: rw run"));
+        assert!(!marker.exists(), "rw run -h must never execute an agent");
+
+        // `rw pack -h` prints help without reading stdin or opening a workspace.
+        let pack_help = dispatch_cli(
+            ["pack", "-h", "--repo", "/nonexistent-rw-help-path"]
+                .into_iter()
+                .map(str::to_owned),
+        )
+        .await?
+        .expect("pack -h prints help");
+        assert!(pack_help.contains("Usage: rw pack"));
+
+        // Help works at every bench & doctor subcommand level.
+        for (argv, expected) in [
+            (&["-h"][..], "Usage: rw <command>"),
+            (&["--help"][..], "doctor"),
+            (&["bench", "-h"][..], "Usage: rw bench"),
+            (&["bench", "micro", "-h"][..], "Usage: rw bench micro"),
+            (&["bench", "e2e", "-h"][..], "Usage: rw bench e2e"),
+            (&["doctor", "-h"][..], "Usage: rw doctor"),
+        ] {
+            let out = dispatch_cli(argv.iter().copied().map(str::to_owned))
+                .await?
+                .expect("help output");
+            assert!(out.contains(expected), "{argv:?} -> {out}");
+        }
+
+        // `--version` and `-V` print `rw <version>`.
+        let version_long = dispatch_cli(["--version".to_string()])
+            .await?
+            .expect("version output");
+        let version_short = dispatch_cli(["-V".to_string()])
+            .await?
+            .expect("version output");
+        assert_eq!(version_long, format!("rw {}", rw_version()));
+        assert_eq!(version_short, version_long);
+
+        // Literal separator `--` preserves prompts starting with `-`, and lone `-` stays stdin.
+        match parse_cli(["run", "--", "-h"].into_iter().map(str::to_owned))? {
+            CliCommand::Run { positional, .. } => assert_eq!(positional.as_deref(), Some("-h")),
+            other => panic!("expected Run command, got {other:?}"),
+        }
+        match parse_cli(
+            ["pack", "-", "--budget", "4000"]
+                .into_iter()
+                .map(str::to_owned),
+        )? {
+            CliCommand::Pack { positional, opts } => {
+                assert_eq!(positional.as_deref(), Some("-"));
+                assert_eq!(opts.get("--budget"), Some("4000"));
+            }
+            other => panic!("expected Pack command, got {other:?}"),
+        }
+
+        // Unknown subcommands include the offending token in the error.
+        let bad_cmd = dispatch_cli(["bogus-subcmd".to_string()])
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(bad_cmd.contains("bogus-subcmd"), "{bad_cmd}");
+
+        let bad_bench = dispatch_cli(["bench", "bogus-bench"].into_iter().map(str::to_owned))
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(bad_bench.contains("bogus-bench"), "{bad_bench}");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn doctor_json_reports_environment_without_secrets() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let out = dispatch_cli(
+            ["doctor", "--json", "--repo", dir.path().to_str().unwrap()]
+                .into_iter()
+                .map(str::to_owned),
+        )
+        .await?
+        .expect("doctor json output");
+
+        let parsed: Value = serde_json::from_str(&out)?;
+        assert_eq!(parsed["version"], rw_version());
+        assert!(parsed["git_available"].is_boolean());
+        assert_eq!(parsed["cwd_is_git_repo"], false);
+        let agents = parsed["acp_agents"]
+            .as_array()
+            .expect("acp_agents should be an array");
+        assert!(!agents.is_empty());
+        for agent in agents {
+            assert!(agent.get("id").is_some());
+            assert!(agent.get("name").is_some());
+            assert!(agent.get("command").is_some());
+            let cmd = agent["command"]
+                .as_str()
+                .expect("command should be a string");
+            assert!(
+                !cmd.contains('/') && !cmd.contains('\\'),
+                "doctor command must be a basename without PATH directories: {cmd}"
+            );
+            assert!(agent.get("available").is_some());
+            assert!(agent.get("env").is_none());
+        }
+        assert_eq!(
+            sanitize_doctor_command("/tmp/canary/bin/opencode"),
+            "opencode"
+        );
+        assert_eq!(
+            sanitize_doctor_command(r"C:\Users\alice\bin\codex-acp.exe"),
+            "codex-acp.exe"
+        );
         Ok(())
     }
 }

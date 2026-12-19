@@ -119,3 +119,166 @@ jobs:
         with:
           releaseId: ${{ needs.release.outputs.release_id }}
           args: ${{ matrix.args }}
+
+  build-rw-cli:
+    name: Build & Upload rw CLI (${{ matrix.target }})
+    needs: release
+    if: needs.release.outputs.released == 'true'
+    permissions:
+      contents: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: 'macos-latest'
+            target: 'aarch64-apple-darwin'
+            archive_ext: 'tar.gz'
+            bin_name: 'rw'
+            native_smoke: true
+          - platform: 'macos-latest'
+            target: 'x86_64-apple-darwin'
+            archive_ext: 'tar.gz'
+            bin_name: 'rw'
+            native_smoke: false
+          - platform: 'ubuntu-22.04'
+            target: 'x86_64-unknown-linux-gnu'
+            archive_ext: 'tar.gz'
+            bin_name: 'rw'
+            native_smoke: true
+          - platform: 'windows-latest'
+            target: 'x86_64-pc-windows-msvc'
+            archive_ext: 'zip'
+            bin_name: 'rw.exe'
+            native_smoke: true
+
+    runs-on: ${{ matrix.platform }}
+    steps:
+      - name: Checkout code for the specific release tag
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.release.outputs.tag_name }}
+
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Rust cache
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: './src-tauri -> target'
+
+      - name: Build standalone rw binary
+        env:
+          REPO_WIZARD_RELEASE_TAG: ${{ needs.release.outputs.tag_name }}
+        run: cargo build --manifest-path src-tauri/Cargo.toml --locked --release --no-default-features --bin rw --target ${{ matrix.target }}
+
+      - name: Package rw archive (Unix)
+        if: runner.os != 'Windows'
+        shell: bash
+        env:
+          TAG: ${{ needs.release.outputs.tag_name }}
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          PKG_NAME="rw-${TAG}-${TARGET}"
+          STAGE_DIR="dist/${PKG_NAME}"
+          mkdir -p "${STAGE_DIR}"
+          cp "src-tauri/target/${TARGET}/release/rw" "${STAGE_DIR}/rw"
+          chmod +x "${STAGE_DIR}/rw"
+          cp LICENSE "${STAGE_DIR}/LICENSE"
+          if command -v sha256sum >/dev/null 2>&1; then
+            (cd "${STAGE_DIR}" && sha256sum rw LICENSE > SHA256SUMS.txt)
+            tar -C dist -czf "dist/${PKG_NAME}.tar.gz" "${PKG_NAME}"
+            (cd dist && sha256sum "${PKG_NAME}.tar.gz" > "${PKG_NAME}.tar.gz.sha256")
+          else
+            (cd "${STAGE_DIR}" && shasum -a 256 rw LICENSE > SHA256SUMS.txt)
+            tar -C dist -czf "dist/${PKG_NAME}.tar.gz" "${PKG_NAME}"
+            (cd dist && shasum -a 256 "${PKG_NAME}.tar.gz" > "${PKG_NAME}.tar.gz.sha256")
+          fi
+
+      - name: Package rw archive (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          TAG: ${{ needs.release.outputs.tag_name }}
+          TARGET: ${{ matrix.target }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $pkgName = "rw-$($env:TAG)-$($env:TARGET)"
+          $stageDir = "dist/$pkgName"
+          New-Item -ItemType Directory -Force -Path $stageDir | Out-Null
+          Copy-Item "src-tauri/target/$($env:TARGET)/release/rw.exe" "$stageDir/rw.exe"
+          Copy-Item "LICENSE" "$stageDir/LICENSE"
+          $sums = @("rw.exe", "LICENSE") | ForEach-Object {
+            $hash = (Get-FileHash "$stageDir/$_" -Algorithm SHA256).Hash.ToLower()
+            "$hash  $_"
+          }
+          $sums -join "`n" | Set-Content -NoNewline "$stageDir/SHA256SUMS.txt"
+          Compress-Archive -Path $stageDir -DestinationPath "dist/$pkgName.zip" -Force
+          $zipHash = (Get-FileHash "dist/$pkgName.zip" -Algorithm SHA256).Hash.ToLower()
+          "$zipHash  $pkgName.zip`n" | Set-Content -NoNewline "dist/$pkgName.zip.sha256"
+
+      - name: Smoke-test extracted rw archive (Unix)
+        if: matrix.native_smoke && runner.os != 'Windows'
+        shell: bash
+        env:
+          TAG: ${{ needs.release.outputs.tag_name }}
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          PKG_NAME="rw-${TAG}-${TARGET}"
+          TMP_DIR="$(mktemp -d)"
+          tar -xzf "dist/${PKG_NAME}.tar.gz" -C "${TMP_DIR}"
+          RW_BIN="${TMP_DIR}/${PKG_NAME}/rw"
+          VER="$("${RW_BIN}" --version)"
+          echo "rw --version => ${VER}"
+          test "${VER}" = "rw ${TAG}"
+          DOCTOR_JSON="$("${RW_BIN}" doctor --json)"
+          echo "${DOCTOR_JSON}"
+          python3 -c 'import json, os, sys; d = json.loads(sys.argv[1]); assert d["version"] == os.environ["TAG"]; assert isinstance(d["acp_agents"], list)' "${DOCTOR_JSON}"
+
+      - name: Smoke-test extracted rw archive (Windows)
+        if: matrix.native_smoke && runner.os == 'Windows'
+        shell: pwsh
+        env:
+          TAG: ${{ needs.release.outputs.tag_name }}
+          TARGET: ${{ matrix.target }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $pkgName = "rw-$($env:TAG)-$($env:TARGET)"
+          $tmpDir = Join-Path $env:RUNNER_TEMP "rw-smoke"
+          Expand-Archive -Path "dist/$pkgName.zip" -DestinationPath $tmpDir -Force
+          $rwBin = Join-Path $tmpDir "$pkgName/rw.exe"
+          $ver = (& $rwBin --version).Trim()
+          Write-Host "rw --version => $ver"
+          if ($ver -ne "rw $($env:TAG)") { throw "Unexpected version: $ver" }
+          $doctorRaw = & $rwBin doctor --json
+          Write-Host $doctorRaw
+          $doctor = $doctorRaw | ConvertFrom-Json
+          if ($doctor.version -ne $env:TAG) { throw "Unexpected doctor version: $($doctor.version)" }
+          if ($null -eq $doctor.acp_agents) { throw "Missing acp_agents" }
+
+      - name: Upload rw CLI assets to draft release
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_ID: ${{ needs.release.outputs.release_id }}
+          TAG: ${{ needs.release.outputs.tag_name }}
+          TARGET: ${{ matrix.target }}
+          ARCHIVE_EXT: ${{ matrix.archive_ext }}
+        run: |
+          set -euo pipefail
+          PKG_NAME="rw-${TAG}-${TARGET}.${ARCHIVE_EXT}"
+          for ASSET in "${PKG_NAME}" "${PKG_NAME}.sha256"; do
+            CONTENT_TYPE="application/octet-stream"
+            if [[ "${ASSET}" == *.sha256 ]]; then
+              CONTENT_TYPE="text/plain"
+            fi
+            curl --fail-with-body -sS -X POST \
+              -H "Authorization: Bearer ${GITHUB_TOKEN}" \
+              -H "Accept: application/vnd.github+json" \
+              -H "Content-Type: ${CONTENT_TYPE}" \
+              --data-binary "@dist/${ASSET}" \
+              "https://uploads.github.com/repos/${GITHUB_REPOSITORY}/releases/${RELEASE_ID}/assets?name=${ASSET}"
+          done

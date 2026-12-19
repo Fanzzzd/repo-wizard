@@ -2,7 +2,89 @@ use crate::types::{IgnoreSettings, SearchResult};
 use anyhow::Result;
 use crossbeam_channel::unbounded;
 use ignore::{WalkBuilder, WalkState};
+use std::cmp::Ordering;
+use std::collections::BinaryHeap;
 use std::path::Path;
+
+#[derive(Debug)]
+struct WorstFirst(SearchResult);
+
+impl WorstFirst {
+    fn cmp_best_first(a: &SearchResult, b: &SearchResult) -> Ordering {
+        b.score
+            .cmp(&a.score)
+            .then_with(|| a.relative_path.cmp(&b.relative_path))
+    }
+}
+
+impl PartialEq for WorstFirst {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.score == other.0.score && self.0.relative_path == other.0.relative_path
+    }
+}
+
+impl Eq for WorstFirst {}
+
+impl PartialOrd for WorstFirst {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for WorstFirst {
+    fn cmp(&self, other: &Self) -> Ordering {
+        // BinaryHeap is a max-heap, so place the WORST kept candidate at the root
+        // (lower score first; on ties, lexicographically larger relative_path first).
+        other
+            .0
+            .score
+            .cmp(&self.0.score)
+            .then_with(|| self.0.relative_path.cmp(&other.0.relative_path))
+    }
+}
+
+fn score_entry(
+    query: &str,
+    file_name: &str,
+    relative_path: &str,
+    extension: Option<&str>,
+    is_directory: bool,
+) -> Option<i32> {
+    let filename_score = calculate_fuzzy_score(query, file_name);
+    let path_score = calculate_fuzzy_score(query, relative_path);
+
+    let segment_score = relative_path
+        .split('/')
+        .filter(|segment| !segment.is_empty())
+        .map(|segment| calculate_fuzzy_score(query, segment))
+        .max();
+
+    let extension_score = if !is_directory {
+        extension.map(|ext| calculate_fuzzy_score(query, ext))
+    } else {
+        None
+    };
+
+    let adjusted_filename_score = if filename_score > 0 {
+        if is_directory {
+            filename_score + 800
+        } else {
+            filename_score + 1000
+        }
+    } else {
+        filename_score
+    };
+
+    [
+        Some(adjusted_filename_score),
+        Some(path_score),
+        segment_score,
+        extension_score,
+    ]
+    .into_iter()
+    .flatten()
+    .max()
+}
 
 fn normalize_path_str(p: &Path) -> String {
     p.to_string_lossy().replace('\\', "/")
@@ -104,19 +186,49 @@ fn calculate_fuzzy_score(query: &str, text: &str) -> i32 {
     score
 }
 
+struct TopKCollector {
+    limit: usize,
+    heap: BinaryHeap<WorstFirst>,
+    tx: crossbeam_channel::Sender<SearchResult>,
+}
+
+impl TopKCollector {
+    fn push(&mut self, item: SearchResult) {
+        if self.limit == 0 {
+            return;
+        }
+        if self.heap.len() < self.limit {
+            self.heap.push(WorstFirst(item));
+        } else if let Some(worst) = self.heap.peek() {
+            if WorstFirst::cmp_best_first(&item, &worst.0) == Ordering::Less {
+                self.heap.pop();
+                self.heap.push(WorstFirst(item));
+            }
+        }
+    }
+}
+
+impl Drop for TopKCollector {
+    fn drop(&mut self) {
+        for WorstFirst(item) in self.heap.drain() {
+            let _ = self.tx.send(item);
+        }
+    }
+}
+
 pub async fn search_files(
     root_path: &Path,
     query: &str,
     settings: IgnoreSettings,
     limit: Option<usize>,
 ) -> Result<Vec<SearchResult>> {
-    if query.trim().is_empty() {
+    let limit = limit.unwrap_or(100);
+    if query.trim().is_empty() || limit == 0 {
         return Ok(vec![]);
     }
 
     let root_path_owned = root_path.to_owned();
     let query_owned = query.to_string();
-    let limit = limit.unwrap_or(100);
 
     let results = tokio::task::spawn_blocking(move || {
         let root_path = &root_path_owned;
@@ -131,119 +243,80 @@ pub async fn search_files(
             }
         }
 
-        let (tx, rx) = unbounded();
+        let (tx, rx) = unbounded::<SearchResult>();
         builder.build_parallel().run(|| {
-            let tx = tx.clone();
+            let mut collector = TopKCollector {
+                limit,
+                heap: BinaryHeap::with_capacity(limit.min(256)),
+                tx: tx.clone(),
+            };
+            let root_path = root_path.clone();
+            let query = query.clone();
             Box::new(move |result| {
-                if tx.send(result).is_err() {
-                    return WalkState::Quit;
+                let entry = match result {
+                    Ok(entry) => entry,
+                    Err(e) => {
+                        log::warn!("Error during file walk for search: {}", e);
+                        return WalkState::Continue;
+                    }
+                };
+
+                // Skip root path itself
+                if entry.path() == root_path {
+                    return WalkState::Continue;
                 }
+
+                let path = entry.path();
+                let is_directory = entry.file_type().is_some_and(|ft| ft.is_dir());
+                let file_name = entry.file_name().to_str().unwrap_or("").to_string();
+                let relative_path = path
+                    .strip_prefix(&root_path)
+                    .map(normalize_path_str)
+                    .unwrap_or_else(|_| normalize_path_str(path));
+                let extension = path.extension().and_then(|e| e.to_str());
+
+                let Some(final_score) =
+                    score_entry(&query, &file_name, &relative_path, extension, is_directory)
+                else {
+                    return WalkState::Continue;
+                };
+
+                if final_score >= -10 {
+                    let parent_dir = path
+                        .parent()
+                        .and_then(|p| p.strip_prefix(&root_path).ok())
+                        .map(normalize_path_str)
+                        .unwrap_or_default();
+
+                    collector.push(SearchResult {
+                        path: normalize_path_str(path),
+                        relative_path,
+                        name: file_name,
+                        parent_dir,
+                        score: final_score,
+                        is_directory,
+                    });
+                }
+
                 WalkState::Continue
             })
         });
         drop(tx);
 
-        let mut scored_results: Vec<SearchResult> = Vec::new();
-
-        for result in rx {
-            let entry = match result {
-                Ok(entry) => entry,
-                Err(e) => {
-                    log::warn!("Error during file walk for search: {}", e);
-                    continue;
+        let mut merged: BinaryHeap<WorstFirst> = BinaryHeap::with_capacity(limit.min(256));
+        for item in rx {
+            if merged.len() < limit {
+                merged.push(WorstFirst(item));
+            } else if let Some(worst) = merged.peek() {
+                if WorstFirst::cmp_best_first(&item, &worst.0) == Ordering::Less {
+                    merged.pop();
+                    merged.push(WorstFirst(item));
                 }
-            };
-
-            // Skip root path itself
-            if entry.path() == root_path {
-                continue;
-            }
-
-            let path = entry.path();
-            let is_directory = entry.file_type().is_some_and(|ft| ft.is_dir());
-
-            let file_name = entry.file_name().to_str().unwrap_or("").to_string();
-
-            let relative_path = path
-                .strip_prefix(root_path)
-                .map(normalize_path_str)
-                .unwrap_or_else(|_| normalize_path_str(path));
-
-            // Calculate fuzzy score for filename (highest priority)
-            let filename_score = calculate_fuzzy_score(query, &file_name);
-
-            // Calculate fuzzy score for full relative path
-            let path_score = calculate_fuzzy_score(query, &relative_path);
-
-            // Also try matching against just the path segments
-            let path_segments: Vec<&str> = relative_path.split('/').collect();
-            let segment_score = path_segments
-                .iter()
-                .map(|segment| calculate_fuzzy_score(query, segment))
-                .max()
-                .unwrap_or(-1);
-
-            // Try matching against the file extension (only for files)
-            let extension_score = if !is_directory {
-                if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
-                    calculate_fuzzy_score(query, ext)
-                } else {
-                    -1
-                }
-            } else {
-                -1
-            };
-
-            // Prioritize filename matches by giving them a bonus
-            let adjusted_filename_score = if filename_score > 0 {
-                if is_directory {
-                    // Give directories a smaller bonus to prioritize files slightly
-                    filename_score + 800
-                } else {
-                    filename_score + 1000
-                }
-            } else {
-                filename_score
-            };
-
-            // Use the best score from all attempts
-            let final_score = [
-                adjusted_filename_score,
-                path_score,
-                segment_score,
-                extension_score,
-            ]
-            .iter()
-            .max()
-            .cloned()
-            .unwrap_or(-1);
-
-            // Be more lenient with scoring - include more potential matches
-            if final_score >= -10 {
-                // Allow some negative scores for broader matches
-                let parent_dir = path
-                    .parent()
-                    .and_then(|p| p.strip_prefix(root_path).ok())
-                    .map(normalize_path_str)
-                    .unwrap_or_else(|| String::from(""));
-
-                let search_result = SearchResult {
-                    path: normalize_path_str(path),
-                    relative_path,
-                    name: file_name,
-                    parent_dir,
-                    score: final_score,
-                    is_directory,
-                };
-
-                scored_results.push(search_result);
             }
         }
 
-        // Sort by score (highest first) and limit results
-        scored_results.sort_by(|a, b| b.score.cmp(&a.score));
-        scored_results.truncate(limit);
-
+        let mut scored_results: Vec<SearchResult> = merged.into_iter().map(|w| w.0).collect();
+        scored_results.sort_by(WorstFirst::cmp_best_first);
         scored_results
     })
     .await?;
@@ -254,6 +327,7 @@ pub async fn search_files(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
 
     #[test]
     fn test_fuzzy_scoring() {
@@ -268,5 +342,65 @@ mod tests {
 
         // Empty query should return 0
         assert_eq!(calculate_fuzzy_score("", "anything"), 0);
+    }
+
+    #[tokio::test]
+    async fn unrelated_extensionless_files_and_dirs_do_not_match() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path();
+
+        fs::create_dir_all(root.join("docs/guides"))?;
+        fs::create_dir_all(root.join("src"))?;
+        fs::write(root.join("Makefile"), "all:\n\techo hi\n")?;
+        fs::write(root.join("README"), "readme\n")?;
+        fs::write(root.join("LICENSE"), "apache\n")?;
+        fs::write(root.join("src/main.rs"), "fn main() {}\n")?;
+
+        let results = search_files(root, "foobar_xyz", IgnoreSettings::default(), Some(50)).await?;
+        assert!(
+            results.is_empty(),
+            "unrelated files/dirs should not match: {:?}",
+            results
+                .iter()
+                .map(|r| (&r.relative_path, r.score))
+                .collect::<Vec<_>>()
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn ranking_and_limits_are_accurate_and_deterministic() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path();
+
+        fs::create_dir_all(root.join("src"))?;
+        fs::create_dir_all(root.join("other"))?;
+        fs::write(root.join("Makefile"), "all:\n")?;
+        fs::write(root.join("src/widget.rs"), "pub struct Widget;")?;
+        fs::write(root.join("src/widget_helper.rs"), "pub fn help() {}")?;
+        fs::write(root.join("other/my_widget_util.rs"), "pub fn util() {}")?;
+
+        // Limit 0 returns empty immediately.
+        let empty = search_files(root, "widget", IgnoreSettings::default(), Some(0)).await?;
+        assert!(empty.is_empty());
+
+        // Exact/prefix filename beats longer/substring matches; unrelated Makefile excluded.
+        let all = search_files(root, "widget", IgnoreSettings::default(), Some(10)).await?;
+        let rels: Vec<&str> = all.iter().map(|r| r.relative_path.as_str()).collect();
+        assert!(!rels.contains(&"Makefile"));
+        assert_eq!(rels[0], "src/widget.rs");
+        assert_eq!(rels[1], "src/widget_helper.rs");
+        assert_eq!(rels[2], "other/my_widget_util.rs");
+
+        // Limit 1 returns only the top-ranked match.
+        let top1 = search_files(root, "widget", IgnoreSettings::default(), Some(1)).await?;
+        assert_eq!(top1.len(), 1);
+        assert_eq!(top1[0].relative_path, "src/widget.rs");
+
+        // Extensionless exact match still works when queried directly.
+        let make = search_files(root, "Makefile", IgnoreSettings::default(), Some(5)).await?;
+        assert_eq!(make.len(), 1);
+        assert_eq!(make[0].relative_path, "Makefile");
+        Ok(())
     }
 }

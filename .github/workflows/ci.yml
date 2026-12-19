@@ -1,0 +1,104 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+      - next
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  web:
+    name: Web Checks & UI Tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 'lts/*'
+          cache: 'pnpm'
+
+      - name: Install Rustfmt (for pnpm fmt:check)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+
+      - name: Install Node.js dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Check formatting
+        run: pnpm fmt:check
+
+      - name: Type-check web
+        run: pnpm check:web
+
+      - name: Run UI tests
+        run: pnpm test:ui
+
+      - name: Build web bundle
+        run: pnpm web:build
+
+  rust-headless:
+    name: Rust Headless (rw + lib)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Rust cache
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: './src-tauri -> target'
+
+      - name: Check Rust formatting
+        run: cargo fmt --manifest-path src-tauri/Cargo.toml --check
+
+      - name: Clippy headless rw binary
+        run: cargo clippy --manifest-path src-tauri/Cargo.toml --locked --no-default-features --bin rw -- -D warnings
+
+      - name: Test headless rw binary
+        run: cargo test --manifest-path src-tauri/Cargo.toml --locked --no-default-features --bin rw
+
+      - name: Test headless library
+        run: cargo test --manifest-path src-tauri/Cargo.toml --locked --no-default-features --lib
+
+  python-bench:
+    name: Python Benchmark Tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Run benchmark unit tests
+        run: |
+          python3 -B -m unittest discover -s bench/coding_pilot
+          python3 -B -m unittest discover -s bench/swe_race
+          python3 -B -m unittest discover -s bench/swe_science
+          python3 -B -m unittest discover -s bench/terminal_bench

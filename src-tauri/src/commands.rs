@@ -163,28 +163,22 @@ pub async fn parse_changes_from_markdown(
 
 #[tauri::command]
 pub async fn is_git_repository(path: String) -> Result<bool> {
-    Ok(git_service::is_git_repository(&PathBuf::from(path))?)
+    Ok(git_service::is_git_repository(&PathBuf::from(path)).await?)
 }
 
 #[tauri::command]
 pub async fn get_git_status(repo_path: String) -> Result<GitStatus> {
-    Ok(git_service::get_git_status(&PathBuf::from(repo_path))?)
+    Ok(git_service::get_git_status(&PathBuf::from(repo_path)).await?)
 }
 
 #[tauri::command]
 pub async fn get_recent_commits(repo_path: String, count: u32) -> Result<Vec<Commit>> {
-    Ok(git_service::get_recent_commits(
-        &PathBuf::from(repo_path),
-        count,
-    )?)
+    Ok(git_service::get_recent_commits(&PathBuf::from(repo_path), count).await?)
 }
 
 #[tauri::command]
 pub async fn get_git_diff(repo_path: String, option: DiffOption) -> Result<String> {
-    Ok(git_service::get_git_diff(
-        &PathBuf::from(repo_path),
-        option,
-    )?)
+    Ok(git_service::get_git_diff(&PathBuf::from(repo_path), option).await?)
 }
 
 #[tauri::command]
