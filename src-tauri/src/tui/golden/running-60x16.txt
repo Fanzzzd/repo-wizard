@@ -1,0 +1,16 @@
+ [*] shop-app · main   1/2                           SAMPLE
+
+  GOAL
+  Give customers 10% off when their order is over $100.
+
+  ╭─ Working ────────────────────────────────────────────╮
+  │  ✓ Read     4 files                                  │
+  │  ● Edit     writing the change · try 1 of 2    0:14  │
+  │  ○ Check    npm test                                 │
+  │  ○ Result                                            │
+  ╰──────────────────────────────────────────────────────╯
+
+  The check tries the edit here, then restores files.
+
+ Sample project. Prepared change, no AI call.
+ [Esc] Cancel run   [n] New task   [?] Help   [q] Quit

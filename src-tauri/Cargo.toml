@@ -65,6 +65,10 @@ serde_json = "1.0"
 anyhow = "1.0"
 thiserror = "2.0.12"
 tokio = { version = "1", features = ["full"] }
+ratatui = { version = "0.30", default-features = false, features = ["crossterm"] }
+crossterm = "0.29"
+unicode-width = "0.2"
+unicode-segmentation = "1"
 tauri-plugin-dialog = { version = "2", optional = true }
 tauri-plugin-log = { version = "2", optional = true }
 log = "0.4"

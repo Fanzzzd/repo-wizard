@@ -1,0 +1,33 @@
+{
+  "added": 6,
+  "agent": "sample-agent",
+  "agent_replayed": true,
+  "check": {
+    "command": "npm test",
+    "executed": true,
+    "exit_code": 0
+  },
+  "files_changed": 2,
+  "files_read": 4,
+  "max_turns": 2,
+  "packed": [
+    {
+      "mode": "full",
+      "path": "docs/pricing.md"
+    },
+    {
+      "mode": "skeleton",
+      "path": "src/cart.js"
+    },
+    {
+      "mode": "skeleton",
+      "path": "src/discounts.js"
+    },
+    {
+      "mode": "full",
+      "path": "test/discounts.test.js"
+    }
+  ],
+  "removed": 1,
+  "turns": 1
+}

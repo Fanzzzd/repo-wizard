@@ -1,4 +1,7 @@
 //! Headless entry point for the shared staged harness and its offline/live evaluations.
+#[path = "../tui/mod.rs"]
+mod tui;
+
 use anyhow::{bail, ensure, Context, Result};
 use repo_wizard::{
     services::{
@@ -71,6 +74,7 @@ Run 'rw bench <subcommand> --help' for subcommand options.";
 const HELP: &str = "Usage: rw <command> [OPTIONS]
 
 Commands:
+  tui     rw tui [--repo DIR] [--demo] [...]   Interactive task review
   pack    rw pack (<prompt> | - | -- <prompt>) [--repo DIR] [--budget 12000] [--mode auto|naive]
   run     rw run (<prompt> | - | -- <prompt> | --prompt-file PATH|-) [--repo DIR] [...]
   doctor  rw doctor [--json] [--repo DIR]
@@ -579,6 +583,7 @@ fn parse_cli(args: impl IntoIterator<Item = String>) -> Result<CliCommand> {
         None | Some("-h" | "--help") => Ok(CliCommand::Print(HELP.to_string())),
         Some("help") => match args.next().as_deref() {
             None => Ok(CliCommand::Print(HELP.to_string())),
+            Some("tui") => Ok(CliCommand::Print(tui::HELP.to_owned())),
             Some("pack") => Ok(CliCommand::Print(PACK_HELP.to_string())),
             Some("run") => Ok(CliCommand::Print(RUN_HELP.to_string())),
             Some("doctor") => Ok(CliCommand::Print(DOCTOR_HELP.to_string())),
@@ -748,11 +753,18 @@ async fn dispatch_cli(args: impl IntoIterator<Item = String>) -> Result<Option<S
 }
 
 #[tokio::main]
-async fn main() -> Result<()> {
-    if let Some(output) = dispatch_cli(env::args().skip(1)).await? {
-        println!("{output}");
+async fn main() -> Result<std::process::ExitCode> {
+    let mut args = env::args().skip(1).peekable();
+    match args.peek().map(String::as_str) {
+        Some("tui") => return tui::entry(args.skip(1)).await,
+        Some("__sample-agent") => tui::demo::serve(&args.skip(1).collect::<Vec<_>>())?,
+        _ => {
+            if let Some(output) = dispatch_cli(args).await? {
+                println!("{output}");
+            }
+        }
     }
-    Ok(())
+    Ok(std::process::ExitCode::SUCCESS)
 }
 
 fn median(values: impl Iterator<Item = f64>) -> f64 {

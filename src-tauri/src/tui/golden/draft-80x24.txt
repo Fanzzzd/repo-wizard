@@ -1,0 +1,24 @@
+ [*] shop-app · main   1/2 10% off orders over $100                      SAMPLE
+
+  GOAL
+  ╭──────────────────────────────────────────────────────────────────────────╮
+  │ Give customers 10% off when their order is over $100.█                   │
+  │                                                                          │
+  │                                                                          │
+  │                                                                          │
+  ╰──────────────────────────────────────────────────────────────────────────╯
+
+  sample-agent reads the repo, makes the change, runs npm test.
+
+  ○ Read   ○ Edit   ○ Check   ○ Result
+
+
+
+
+
+
+
+
+
+ Sample project. Prepared change, no AI call.
+ [Enter] Run   [Ctrl+J] New line   [Esc] Commands   [?] Help

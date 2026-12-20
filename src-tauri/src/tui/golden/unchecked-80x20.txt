@@ -1,0 +1,20 @@
+ [*] shop-app · main   1/2 10% off orders over $100                      SAMPLE
+
+  GOAL
+  Give customers 10% off when their order is over $100.
+
+  ✓ Read 4   ✓ Edit 2   ○ Check not run   ● Unchecked
+
+  ╭─ Unchecked ──────────────────────────────────────────────────────────────╮
+  │                                                                          │
+  │  ○ Ready, not checked.                                                   │
+  │                                                                          │
+  │    Changed   2 files   +6 -1                                             │
+  │    Check     -   not run                                                 │
+  │                                                                          │
+  │  No check ran for this change.                                           │
+  │  [d] Diff  [r] Run again  [a] Accept  [u] Discard                        │
+  ╰──────────────────────────────────────────────────────────────────────────╯
+
+ Sample project. Prepared change, no AI call.
+ [d] Diff  [f] Files  [Tab] Tasks  [n] New  [?] Help  [q] Quit

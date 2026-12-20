@@ -1,5 +1,6 @@
 pub mod acp_service;
 pub mod archaeology_service;
+pub mod check_service;
 #[cfg(feature = "desktop")]
 pub mod cli_service;
 pub mod context_graph_service;

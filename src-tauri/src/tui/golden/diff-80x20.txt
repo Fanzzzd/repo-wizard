@@ -1,0 +1,20 @@
+ [*] Diff 2/2   src/cart.js   +3 -1                                      SAMPLE
+
+         1 + import { discountFor } from './discounts.js';
+         2 +
+    1    3   export function cartTotal(items) {
+    2    4     const subtotal = items.reduce(
+    3    5       (sum, item) => sum + item.price * item.quantity,
+    4    6       0
+    5    7     );
+    6      -   return subtotal;
+         8 +   return subtotal - discountFor(subtotal);
+    7    9   }
+
+
+
+
+
+
+ Not written yet. Accept from the result card.
+ [j/k] Scroll   [Tab] Next file   [Shift+Tab] Previous   [Esc] Back   [?] Help

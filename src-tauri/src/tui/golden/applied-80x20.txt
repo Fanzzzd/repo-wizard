@@ -1,0 +1,20 @@
+ [*] shop-app · main   1/2 10% off orders over $100                      SAMPLE
+
+  GOAL
+  Give customers 10% off when their order is over $100.
+
+  ✓ Read 4   ✓ Edit 2   ✓ Check passed   ✓ Applied
+
+  ╭─ Applied ────────────────────────────────────────────────────────────────╮
+  │                                                                          │
+  │  ✓ 2 files written to main.                                              │
+  │                                                                          │
+  │    Check     npm test   passed                                           │
+  │    Tries     1 of 2                                                      │
+  │                                                                          │
+  │  Try it. Undo puts your files back exactly as they were.                 │
+  │  [u] Undo    [Enter] Done                                                │
+  ╰──────────────────────────────────────────────────────────────────────────╯
+
+ Sample project. Prepared change, no AI call.
+ [c] Check  [d] Diff  [f] Files  [n] New  [?] Help [q] Quit

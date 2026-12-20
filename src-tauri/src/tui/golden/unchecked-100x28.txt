@@ -1,0 +1,28 @@
+ [*] Repo Wizard   shop-app · main                                            SAMPLE · sample-agent
+
+ TASKS                        │  GOAL
+                              │  Give customers 10% off when their order is over $100.
+ ▸ 10% off orders over $100   │
+   main · Unchecked           │  ✓ Read 4 files   ✓ Edit 2 files   ○ Check not run   ● Unchecked
+                              │
+   Free shipping over $50     │  ╭─ Unchecked ───────────────────────────────────────────────────╮
+   wt/free-shipping · Draft   │  │                                                               │
+                              │  │  ○ Ready, not checked.                                        │
+ WORKTREES                    │  │                                                               │
+   main                       │  │    Changed   2 files   +6 -1                                  │
+   wt/free-shipping           │  │    Check     -   not run                                      │
+                              │  │    Tries     1 of 2                                           │
+                              │  │                                                               │
+                              │  │  No check ran for this change.                                │
+                              │  │                                                               │
+                              │  │  [d] Diff  [r] Run again  [a] Accept  [u] Discard             │
+                              │  │                                                               │
+                              │  ╰───────────────────────────────────────────────────────────────╯
+                              │
+                              │
+                              │
+                              │
+                              │
+
+ Sample project in a temp folder. The agent step replays a prepared change. No AI call.
+ [d] Diff   [f] Files   [n] New task   [t] Shell   [?] Help   [q] Quit

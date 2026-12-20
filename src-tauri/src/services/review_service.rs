@@ -920,3 +920,337 @@ mod tests {
         assert_eq!(arena.avg_confidence, 0.985);
     }
 }
+
+/// A review owns one backup until discard, undo, or done. Paths are relative
+/// and immutable so callers cannot redirect a write after validation.
+pub struct StagedChange {
+    root: PathBuf,
+    backup: String,
+    entries: Vec<StagedEntry>,
+    new_dirs: std::collections::BTreeSet<PathBuf>,
+}
+
+struct StagedEntry {
+    path: PathBuf,
+    before: Option<Vec<u8>>,
+    permissions: Option<std::fs::Permissions>,
+    after: Option<String>,
+}
+
+impl StagedChange {
+    pub fn files(&self) -> impl Iterator<Item = (&Path, Option<&[u8]>, Option<&str>)> {
+        self.entries
+            .iter()
+            .map(|e| (e.path.as_path(), e.before.as_deref(), e.after.as_deref()))
+    }
+
+    pub fn verify(&self, applied: bool) -> Result<()> {
+        for entry in &self.entries {
+            let path = checked_target(&self.root, &entry.path)?;
+            let expected = if applied {
+                entry.after.as_deref().map(str::as_bytes)
+            } else {
+                entry.before.as_deref()
+            };
+            let actual = read_optional(&path)?;
+            ensure!(
+                actual.as_deref() == expected,
+                "File changed since review: {}",
+                entry.path.display()
+            );
+        }
+        Ok(())
+    }
+
+    fn clean_dirs(&self) {
+        for dir in self.new_dirs.iter().rev() {
+            // Only remove still-empty directories, never follow a replaced parent.
+            if checked_target(&self.root, &dir.join(".probe")).is_ok() {
+                let _ = std::fs::remove_dir(self.root.join(dir));
+            }
+        }
+    }
+}
+
+fn checked_target(root: &Path, relative: &Path) -> Result<PathBuf> {
+    use std::{fs, io::ErrorKind, path::Component};
+    ensure!(
+        root.canonicalize()? == root && !relative.as_os_str().is_empty(),
+        "Invalid review path"
+    );
+    let mut path = root.to_owned();
+    for part in relative.components() {
+        ensure!(
+            matches!(part, Component::Normal(_)) && !part.as_os_str().eq_ignore_ascii_case(".git"),
+            "Unsafe review path: {}",
+            relative.display()
+        );
+        path.push(part);
+        match fs::symlink_metadata(&path) {
+            Ok(meta) => {
+                ensure!(
+                    !meta.is_symlink(),
+                    "Symlink in review path: {}",
+                    relative.display()
+                );
+                if path == root.join(relative) {
+                    ensure!(meta.is_file(), "Expected a regular file");
+                    #[cfg(unix)]
+                    {
+                        use std::os::unix::fs::MetadataExt;
+                        ensure!(meta.nlink() == 1, "Cannot write through hard links");
+                    }
+                } else {
+                    ensure!(meta.is_dir(), "Expected a directory");
+                }
+            }
+            Err(err) if err.kind() == ErrorKind::NotFound => (),
+            Err(err) => return Err(err.into()),
+        }
+    }
+    Ok(path)
+}
+
+fn read_optional(path: &Path) -> Result<Option<Vec<u8>>> {
+    match std::fs::read(path) {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(err) => Err(err.into()),
+    }
+}
+
+pub async fn stage_operations(root: &Path, operations: &[ChangeOperation]) -> Result<StagedChange> {
+    let root = root.canonicalize()?;
+    ensure!(root.is_dir(), "Expected a directory");
+    let mut entries = Vec::new();
+    let mut paths = HashSet::new();
+    let mut new_dirs = std::collections::BTreeSet::new();
+    let mut add =
+        |name: &str, after: Option<String>, new: bool, expected: Option<&str>| -> Result<()> {
+            let path = PathBuf::from(name);
+            let target = checked_target(&root, &path)?;
+            ensure!(paths.insert(path.clone()), "Conflicting changes for {name}");
+            let before = read_optional(&target)?;
+            ensure!(before.is_none() == new, "Unexpected file existence: {name}");
+            if let Some(expected) = expected {
+                ensure!(
+                    before.as_deref() == Some(expected.as_bytes()),
+                    "Stale deletion: {name}"
+                );
+            }
+            if before.as_deref() == after.as_deref().map(str::as_bytes) {
+                return Ok(());
+            }
+            for dir in path
+                .ancestors()
+                .skip(1)
+                .take_while(|p| !root.join(p).exists())
+            {
+                new_dirs.insert(dir.to_owned());
+            }
+            let permissions = before
+                .as_ref()
+                .map(|_| std::fs::metadata(target).map(|m| m.permissions()))
+                .transpose()?;
+            entries.push(StagedEntry {
+                path,
+                before,
+                after,
+                permissions,
+            });
+            Ok(())
+        };
+    for op in operations {
+        match op {
+            ChangeOperation::Modify {
+                file_path,
+                content,
+                is_new_file,
+                ..
+            } => add(file_path, Some(content.clone()), *is_new_file, None)?,
+            ChangeOperation::Rewrite {
+                file_path,
+                content,
+                is_new_file,
+                require_absent,
+                ..
+            } => add(
+                file_path,
+                Some(content.clone()),
+                *is_new_file || *require_absent,
+                None,
+            )?,
+            ChangeOperation::Delete {
+                file_path,
+                expected_content,
+            } => add(file_path, None, false, expected_content.as_deref())?,
+            ChangeOperation::Move { from_path, to_path } => {
+                let source = std::fs::read_to_string(checked_target(&root, Path::new(from_path))?)?;
+                add(to_path, Some(source.clone()), true, None)?;
+                add(from_path, None, false, Some(&source))?;
+            }
+        }
+    }
+    let backup = backup_files(&root, paths.into_iter().collect()).await?;
+    let change = StagedChange {
+        root,
+        backup,
+        entries,
+        new_dirs,
+    };
+    if let Err(err) = change.verify(false) {
+        release_staged(&change).await?;
+        return Err(err);
+    }
+    Ok(change)
+}
+
+async fn restore_entry(change: &StagedChange, entry: &StagedEntry) -> Result<()> {
+    let target = checked_target(&change.root, &entry.path)?;
+    if let Some(mode) = &entry.permissions {
+        revert_file_from_backup(&change.root, &change.backup, &entry.path).await?;
+        std::fs::set_permissions(target, mode.clone())?;
+    } else {
+        fs_utils::delete_file_if_matches(&target, entry.after.as_deref()).await?;
+    }
+    Ok(())
+}
+
+pub async fn apply_staged(change: &StagedChange) -> Result<()> {
+    change.verify(false)?;
+    for (index, entry) in change.entries.iter().enumerate() {
+        let mut attempted = index;
+        let result: Result<()> = async {
+            let target = checked_target(&change.root, &entry.path)?;
+            ensure!(
+                read_optional(&target)? == entry.before,
+                "Stale file: {}",
+                entry.path.display()
+            );
+            match (&entry.before, &entry.after) {
+                (Some(_), Some(text)) => {
+                    // An in-place write can truncate a file even when it returns Err.
+                    attempted += 1;
+                    fs_utils::write_file_content(&target, text).await
+                }
+                (None, Some(text)) => fs_utils::create_file_exclusive(&target, text).await,
+                (_, None) => {
+                    fs_utils::delete_file_if_matches(
+                        &target,
+                        entry
+                            .before
+                            .as_deref()
+                            .map(std::str::from_utf8)
+                            .transpose()?,
+                    )
+                    .await
+                }
+            }
+        }
+        .await;
+        if let Err(err) = result {
+            let mut failures = Vec::new();
+            for written in change.entries[..attempted].iter().rev() {
+                if let Err(error) = restore_entry(change, written).await {
+                    failures.push(error.to_string());
+                }
+            }
+            change.clean_dirs();
+            ensure!(
+                failures.is_empty(),
+                "{err}. Rollback failed: {}. Backup {}",
+                failures.join(", "),
+                change.backup
+            );
+            return Err(err);
+        }
+    }
+    Ok(())
+}
+
+pub async fn revert_staged(change: &StagedChange) -> Result<()> {
+    change.verify(true)?;
+    for entry in change.entries.iter().rev() {
+        restore_entry(change, entry).await?;
+    }
+    change.clean_dirs();
+    Ok(())
+}
+
+pub async fn release_staged(change: &StagedChange) -> Result<()> {
+    delete_backup(&change.backup).await
+}
+
+#[cfg(test)]
+mod staging_tests {
+    use super::*;
+    use std::fs;
+
+    fn write(path: &str, new: bool) -> ChangeOperation {
+        ChangeOperation::Modify {
+            file_path: path.into(),
+            content: "edited\n".into(),
+            is_new_file: new,
+            match_info: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn rejects_escapes_and_swapped_parents() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let outside = tempfile::tempdir()?;
+        for name in ["a/../b", "../x", "/tmp/x", ".git/config"] {
+            assert!(stage_operations(root.path(), &[write(name, true)])
+                .await
+                .is_err());
+        }
+        #[cfg(unix)]
+        {
+            let change = stage_operations(root.path(), &[write("link/file", true)]).await?;
+            std::os::unix::fs::symlink(outside.path(), root.path().join("link"))?;
+            assert!(stage_operations(root.path(), &[write("link/file", true)])
+                .await
+                .is_err());
+            assert!(apply_staged(&change).await.is_err());
+            assert!(!outside.path().join("file").exists());
+            release_staged(&change).await?;
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn apply_rolls_back_prior_writes_on_failure() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path();
+        fs::write(root.join("first"), "original")?;
+        let change = stage_operations(
+            root,
+            &[write("first", false), write("a", true), write("a/b", true)],
+        )
+        .await?;
+        assert!(apply_staged(&change).await.is_err());
+        assert_eq!(fs::read(root.join("first"))?, b"original");
+        assert!(!root.join("a").exists());
+        release_staged(&change).await
+    }
+
+    #[tokio::test]
+    async fn undo_restores_bytes_deletes_creations_and_refuses_stale_files() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path();
+        let path = root.join("x");
+        let original = b"\xffhello\r\n";
+        fs::write(&path, original)?;
+        let change = stage_operations(root, &[write("sub/new", true), write("x", false)]).await?;
+        fs::write(&path, "else")?;
+        assert!(apply_staged(&change).await.is_err());
+        assert!(!root.join("sub/new").exists());
+        fs::write(&path, original)?;
+        apply_staged(&change).await?;
+        assert_eq!(fs::read(&path)?, b"edited\n");
+        revert_staged(&change).await?;
+        assert_eq!(fs::read(&path)?, original);
+        assert!(!root.join("sub").exists());
+        release_staged(&change).await
+    }
+}
