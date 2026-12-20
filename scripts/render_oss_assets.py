@@ -16,6 +16,7 @@ import tempfile
 import time
 import urllib.request
 from contextlib import closing, contextmanager
+from itertools import pairwise
 from pathlib import Path
 
 import websocket
@@ -23,10 +24,22 @@ from PIL import Image, ImageChops, ImageStat
 
 ROOT = Path(__file__).resolve().parents[1]
 ASSETS = ROOT / "docs/assets"
-QA = Path(os.environ.get("RW_CAPTURE_DIR") or Path(tempfile.gettempdir()) / "repo-wizard-captures")
+QA = Path(os.environ.get("RW_CAPTURE_DIR") or "/tmp/rw-v2-qa")
 CHROME = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
 DEMO = "/?demo=1&view=arena&compare=src/deliver.js&theme=paper&scheme=light"
 KEYS = ["const key = event.id;", "const key = crypto.randomUUID();"]
+THREADS = [
+    ["Retry webhook on 504", "wt/fix-webhook-504"],
+    ["Add jitter to 503 backoff", "wt/backoff-jitter"],
+    ["Reject malformed event IDs", "main"],
+]
+PUBLIC = ("workspace", "compare", "review", "banner", "social-preview", "social-preview-zh-square")
+QA_VIEWS = (
+    "workbench-dark-1200x800",
+    "workbench-narrow-390x844",
+    "compare-narrow-390x844",
+    "settings-legacy-1200x800",
+)
 CHOICES = {"src/deliver.js": "A", "test/deliver.test.js": "B", "src/retry.js": "A"}
 
 
@@ -123,18 +136,25 @@ class Page:
                 const lines = all('.rw-code .view-line,.rw-editor .view-line').filter(visible);
                 const changed = all('.line-insert,.line-delete').filter(visible);
                 const toasts = all('[data-toast-root]').length;
+                const syntax = new Set(lines.flatMap(line => [...line.querySelectorAll('span[class^=mtk]')]
+                    .map(token => getComputedStyle(token).color)));
+                const scrollbars = all('.monaco-editor .scrollbar.visible').filter(visible);
+                const ready = !scrollbars.length && [...document.images].every(i => i.complete && i.naturalWidth) &&
+                    (!lines.length || (syntax.size >= 3 &&
+                    document.fonts.check('14px "IBM Plex Mono"') &&
+                    document.fonts.check('600 13px "IBM Plex Sans"')));
                 const elements = all(selector).filter(visible);
-                state = {selector, toasts, changed:changed.map(rect),
+                state = {selector, toasts, scrollbars:scrollbars.map(rect), changed:changed.map(rect),
                     elements:elements.map(rect), lines:lines.map(text)};
-                if (!elements.length || toasts || (keys.length && ((!changed.length && !document.querySelector('.rw-editor')) ||
+                if (!ready || !elements.length || toasts || (keys.length && ((!changed.length && !document.querySelector('.rw-editor')) ||
                         !keys.every(k => state.lines.includes(k))))) {
                     frames = 0;
                     continue;
                 }
                 const next = JSON.stringify([state, lines.map(rect),
-                    all('.rw-change-row,.rw-source,.rw-path,.rw-code').map(rect)]);
+                    all('.rw-top,.rw-threads,.rw-spec,.rw-center,.rw-explorer,.rw-change-row,.rw-source,.rw-path,.rw-code,.rw-editor,.insert-sign,.delete-sign,.window').map(rect)]);
                 frames = next === prev ? frames + 1 : 0;
-                if (frames >= 2) return state;
+                if (frames >= 6) return state;
                 prev = next;
             }
             throw Error(JSON.stringify(state));
@@ -149,7 +169,9 @@ class Page:
 
     def capture(self):
         data = self.call("Page.captureScreenshot", format="png", fromSurface=True)
-        return Image.open(io.BytesIO(base64.b64decode(data["data"]))).convert("RGB")
+        image = Image.open(io.BytesIO(base64.b64decode(data["data"]))).convert("RGB")
+        assert list(image.size) == self.js("[innerWidth*2,innerHeight*2]")
+        return image
 
 
 @contextmanager
@@ -168,6 +190,8 @@ def browser(work):
                 "--headless=new",
                 "--force-color-profile=srgb",
                 "--no-first-run",
+                "--disable-background-networking",
+                "--disable-component-update",
                 "--remote-debugging-port=0",
                 f"--user-data-dir={work / 'profile'}",
                 "about:blank",
@@ -201,45 +225,116 @@ def browser(work):
             server.terminate()
 
 
-def compare_measurements(page, image):
+def check_layout(page, view, *, narrow=False):
+    page.assert_agent_ui()
+    layout = page.js("""(() => {
+        const all = s => [...document.querySelectorAll(s)];
+        const text = s => document.querySelector(s)?.textContent.trim();
+        const widths = ['.rw-threads','.rw-center','.rw-explorer'].map(s =>
+            document.querySelector(s)?.offsetWidth ?? 0);
+        const tabs = all('.rw-change-nav .rw-change-row').map(e=>e.getBoundingClientRect());
+        const nodes = all('.rw-top,.rw-zones,.rw-threads,.rw-thread-list,.rw-center,.rw-spec,.rw-spec-heading,.rw-explorer,.rw-decision,.rw-path,.rw-source,.rw-change-list');
+        return {
+            widths, overflow: [document.documentElement,...nodes].filter(e=>e.scrollWidth>e.clientWidth)
+                .map(e=>e.className || 'root'),
+            header:document.querySelector('.rw-top').offsetHeight,
+            threads:all('.rw-thread').map(e=>[e.ariaLabel,e.querySelector('.rw-branch').textContent.trim()]),
+            badges:all('.rw-thread-status').map(e=>e.textContent),
+            active:text('.rw-thread[aria-current] strong'),
+            round:text('.rw-round'),
+            chips:all('.rw-top .rw-files-toggle .rw-count').map(e=>e.innerText),
+            tabs:tabs.map(e=>[e.left,e.top,e.right]),
+            transcript:all('[role=log],.chat-bubble,.chat-message,[data-message-role]').length,
+            toasts:all('[data-toast-root]').length,
+        };
+    })()""")
+    assert not layout["overflow"] and not layout["transcript"] and not layout["toasts"], layout
+    assert layout["header"] == 52 and layout["round"] == "Round 1", layout
+    assert layout["chips"] == ["3"], layout
+    if narrow:
+        assert layout["widths"] == [0, 390, 0], layout
+        return
+    assert page.js("""[...document.querySelectorAll('.rw-thread .truncate,.rw-original summary .truncate')]
+        .every(e=>e.scrollWidth<=e.clientWidth)"""), layout
+    assert layout["threads"] == THREADS and layout["active"] == THREADS[0][0], layout
+    assert layout["badges"] == [
+        "3 pending" if view == "review" else "2 diff",
+        "Draft",
+        "Applied",
+    ], layout
+    assert layout["widths"] == ([228, 704, 268] if view == "workspace" else [228, 972, 0]), layout
+    if view == "workspace":
+        assert page.js("""(() => {
+            const spec = document.querySelector('.rw-spec');
+            const file = document.querySelector('.rw-file-view');
+            const tokens = [...document.querySelectorAll('.rw-picked-row small')].map(e=>+e.innerText);
+            return spec.dataset.channel==='compare' && spec.dataset.collapsed==='false' &&
+                spec.offsetHeight <= 225 && file.offsetHeight >= 0.7 * file.parentElement.offsetHeight &&
+                document.querySelector('#instructions').value.includes('504') &&
+                document.querySelector('.rw-spec-heading .rw-branch').innerText==='wt/fix-webhook-504' &&
+                document.querySelector('.rw-file-toolbar strong').innerText==='src/deliver.js' &&
+                document.querySelectorAll('.rw-tree-row input:checked:not([aria-checked])').length===3 &&
+                document.querySelectorAll('.rw-tree-row img').length===13 &&
+                tokens.length===3 && tokens.every((n,i)=>n>0 && (!i || n<=tokens[i-1])) &&
+                document.querySelector('.rw-total strong').innerText==='~'+tokens.reduce((a,b)=>a+b)+' tokens';
+        })()"""), layout
+    else:
+        tabs = layout["tabs"]
+        assert len(tabs) == 3 and len({tab[1] for tab in tabs}) == 1, tabs
+        assert all(i[2] <= j[0] for i, j in pairwise(tabs)), tabs
+        assert page.js(
+            "document.querySelector('.rw-original summary strong').innerText==='Original task'"
+        )
+    print(view, "layout (CSS px)", layout["widths"], layout["badges"])
+
+
+def check_diff(page, image, view):
+    check_layout(page, view)
     geometry = page.js("""(() => {
         const box = s => document.querySelector(s).getBoundingClientRect();
-        const diff = box('.monaco-diff-editor');
+        const diff = box('.monaco-diff-editor.side-by-side');
         const panes = [...document.querySelectorAll('.editor.original, .editor.modified')];
-        const rows = panes.map(pane => {
-            const line = pane.querySelectorAll('.view-line')[11];
+        const lines = panes.map(pane=>[...pane.querySelectorAll('.view-line')].map(line=>{
             const range = document.createRange();
             range.selectNodeContents(line);
             const {left, right, top, bottom} = range.getBoundingClientRect();
             return {text:line.innerText.replaceAll('\u00a0',' ').trim(),left,right,top,bottom};
-        });
-        return {rail:box('.rw-change-nav').width, width:diff.width, height:diff.height,
-            top:diff.top, seam:box('.editor.modified').left, header:box('.rw-source:last-child').left,
-            sample:box('.rw-top .rw-sample').top, rows};
+        }));
+        return {width:diff.width,height:diff.height,top:diff.top,
+            seam:box('.editor.modified').left,header:box('.rw-source:last-child').left,lines};
     })()""")
-    for key, target, tolerance in [
-        ("rail", 264, 1),
-        ("width", 936, 2),
-        ("height", 592, 2),
-        ("top", 156, 0),
-        ("seam", 732, 2),
-        ("header", 732, 2),
-    ]:
-        assert abs(geometry[key] - target) <= tolerance, geometry
-    assert abs(geometry["seam"] - geometry["header"]) <= 2
-    assert 0 <= geometry["sample"] < 56
-    rows = geometry.pop("rows")
-    assert len(rows) == 2
-    for row in rows:
-        assert row["text"] == "'Idempotency-Key': key,", row
-        # A text range includes font leading. Measure actual ink on white paper.
-        box = tuple(round(2 * row[k]) for k in ("left", "top", "right", "bottom"))
-        ink = ImageChops.invert(image.crop(box)).getbbox()
-        assert ink and ink[3] < box[3] - box[1], (box, ink)
-        bottom = (box[1] + ink[3]) / 2
-        assert bottom <= 434, bottom
-        geometry.setdefault("line12InkBottom", []).append(bottom)
-    print("Compare geometry (CSS px)", geometry)
+    lines = geometry.pop("lines")
+    assert geometry["width"] == 972 and geometry["height"] >= 520, geometry
+    assert abs(geometry["seam"] - 714) <= 2 and abs(geometry["header"] - geometry["seam"]) <= 2, (
+        geometry
+    )
+    assert len(lines) == 2
+    for pane, limit in zip(lines, (geometry["seam"], 1200)):
+        assert all(line["right"] <= limit for line in pane if line["text"]), pane
+    # Test the composited pixels. CSS colors alone miss Monaco overlay order.
+    for i, (start, end) in enumerate([(228, 714), (714, 1200)]):
+        crop = image.crop((2 * start, 2 * round(geometry["top"]), 2 * end, 2 * 748))
+        colors = crop.getcolors(crop.width * crop.height)
+        targets = (
+            [(255, 243, 201), (255, 223, 122)]
+            if view == "compare"
+            else [[(252, 235, 237)], [(229, 245, 236)]][i]
+        )
+        for target in targets:
+            # Alpha compositing can round the result by one level per layer.
+            matches = sum(
+                n for n, rgb in colors if max(abs(a - b) for a, b in zip(rgb, target)) <= 2
+            )
+            assert matches > 1000, (target, matches, sorted(colors, reverse=True)[:10])
+    if view == "compare":
+        for pane, key in zip(lines, KEYS):
+            assert pane[5]["text"] == key and pane[11]["text"] == "'Idempotency-Key': key,", pane
+        assert lines[0][5]["top"] == lines[1][5]["top"]
+        assert page.js("document.querySelectorAll('.rw-compare-rule').length===2")
+    else:
+        assert page.js("""[...document.querySelectorAll('.rw-source strong')].map(e=>e.innerText).join('|')
+            ==='Snapshot|Selected · A'""")
+    print(view, "Monaco (CSS px)", geometry)
 
 
 def check_indicators(page, image, *, inline):
@@ -253,7 +348,7 @@ def check_indicators(page, image, *, inline):
     )
     assert len(lanes) == (2 if inline else 4), lanes
     for lane in lanes:
-        assert lane["width"] >= 16, lane
+        assert lane["width"] == 18, lane
         box = tuple(round(2 * lane[k]) for k in ("left", "top", "right", "bottom"))
         ink = ImageChops.invert(image.crop(box)).getbbox()
         assert ink, lane
@@ -288,7 +383,7 @@ def walkthrough(page, base, work):
     ], rows
     page.assert_agent_ui()
     compare = page.capture()
-    compare_measurements(page, compare)
+    check_diff(page, compare, "compare")
     compare.save(work / "compare-raw.png")
     print("Compare", rows, "toasts", state["toasts"])
 
@@ -306,18 +401,20 @@ def walkthrough(page, base, work):
     assert page.js("document.querySelector('.rw-checks').innerText.startsWith('No checks run')")
     page.assert_agent_ui()
     image = page.capture()
+    check_diff(page, image, "review")
     check_indicators(page, image, inline=False)
     image.save(work / "review-raw.png")
     print("Review", rows, "No checks run, toasts", review["toasts"])
-    return [line for line in state["lines"] if line in KEYS]
+    # Keep the highlighted sixth line fully visible in the landscape social crop.
+    return max(rect["bottom"] for rect in state["changed"])
 
 
 def qa_views(page, base):
     for name, path, selector in [
         ("launchpad", "/", ".rw-start"),
-        ("task-dark", "/?demo=1&scheme=dark", "html.dark .rw-editor .view-line"),
+        ("workbench-dark", "/?demo=1&scheme=dark", "html.dark .rw-editor .view-line"),
         ("review-dark", "/?demo=1&view=review&scheme=dark", "html.dark .rw-review .view-line"),
-        ("workspace-narrow", "/?demo=1", ".rw-editor .view-line"),
+        ("workbench-narrow", "/?demo=1", ".rw-editor .view-line"),
         ("compare-dark", DEMO.replace("light", "dark"), "html.dark .rw-comparison"),
         ("compare-narrow", DEMO, ".rw-comparison"),
         ("map", "/?demo=1&view=constellation", ".rw-map .rw-node"),
@@ -327,6 +424,15 @@ def qa_views(page, base):
         page.open(base + path, w, h)
         page.settle(selector, KEYS if name.startswith("compare") else ())
         page.assert_agent_ui()
+        if name == "workbench-dark":
+            page.js("document.activeElement.blur()")
+            page.settle(selector)
+        if name.endswith("-narrow"):
+            check_layout(page, name, narrow=True)
+        if name == "workbench-dark":
+            check_layout(page, "workspace")
+        if f"{name}-{w}x{h}" not in QA_VIEWS:
+            continue
         image = page.capture()
         if name == "compare-narrow":
             check_indicators(page, image, inline=True)
@@ -352,29 +458,36 @@ def check_chart(page):
                 or b["top"] >= a["bottom"]
             ), (a, b)
     print("Benchmark labels checked", len(labels))
-    page.capture().save(QA / "benchmark-v13-render.png")
 
 
 def workspace(page, base, work):
     page.open(base + "/?demo=1&scheme=light&theme=paper")
     line = "export async function deliver(event, post) {"
     page.settle(".rw-editor", [line])
+    # Release the blinking caret before capturing a static product frame.
+    page.js("document.activeElement.blur()")
+    page.settle(".rw-editor", [line])
+    check_layout(page, "workspace")
     assert page.js("""document.querySelectorAll('.rw-picked-row').length === 3 &&
         document.querySelectorAll('.rw-splitter').length === 3 &&
-        document.querySelector('.rw-composer[data-channel="compare"]') &&
+        document.querySelector('.rw-spec[data-channel="compare"]') &&
         document.querySelectorAll('.rw-sample-slot').length === 2 &&
-        document.querySelector('.rw-sample-actions button').innerText.trim() === 'Open Patch Arena' &&
-        document.querySelector('.rw-sample-actions button').getBoundingClientRect().bottom < innerHeight &&
+        document.querySelector('.rw-dispatch-box > button').innerText.trim() === 'Open Patch Arena' &&
+        document.querySelector('.rw-dispatch-box > button').getBoundingClientRect().bottom < innerHeight &&
         [...document.images].every(i=>i.complete && i.naturalWidth>0)""")
     page.assert_agent_ui()
+    assert page.js("""(() => {
+        const editor=document.querySelector('.rw-editor').getBoundingClientRect();
+        const lines=[...document.querySelectorAll('.rw-editor .view-line')];
+        return lines.length===21 && lines.at(-1).getBoundingClientRect().bottom<=editor.bottom;
+    })()""")
     page.capture().save(work / "workspace-raw.png")
     page.click("Agent")
     page.settle(".rw-sample-verify")
     page.assert_agent_ui()
     assert page.js("document.querySelectorAll('.rw-sample-slot').length === 1")
-    page.capture().save(QA / "agent.png")
     page.click("Compare")
-    page.settle('.rw-composer[data-channel="compare"]')
+    page.settle('.rw-spec[data-channel="compare"]')
     # Exercise the mounted editor across real file changes. A state-only test
     # won't catch a disposed Monaco instance clearing the next view's DOM.
     page.click("retry.js")
@@ -382,9 +495,9 @@ def workspace(page, base, work):
     page.click("deliver.js")
     page.settle(".rw-editor", [line])
     for part, key in [
-        ("explorer", "ArrowRight"),
+        ("explorer", "ArrowLeft"),
         ("selection", "ArrowUp"),
-        ("composer", "ArrowLeft"),
+        ("threads", "ArrowRight"),
     ]:
         width = """part=>{
             const handle=document.querySelector('[aria-label="Resize '+part+'"]');
@@ -402,11 +515,10 @@ def workspace(page, base, work):
                 before,
                 after,
             )
-    page.click("Manage")
+    page.click("Meta prompts")
     page.settle(".rw-meta-row")
     page.js("document.querySelector('.rw-meta-row summary').click()")
     page.settle(".rw-meta-row details[open]")
-    page.capture().save(QA / "meta.png")
     page.call(
         "Input.dispatchKeyEvent",
         type="keyDown",
@@ -431,6 +543,8 @@ def legacy_check(page, base):
             page.js("document.querySelector('.rw-legacy-settings [role=switch]').ariaChecked")
             == str(not enabled).lower()
         )
+        if enabled:
+            page.capture().save(QA / "settings-legacy-1200x800.png")
         page.click("Enable legacy Copy & Paste workflow")
         page.click("Save settings")
         wait_for(lambda: page.js("!document.querySelector('[aria-modal=true]')"))
@@ -446,7 +560,7 @@ def legacy_check(page, base):
     page.assert_agent_ui()
     toggle(True)
     page.open(base + "/?demo=1")
-    page.settle('.rw-composer[data-channel="compare"] .rw-paste')
+    page.settle('.rw-spec[data-channel="compare"] .rw-paste')
     page.click("Legacy copy")
     page.click("Try example")
     page.click("Review")
@@ -459,10 +573,10 @@ def legacy_check(page, base):
     wait_for(lambda: page.js("!document.querySelector('[data-status=applied]')"))
     page.click("Finish review…")
     page.click("End simulation")
-    page.settle('.rw-composer[data-channel="clipboard"]')
+    page.settle('.rw-spec[data-channel="clipboard"]')
     page.click("Try example")
     toggle(False)
-    page.settle('.rw-composer[data-channel="compare"]')
+    page.settle('.rw-spec[data-channel="compare"]')
     page.assert_agent_ui()
     page.open(base + "/?demo=1")
     page.settle(".rw-sample-agents")
@@ -488,20 +602,20 @@ body{margin:0;overflow:hidden;color:white;font-family:system-ui,"PingFang SC",sa
 h1,p{margin:0;position:relative}
 h1{font-size:68px;letter-spacing:-2px;line-height:1.12;font-weight:720}
 .hero{position:absolute;left:0;top:0;width:553px;height:100%;display:flex;align-items:center;justify-content:center;flex-direction:column;text-align:center;padding-bottom:28px}
-.hero p{margin-top:23px;font-size:30px;font-weight:450;line-height:1.37;letter-spacing:-.7px}
+.hero p{margin-top:23px;font-size:34px;font-weight:610;line-height:1.28;letter-spacing:-.85px}
 .hero .wand{width:196px;margin-bottom:12px}
 .wand{display:block;filter:drop-shadow(0 0 14px #ffffff77)}
-.small{position:absolute;top:14px;left:28px;display:flex;align-items:center;gap:8px;font-size:17px;font-weight:650;letter-spacing:-.45px}
+.small{position:absolute;top:9px;left:28px;display:flex;align-items:center;gap:8px;font-size:17px;font-weight:650;letter-spacing:-.45px}
 .small .wand{width:34px}
-.social #sky use:not(:last-child){display:none}.social #sky use:last-child{transform:translate(656px,-186px)}.social #sky{opacity:.62}.social{background:linear-gradient(125deg,#7726bc,#7f33da 45%,#ee97ea)}.social h1{position:absolute;top:56px;left:28px;font-size:45px;letter-spacing:-1px}
-.social p{position:absolute;left:29px;top:112px;font-size:16px;letter-spacing:-.2px}
-.social .window{width:585px;left:28px;top:149px;border-radius:8px}
+.social #sky>path[stroke=white],.social #sky use:not(:last-child){display:none}.social #sky use:last-child{transform:translate(656px,-186px)}.social #sky{opacity:.62}.social{background:linear-gradient(125deg,#7726bc,#7f33da 45%,#ee97ea)}.social h1{position:absolute;top:46px;left:28px;font-size:45px;letter-spacing:-1px;word-spacing:2px}
+.social p{position:absolute;left:29px;top:99px;font-size:16px;letter-spacing:-.2px}
+.social .window{left:26px;top:131px;border-radius:8px}
 .social .titlebar{display:none}
 .square .small{top:28px;left:34px;font-size:21px}
 .square .small .wand{width:43px}
 .square h1{top:86px;left:32px;font-size:44px;line-height:1.2;letter-spacing:-1px}
 .square p{top:148px;left:35px;font-size:19px}
-.square .window{width:464px;left:38px;top:188px}
+.square .window{left:36px;top:188px}
 .square .titlebar{display:flex;height:18px;gap:4px;padding-left:8px}
 .square .titlebar strong{font-size:9px}
 .square .titlebar i{height:7px;width:7px}
@@ -540,7 +654,7 @@ def framed_capture(page, work):
     src, left, top, width, height = page.js("""(() => {
         const img = document.querySelector('.window img');
         const r = img.getBoundingClientRect();
-        return [img.getAttribute('src'), ...[r.x,r.y,r.width,r.height].map(n=>Math.round(n*devicePixelRatio))];
+        return [img.dataset.original, ...[r.x,r.y,r.width,r.height].map(n=>Math.round(n*devicePixelRatio))];
     })()""")
     with Image.open(work / src) as original:
         expected = original.resize((width, height), Image.Resampling.LANCZOS)
@@ -550,7 +664,7 @@ def framed_capture(page, work):
         region = (24, 24, width - 24, min(height, image.height - top) - 24)
         actual = image.crop((left, top, left + width, top + height)).crop(region)
 
-        # Filter out subpixel differences in Chrome's reduction of the social cards.
+        # Ignore minor compositor differences around antialiased text.
         def reduced(im):
             return im.resize((180, 100), Image.Resampling.BOX)
 
@@ -563,7 +677,7 @@ def framed_capture(page, work):
     raise AssertionError(f"Rendered window does not match {src}")
 
 
-def render_cards(page, work):
+def render_cards(page, work, changed_bottom):
     mark = (ROOT / "public/wand.svg").read_text()
     # Use the original paths with the transparent background of the release banner.
     mark = re.sub(r"<rect [^>]*/>", "", mark, count=1).replace("<svg ", '<svg class="wand" ', 1)
@@ -571,10 +685,21 @@ def render_cards(page, work):
         'viewBox="0 0 512 512"', 'viewBox="30 72 455 440"'
     )
 
-    def window(src, css=""):
-        return f"""<div class="window" style="{css}">
+    def window(src, css="", width=1200):
+        # Downsample the full capture once at output density. A browser scaling
+        # a large bitmap a second time can blur small file names and line numbers.
+        raw = work / f"{src}-raw.png"
+        name = raw.name
+        if width != 1200:
+            name = f"{src}-{width}.png"
+            with Image.open(raw) as source:
+                source.resize(
+                    (2 * width, round(2 * width * source.height / source.width)),
+                    Image.Resampling.LANCZOS,
+                ).save(work / name)
+        return f"""<div class="window" style="width:{width}px;{css}">
         <div class="titlebar"><i></i><i></i><i></i><strong>Repo Wizard</strong></div>
-        <img src="{src}-raw.png"></div>"""
+        <img src="{name}" data-original="{src}-raw.png"></div>"""
 
     def render(name, w, h, body, cls=""):
         path = work / f"{name}.html"
@@ -583,6 +708,17 @@ def render_cards(page, work):
         page.open(path.as_uri(), w, h)
         page.settle(".window img")
         assert page.js("[...document.images].every(i=>i.complete && i.naturalWidth>0)")
+        assert page.js("""[...document.images].every(i=>
+            Math.abs(i.naturalWidth-i.getBoundingClientRect().width*2)<1)""")
+        if name == "social-preview":
+            bottom = page.js(
+                """y => {
+                const r=document.querySelector('.window img').getBoundingClientRect();
+                return r.top + y*r.width/1200;
+            }""",
+                changed_bottom,
+            )
+            assert bottom <= h - 8, (bottom, h)
         image = framed_capture(page, work)
         assert image.size == (2 * w, 2 * h)
         if name == "banner":
@@ -592,13 +728,13 @@ def render_cards(page, work):
         print(name, image.size, (work / f"{name}.png").stat().st_size)
 
     for name in ["workspace", "compare", "review"]:
-        render(name, 1296, 924, window(name, "top:48px;left:48px;width:1200px"))
+        render(name, 1296, 924, window(name, "top:48px;left:48px"))
     render(
         "banner",
         1440,
         656,
-        f'<div class="hero">{mark}<h1>Repo Wizard</h1><p>Run coding agents.<br>Compare patches.<br>Review every change.</p></div>'
-        + window("workspace", "top:38px;left:553px;width:828px"),
+        f'<div class="hero">{mark}<h1>Repo Wizard</h1><p>Threads by worktree.<br>Compare patches.<br>Review every change.</p></div>'
+        + window("workspace", "top:38px;left:553px", width=828),
     )
     lockup = f'<div class="small">{mark}Repo Wizard</div>'
     # The upper comparison crop includes actual chosen rows, both sources,
@@ -609,7 +745,7 @@ def render_cards(page, work):
         320,
         lockup
         + "<h1>A’s fix. B’s test.</h1><p>Compare AI patches file by file.</p>"
-        + window("compare"),
+        + window("compare", width=588),
         "social",
     )
     render(
@@ -618,37 +754,31 @@ def render_cards(page, work):
         540,
         lockup
         + "<h1>实现选 A，测试选 B</h1><p>把两份 AI 补丁并排看，逐个文件挑。</p>"
-        + window("compare"),
+        + window("compare", width=468),
         "social square",
     )
 
 
 def main():
     subprocess.run(["pnpm", "web:build"], cwd=ROOT, check=True)
+    icons = set((ROOT / "public/icons").glob("*.svg"))
+    assert len(icons) == 89 and all(
+        (ROOT / "dist/icons" / p.name).read_bytes() == p.read_bytes() for p in icons
+    )
     QA.mkdir(parents=True, exist_ok=True)
     print("QA", QA)
     with tempfile.TemporaryDirectory() as directory:
         work = Path(directory)
         with browser(work) as (page, base):
             workspace(page, base, work)
-            walkthrough(page, base, work)
+            changed_bottom = walkthrough(page, base, work)
             qa_views(page, base)
             legacy_check(page, base)
             check_chart(page)
-            render_cards(page, work)
-        for name in [
-            "workspace",
-            "compare",
-            "review",
-            "banner",
-            "social-preview",
-            "social-preview-zh-square",
-            "benchmark-v13-render",
-        ]:
-            if name == "benchmark-v13-render":
-                path = QA / (name + ".png")
-            else:
-                path = work / (name + ".png")
+            render_cards(page, work, changed_bottom)
+        for name in (*PUBLIC, *QA_VIEWS):
+            path = (work if name in PUBLIC else QA) / (name + ".png")
+            if name in PUBLIC:
                 target = ASSETS / path.name
                 if not target.exists() or path.read_bytes() != target.read_bytes():
                     shutil.copyfile(path, target)

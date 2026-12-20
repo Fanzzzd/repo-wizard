@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/assets/banner.png" alt="Repo Wizard — Run coding agents. Compare patches. Review every change.">
+  <img src="docs/assets/banner.png" alt="Repo Wizard — Threads by worktree. Compare patches. Review every change.">
 </p>
 
 <p align="center">
@@ -11,58 +11,62 @@
 
 # Repo Wizard
 
-Run local coding agents from one desktop workspace through the Agent Client Protocol (ACP). Give a task to one agent and run your tests, or send it to several agents and compare their patches. Keep the implementation from one and the tests from another, then review the combined changes against a snapshot of your files.
+Repo Wizard is a desktop coding workbench for parallel tasks. Put a webhook fix and a backoff experiment in separate Git worktrees. While one runs, compare two agents’ patches for the other. Keep A’s implementation and B’s test, then review the combination against your files.
 
 [Download Repo Wizard](https://github.com/Fanzzzd/repo-wizard/releases) for macOS, Windows or Linux. These screenshots show this checkout. For features newer than the latest release, [build from source](CONTRIBUTING.md#local-development).
 
-![Three resizable panes show selected files and token estimates, the original source in Monaco and two prepared proposals in Compare.](docs/assets/workspace.png)
+![Three outbox threads on the left. The center shows Round 1 of the webhook fix, two proposals and src/deliver.js. The right pane lists three selected files by token count.](docs/assets/workspace.png)
 
-## Connect a coding agent
+## Work on parallel tasks
 
-Open a repository and choose **Agent** or **Compare** in the right pane. Under **Set up agents**, select a trusted ACP command such as `opencode acp`. Click **Probe** to see available models. Choosing or probing a provider can start its local executable. It retains its operating-system permissions. Providers may receive code and charge for each run.
+- **Left · Threads** — **+ New** starts a thread in the current worktree. It has its own draft and file selection, but shares files on disk. For changes that need separate checkouts, click the **New worktree thread** icon beside **New**. Enter a new branch name and an optional base ref.
+- **Center · Workbench** — The task spec and round stay above the code. During a run, each agent gets a card with its stage, elapsed time, output and cancel control. Open **Patch Arena** or **Review** in the same space. Use **+ Round** for a revision and **History** to revisit earlier instructions and outcomes. There’s no chat transcript to scroll through.
+- **Right · Files** — Click a filename to preview it in Monaco. Check it to include it in the task, then choose **Full** or **Outline**. The tree uses 89 file and folder icons. **Selected files** sorts by estimated tokens or name. **Related files** shows imports, callers and the dependency map. **Files** folds away for split diffs. Click **Files** in the top bar to bring it back.
 
-Click a filename to read it. Check a file to include it in the task, or switch **Full** to **Outline** to save tokens. **Related files** shows imports and callers. **Signals** suggests tasks based on dependencies and available Git history. Add shared instructions or a Git diff under **Meta prompts → Manage**.
+Use **Auto-select** to find files from your instructions. **Signals** suggests tasks based on dependencies and available Git history. Add shared instructions or a Git diff under **Meta prompts**.
 
-### Run one agent
-
-In **Agent**, choose **Q&A** to ask about the code or **Edit** to request a patch. With automatic checks off, **Run agent** sends your task and selected context. Review opens when a patch arrives.
-
-With **Auto-verify** on and a check command set, **Run & Verify** selects its own context, writes temporary edits and runs that command. Choose two turns to allow one repair attempt after a failure. Inspect the command first. Checks can have lasting effects outside the repository.
-
-### Compare agents in Patch Arena
-
-Choose **Compare** and select two to four distinct provider/model pairs. With two slots, click **Run 2 agents** to send both agents the same task and context. Compare requests no ACP file writes or terminal access. In **Patch Arena**, select one version per file.
+Switching threads restores the task, focused file and patch choices. Finish an active desktop review before switching worktrees. If you delete the last thread in a managed worktree, choose **Keep files on disk** to retain the checkout. **Remove worktree** keeps the branch. **Force remove** discards uncommitted files.
 
 ## Try the workspace
 
-To explore Patch Arena without calling a provider, run these commands from the checkout with Node 22+ and pnpm 10+.
+Use Node 22+ and pnpm 10+ from the repository root.
 
 ```sh
 pnpm install
 pnpm web:dev --open "?demo=1"
 ```
 
-[Open the local sample](http://localhost:1420/?demo=1) while the server runs. Click **Open Patch Arena** to explore two prepared proposals. The sample keeps files in memory and simulates apply and revert. Live agent runs require the desktop app.
+[Open the local sample](http://localhost:1420/?demo=1) while the server runs. Switch to **Add jitter to 503 backoff** and watch the editor and file selection change. Return to **Retry webhook on 504** and click **Open Patch Arena**. The browser simulates worktrees, apply and revert in memory. Both proposals are prepared examples. No provider calls or Git changes are involved.
 
-Both proposals retry a webhook after a 504. Look at line 6. A uses the event ID. B generates a UUID once per call. Both reuse the key on an HTTP retry, but only A reuses it if the queue delivers the same event again.
+### Pick A’s fix and B’s test
 
-![Patch Arena with A selected for the sender, B for the test, and the shared retry policy included.](docs/assets/compare.png)
+Both proposals retry a webhook after a 504. Look at line 6. A uses `event.id`. B generates a UUID once per `deliver()` call. Both reuse the key on an HTTP retry. When the queue delivers the same event again, only A reuses the original key.
 
-Choose **Use A** for `deliver.js`, **Use B** for `deliver.test.js`, and **Use shared version** for `retry.js`. B’s test checks that two HTTP attempts use the same key. It still misses queue redelivery. A test for that case would call `deliver()` twice with the same event.
+![Patch Arena highlights the two keys in yellow. The file tabs show A selected for the sender, B for the test and the shared retry policy included.](docs/assets/compare.png)
 
-## Review against your files
+Choose **Use A** for `deliver.js`, **Use B** for `deliver.test.js`, and **Use shared version** for `retry.js`. B’s test checks that two HTTP attempts use the same key. To cover queue redelivery, call `deliver()` twice with the same event and compare the keys.
 
-Click **Review 3 files** in the example. Green and red now show changes against the original snapshot. A source label tells you which version you picked. **No checks run** means the combination still needs testing.
+### Review against the snapshot
 
-![Review shows the original random key and the selected event ID. All three files are pending and no checks have run.](docs/assets/review.png)
+Click **Review 3 files**. Red and green show how your choices change the original files. **Selected · A** identifies the source of this file. **No checks run** means the combination still needs testing.
 
-On desktop, **Apply file** writes immediately. **Revert file** restores the snapshot for that file. A batch stops on error and leaves earlier writes in place. **Finish review** releases the backup and leaves pending files untouched. Commit or back up your work first, and test the combined result. The sample simulates these actions.
+![Snapshot Review shows the random key replaced by the event ID. Three files are pending and no checks have run.](docs/assets/review.png)
 
-With focus on review controls, use `j` / `k` to move between files, `a` to apply, `r` to revert and `d` to toggle split and inline views. You can disable letter shortcuts in Settings.
+On desktop, commit or back up your work first. **Apply file** writes immediately. **Revert file** restores the snapshot for that file. A batch stops on error and leaves earlier writes in place. **Finish review** releases the backup, keeps applied changes and leaves pending files untouched. Test the combined result.
 
-Drag a divider to resize a pane. Double-click to reset it. Use `⌘P` to find a file or `⌘K` for commands. On Windows and Linux, use Ctrl.
+## Connect a coding agent
 
-> Prefer a browser chat? Enable **Copy & Paste** under **Settings → Legacy**. It’s off by default.
+Open a repository in the desktop app. Choose **More → Set up agents** to configure a trusted Agent Client Protocol (ACP) command such as `opencode acp`. Click **Probe** to see available models. Choosing or probing a provider can start its local executable with its operating-system permissions. Providers may receive code and charge for each run. A Git worktree separates files but does not sandbox commands.
+
+- **Agent** — Choose **Q&A** to ask about code or **Edit** to request a patch. With automatic checks off, **Generate patch** sends your task and selected context. Review opens when a patch arrives.
+- **Run & Verify** — Enable **Auto-verify** and set a trusted check command. This mode selects its own context, writes temporary edits and runs the command. Set **Turns** to 2 for one repair attempt after failure. Commands can have lasting effects outside the repository.
+- **Compare** — Select two to four distinct provider/model pairs. **Run 2 agents** sends both agents the same task and context. Compare declines ACP file writes and terminal access. Pick one version per file in Patch Arena.
+
+Manual **Copy & Paste** is off by default and can be enabled under **Settings → Legacy**.
+
+### Shortcuts
+
+Drag a divider to resize a pane or double-click to reset it. Use `⌘P` to find a file or `⌘K` for commands. On Windows and Linux, use Ctrl. With focus on review controls, use `j` / `k` to move between files, `a` to apply, `r` to revert and `d` to toggle split and inline views. You can disable letter shortcuts in Settings.
 
 ## rw CLI
 

@@ -173,7 +173,12 @@
   background: var(--add-line);
   color: var(--success);
 }
+.rw-thread-meta:has([data-state='reviewing']) {
+  gap: 3px;
+  letter-spacing: -0.2px;
+}
 .rw-thread-status[data-state='reviewing'] {
+  padding-inline: 3px;
   background: var(--compare-line);
   color: var(--warning);
 }
@@ -612,6 +617,7 @@
     margin-left: auto;
   }
   .rw-workbench .rw-file-toolbar {
+    height: 46px;
     padding-inline: 6px;
     gap: 3px;
   }
@@ -622,6 +628,9 @@
   }
   .rw-changes .rw-path {
     height: auto;
+  }
+  .rw-changes .rw-source {
+    height: 48px;
   }
   .rw-original summary {
     font-size: 12px;

@@ -29,7 +29,7 @@ import { DEMO_ROOT } from './demo_sentinel';
 export { DEMO_ROOT, isDemoPath } from './demo_sentinel';
 
 const taskText =
-  'Retry a webhook once on 504. Reuse the same idempotency key across retries and queue redelivery. Keep 503 handling and add a regression test.';
+  'Retry a webhook once on 504. Reuse the idempotency key on retries and queue redelivery. Keep 503 handling. Add a test.';
 const deliver = 'src/deliver.js',
   retry = 'src/retry.js',
   test = 'test/deliver.test.js';

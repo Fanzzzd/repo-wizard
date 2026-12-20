@@ -206,6 +206,8 @@ function createViewer(
     ...editorOptions,
     theme: setTheme(api, 'viewer', initial.dark),
     folding: true,
+    lineHeight: 21,
+    padding: { top: 14, bottom: 8 },
     lineNumbersMinChars: 3,
     lineDecorationsWidth: 10,
     wordWrap: 'on',
