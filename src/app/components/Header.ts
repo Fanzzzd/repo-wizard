@@ -5,29 +5,32 @@ import { isDemoPath } from '#lib/demo_sentinel';
 import {
   X,
   AudioLines,
-  PanelsTopLeft,
-  Columns2,
-  FileCheck2,
   BookOpen,
   ChevronDown,
   Cpu,
   Ellipsis,
   FolderOpen,
+  History,
   Keyboard,
   MoonStar,
   Plus,
   RefreshCw,
   Search,
   Settings,
-  ChevronRight,
   PanelLeft,
   PanelRight,
+  SquareTerminal,
   Sun,
-  Terminal,
 } from 'lucide';
-import { M, themes, type H, type AppModel, type ViewMode } from '../types';
-import { leftDrawer, rightDrawer, projectPath } from '../state/threads';
-import { basename, reviewCounts } from '../state/domain';
+import { SAMPLE_NAME } from '#lib/demo_sentinel';
+import { M, themes, type H, type AppModel } from '../types';
+import {
+  activeThread,
+  leftDrawer,
+  rightDrawer,
+  projectPath,
+} from '../state/threads';
+import { basename, closedLoop } from '../state/domain';
 import {
   icon,
   iconButton,
@@ -70,35 +73,23 @@ export function PreferencesPanel(h: H, m: AppModel) {
 
 export function Header(h: H, m: AppModel) {
   const sample = isDemoPath(m.rootPath),
-    desktop = isTauri() && !sample;
+    desktop = isTauri() && !sample,
+    edit = closedLoop(m),
+    thread = activeThread(m);
   const mark = h.img.attrs({
     src: '/wand.svg',
     alt: '',
     width: '30',
     height: '30',
   });
-  const phases: { id: ViewMode; name: string }[] = [
-    { id: 'workspace', name: 'Workbench' },
-  ];
-  if (m.submittedComparison || m.preparingComparison)
-    phases.push({ id: 'arena', name: 'Patch Arena' });
-  if (m.review) {
-    const counts = reviewCounts(m.review);
-    phases.push({
-      id: 'review',
-      name:
-        !!m.paneWidth && m.paneWidth < 600
-          ? 'Review'
-          : 'Review (' + (counts.pending + counts.error) + ')',
-    });
-  }
   const tool = m.view === 'constellation' || m.view === 'tarot';
-  const repo = sample ? 'outbox' : basename(projectPath(m));
+  const repo = sample ? SAMPLE_NAME : basename(projectPath(m));
+  const shellAlive = m.shells.some(s => s.state !== 'exited');
   return h.header.class('rw-top').children(
     h.div.class('rw-identity').children(
       m.rootPath &&
         !tool &&
-        iconButton(h, 'Threads', M.ToggleLeftRail(), PanelLeft).attr(
+        iconButton(h, 'Tasks', M.ToggleLeftRail(), PanelLeft).attr(
           'aria-pressed',
           (leftDrawer(m) ? m.drawer === 'threads' : m.leftRailOpen)
             ? 'true'
@@ -126,8 +117,8 @@ export function Header(h: H, m: AppModel) {
               p
                 .trigger({
                   element: h.button.class('rw-repository').attrs({
-                    title: sample ? 'Sample · In memory' : m.rootPath,
-                    'aria-label': 'Repository · ' + repo,
+                    title: sample ? 'Sample · recorded' : m.rootPath,
+                    'aria-label': 'Project · ' + repo,
                   }),
                 })
                 .children(
@@ -141,7 +132,7 @@ export function Header(h: H, m: AppModel) {
                     p
                       .title(h.h2)
                       .children(
-                        sample ? 'outbox · Sample · In memory' : m.rootPath
+                        sample ? repo + ' · Sample · recorded' : m.rootPath
                       ),
                     desktop &&
                       row(h, 'Open repository', M.OpenFolder(), FolderOpen),
@@ -166,7 +157,7 @@ export function Header(h: H, m: AppModel) {
                         M.LoadDemoWorkspace(),
                         RefreshCw,
                         'ghost',
-                        !!m.review || m.reviewBusy
+                        m.reviewBusy
                       )
                   )
                 )
@@ -176,52 +167,22 @@ export function Header(h: H, m: AppModel) {
       sample &&
         h.span
           .class('rw-sample')
-          .attr('title', 'Sample · In memory')
-          .children('Sample', h.span(' · In memory'))
+          .attr(
+            'title',
+            'A recording made by the real rw binary. Nothing runs in the browser.'
+          )
+          .children('Sample', h.span(' · recorded'))
     ),
-    h.nav.attr('aria-label', 'Task phases').children(
-      m.rootPath &&
-        (tool
+    h.div
+      .class('rw-top-mid')
+      .children(
+        m.rootPath && tool
           ? button(h, 'Back to task', M.SetView({ view: 'workspace' }))
-          : m.paneWidth && m.paneWidth < 600
-            ? picker(h, 'Current phase', m.view, phases, view =>
-                M.SetView({ view: view as ViewMode })
-              )
-            : phases.flatMap(({ id, name }, i) => [
-                // Phases run left to right: task, picks, then applied files.
-                i > 0 &&
-                  h.span
-                    .key('step-' + id)
-                    .class('rw-phase-step')
-                    .attr('aria-hidden', 'true')
-                    .children(icon(h, ChevronRight, 12)),
-                h.button
-                  .key(id)
-                  .attrs({
-                    'aria-current': m.view === id ? 'page' : undefined,
-                    title: {
-                      workspace: 'Write the task and choose files',
-                      arena: 'Compare proposals and pick per file',
-                      review: 'Diff picks against your files, then apply',
-                      constellation: '',
-                      tarot: '',
-                    }[id],
-                  })
-                  .on('click', M.SetView({ view: id }))
-                  .children(
-                    icon(
-                      h,
-                      id === 'workspace'
-                        ? PanelsTopLeft
-                        : id === 'arena'
-                          ? Columns2
-                          : FileCheck2,
-                      15
-                    ),
-                    name
-                  ),
-              ]))
-    ),
+          : m.rootPath &&
+              h.strong
+                .class('rw-top-title truncate')
+                .children(thread?.title ?? 'New task')
+      ),
     m.rootPath &&
       !tool &&
       h.button
@@ -232,47 +193,52 @@ export function Header(h: H, m: AppModel) {
           )
             ? 'true'
             : 'false',
-          title: 'Files & context',
-          'aria-label': 'Files (' + m.selectedFilePaths.length + ')',
+          title: edit ? 'Files' : 'Files & context',
+          'aria-label': edit
+            ? 'Files'
+            : 'Files (' + m.selectedFilePaths.length + ')',
         })
         .on('click', M.ToggleRightRail())
         .children(
           icon(h, PanelRight),
           h.span('Files'),
-          h.span.class('rw-count').children(String(m.selectedFilePaths.length))
+          !edit &&
+            h.span
+              .class('rw-count')
+              .children(String(m.selectedFilePaths.length))
+        ),
+    m.rootPath &&
+      !tool &&
+      h.button
+        .class('rw-files-toggle rw-term-toggle')
+        .attrs({
+          'aria-pressed': m.terminalOpen ? 'true' : 'false',
+          title: 'Terminal (' + modKey('J') + ')',
+          'aria-label': shellAlive ? 'Terminal, shell running' : 'Terminal',
+        })
+        .on('click', M.ToggleTerminal())
+        .children(
+          icon(h, SquareTerminal),
+          h.span('Terminal'),
+          shellAlive &&
+            h.span.class('rw-alive').attr('aria-hidden', 'true').children()
         ),
     h.button
       .class('rw-commands')
       .attr('aria-label', 'Commands')
       .on('click', M.TogglePalette())
       .children(icon(h, Search), h.span('Commands'), key(h, modKey('K'))),
-    desktop &&
-      m.rootPath &&
-      iconButton(h, 'Terminal', M.OpenModal({ modal: 'terminal' }), Terminal),
-    iconButton(h, 'Settings', M.OpenModal({ modal: 'settings' }), Settings),
     popover(h, m, 'studio', 'More', Ellipsis, () =>
       h.div(
-        !!m.paneWidth &&
-          m.paneWidth < 480 &&
-          row(h, 'Settings', M.OpenModal({ modal: 'settings' }), Settings),
-        desktop &&
-          m.rootPath &&
-          !!m.paneWidth &&
-          m.paneWidth < 760 &&
-          row(h, 'Terminal', M.OpenModal({ modal: 'terminal' }), Terminal),
+        row(h, 'Settings', M.OpenModal({ modal: 'settings' }), Settings),
         desktop && row(h, 'Set up agents', M.OpenModal({ modal: 'acp' }), Cpu),
         m.rootPath &&
+          row(h, 'Task history', M.Panel({ panel: 'history' }), History),
+        m.rootPath &&
           row(h, 'EvoKit records', M.OpenModal({ modal: 'evo' }), BookOpen),
-
         desktop &&
           m.rootPath &&
           row(h, 'Refresh files', M.RefreshFiles(), RefreshCw),
-        desktop &&
-          m.submittedComparison &&
-          !m.review &&
-          row(h, 'New comparison…', M.ResetArena(), Plus),
-        m.view === 'arena' &&
-          row(h, 'Run details', M.SetDrawer({ drawer: 'run' }), BookOpen),
         row(
           h,
           m.dark ? 'Light mode' : 'Dark mode',

@@ -22,7 +22,15 @@ import { getLanguageForFilePath } from '#lib/language_service';
 import { AttachMonacoEditor } from '#lib/monaco_mount';
 import type { FileNode } from '../../types';
 import { M, type AppModel, type H } from '../types';
-import { basename, relative, savings, sumTokens } from '../state/domain';
+import {
+  basename,
+  closedLoop,
+  getOperationTargetPath,
+  relative,
+  reviewDelta,
+  savings,
+  sumTokens,
+} from '../state/domain';
 import {
   button,
   icon,
@@ -42,7 +50,83 @@ function fileCount(node: FileNode): number {
   return n;
 }
 
+const packedModes: Record<string, string> = {
+  full: 'Full',
+  excerpt: 'Excerpt',
+  skeleton: 'Skeleton',
+};
+/** What the last run read and changed. Edit runs pick their own files. */
+function RunFiles(h: H, m: AppModel) {
+  const review = m.review,
+    packed =
+      review?.harnessVerification?.packed ??
+      m.pendingVerification?.packed ??
+      m.harness?.packed ??
+      [],
+    absolute = new Map(m.files.map(path => [relative(m, path), path]));
+  return h.section
+    .class('rw-runfiles')
+    .attr('aria-label', 'Files in this run')
+    .children(
+      h.div
+        .class('rw-side-head')
+        .children(
+          h.strong('Read by the harness'),
+          h.span.class('rw-count').children(String(packed.length))
+        ),
+      packed.length
+        ? h.ul.children(
+            packed.map(file => {
+              const path = absolute.get(file.path);
+              return h.li.key(file.path).children(
+                h.button
+                  .class('rw-file')
+                  .attr('title', file.path)
+                  .disabled(!path)
+                  .on('click', M.ReadFile({ path: path ?? file.path }))
+                  .children(
+                    fileIcon(h, file.path),
+                    h.span.class('truncate').children(file.path)
+                  ),
+                h.small(packedModes[file.mode] ?? file.mode)
+              );
+            })
+          )
+        : h.p('The harness picks the files when the task runs.'),
+      !!review && [
+        h.div.class('rw-side-head').children(
+          h.strong('Changed'),
+          h.span.class('rw-count').children(String(review.changes.length)),
+          h.span.class('grow'),
+          h.button
+            .class('rw-link')
+            .on('click', M.SetView({ view: 'review' }))
+            .children('View diff')
+        ),
+        h.ul.children(
+          review.changes.map(change => {
+            const path = getOperationTargetPath(change.operation),
+              delta = reviewDelta(review, [change]);
+            return h.li
+              .key(change.id)
+              .children(
+                h.span
+                  .class('rw-file')
+                  .attr('title', path)
+                  .children(
+                    fileIcon(h, path),
+                    h.span.class('truncate').children(path)
+                  ),
+                h.small('+' + delta.addedLines + ' -' + delta.removedLines)
+              );
+          })
+        ),
+      ]
+    );
+}
+
 export function Sidebar(h: H, m: AppModel) {
+  const edit = closedLoop(m);
   const selected = new Set(m.selectedFilePaths),
     lite = new Set(m.skeletonFilePaths),
     expanded = new Set(m.expanded);
@@ -68,10 +152,11 @@ export function Sidebar(h: H, m: AppModel) {
       .class('rw-tree-row' + (m.activeFilePath === path ? ' active' : ''))
       .style({ '--depth': String(depth) })
       .children(
-        h.input
-          .attrs({ type: 'checkbox', 'aria-label': 'Select ' + name })
-          .checked(chosen)
-          .on('change', M.ToggleFile({ path })),
+        !edit &&
+          h.input
+            .attrs({ type: 'checkbox', 'aria-label': 'Select ' + name })
+            .checked(chosen)
+            .on('change', M.ToggleFile({ path })),
         h.button
           .class('rw-file')
           .attr('title', relative(m, path))
@@ -84,7 +169,8 @@ export function Sidebar(h: H, m: AppModel) {
           ),
         // The tree marks only the exception. Full is the default and the
         // mode switch itself lives with the token cost in Selected files.
-        chosen &&
+        !edit &&
+          chosen &&
           lite.has(path) &&
           h.button
             .class('rw-file-mode')
@@ -112,21 +198,22 @@ export function Sidebar(h: H, m: AppModel) {
           .class('rw-tree-row')
           .style({ '--depth': String(depth) })
           .children(
-            h.input
-              .attrs({
-                type: 'checkbox',
-                'aria-label': 'Select folder ' + name,
-                'aria-checked':
-                  count && count < total
-                    ? 'mixed'
-                    : count && count === total
-                      ? 'true'
-                      : 'false',
-              })
-              .disabled(!total)
-              .checked(!!count && count === total)
-              .class(count && count < total ? 'partial' : '')
-              .on('change', M.ToggleFolderFiles({ path })),
+            !edit &&
+              h.input
+                .attrs({
+                  type: 'checkbox',
+                  'aria-label': 'Select folder ' + name,
+                  'aria-checked':
+                    count && count < total
+                      ? 'mixed'
+                      : count && count === total
+                        ? 'true'
+                        : 'false',
+                })
+                .disabled(!total)
+                .checked(!!count && count === total)
+                .class(count && count < total ? 'partial' : '')
+                .on('change', M.ToggleFolderFiles({ path })),
             h.button
               .class('rw-file rw-dir')
               .attrs({ title: name, 'aria-expanded': open ? 'true' : 'false' })
@@ -142,33 +229,38 @@ export function Sidebar(h: H, m: AppModel) {
     });
   }
   const rows =
-    query || m.selectedOnly
+    query || (m.selectedOnly && !edit)
       ? m.files
           .filter(
             path =>
-              (!m.selectedOnly || selected.has(path)) &&
+              (edit || !m.selectedOnly || selected.has(path)) &&
               relative(m, path).toLowerCase().includes(query)
           )
           .map(path => fileRow(path, 0, true))
       : tree(m.fileTree?.children ?? [], 0);
   return h.aside
     .class('rw-explorer')
-    .attr('aria-label', 'Files & context')
+    .attrs({
+      'aria-label': edit ? 'Files' : 'Files & context',
+      'data-mode': edit ? 'edit' : 'select',
+    })
     .style({ '--explorer-size': m.rightRailWidth + 'px' })
     .children(
       h.div.class('rw-side-head').children(
         icon(h, Files),
         !rightDrawer(m) && h.strong('Files'),
         h.span.class('grow'),
-        h.button
-          .attrs({
-            'aria-pressed': m.selectedOnly ? 'true' : 'false',
-            title: 'Show selected files only',
-          })
-          .disabled(!selected.size)
-          .on('click', M.ToggleSelectedOnly())
-          .children(icon(h, ListFilter, 14), 'Selected ' + selected.size)
+        !edit &&
+          h.button
+            .attrs({
+              'aria-pressed': m.selectedOnly ? 'true' : 'false',
+              title: 'Show selected files only',
+            })
+            .disabled(!selected.size)
+            .on('click', M.ToggleSelectedOnly())
+            .children(icon(h, ListFilter, 14), 'Selected ' + selected.size)
       ),
+      edit && RunFiles(h, m),
       h.div
         .class('rw-filter')
         .children(
@@ -197,7 +289,7 @@ export function Sidebar(h: H, m: AppModel) {
                       : 'No files in this repository'
                 )
         ),
-      SelectedFiles(h, m),
+      !edit && SelectedFiles(h, m),
       !rightDrawer(m) && splitter(h, 'explorer'),
       h.div
         .class('rw-related')
@@ -213,7 +305,7 @@ export function Sidebar(h: H, m: AppModel) {
           ),
           button(h, 'Signals', M.SetView({ view: 'tarot' }), Activity).attr(
             'title',
-            'Hotspots and heavily linked files in this repository, each with a ready task starter.'
+            'Hotspots and heavily linked files in this repository, each with a ready goal.'
           )
         )
     );
@@ -263,7 +355,7 @@ function SelectedFiles(h: H, m: AppModel) {
       h.div.class('rw-picked thin-scrollbar').children(
         !rows.length &&
           h.p(
-            'Check files in the tree, or let Auto-select pick them from your task instructions.'
+            'Check files in the tree, or let Auto-select pick them from your question.'
           ),
         rows.map(({ name, path, tokens, saved, outline }) => {
           const base = basename(path),
@@ -344,13 +436,14 @@ function SelectedFiles(h: H, m: AppModel) {
           m.contextBusy || m.contextPending
         ).attr(
           'title',
-          'Pick files from your task instructions: full files to edit, outlines for reference.'
+          'Pick files from your question: full files where it matters, outlines for reference.'
         )
       )
     );
 }
 export function FileViewer(h: H, m: AppModel) {
-  const path = m.activeFilePath;
+  const path = m.activeFilePath,
+    edit = closedLoop(m);
   const selected = !!path && m.selectedFilePaths.includes(path);
   const language = path ? getLanguageForFilePath(path) : undefined;
   const outline = !!path && selected && m.skeletonFilePaths.includes(path);
@@ -371,20 +464,21 @@ export function FileViewer(h: H, m: AppModel) {
                 .class('truncate grow')
                 .attr('title', path)
                 .children(relative(m, path)),
-              button(
-                h,
-                selected ? 'In context' : 'Add to context',
-                M.ToggleFile({ path }),
-                selected ? Check : Plus,
-                'ghost',
-                false,
-                { pressed: selected }
-              ).attr(
-                'title',
-                selected ? 'Remove from context' : 'Add to context'
-              ),
-              selected && sendMode(h, path, outline),
-              iconButton(h, 'Close file', M.CloseFile()),
+              !edit &&
+                button(
+                  h,
+                  selected ? 'In context' : 'Add to context',
+                  M.ToggleFile({ path }),
+                  selected ? Check : Plus,
+                  'ghost',
+                  false,
+                  { pressed: selected }
+                ).attr(
+                  'title',
+                  selected ? 'Remove from context' : 'Add to context'
+                ),
+              !edit && selected && sendMode(h, path, outline),
+              button(h, 'Back to task', M.CloseFile(), undefined, 'outline'),
             ]
           : h.strong('File preview')
       ),

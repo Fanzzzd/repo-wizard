@@ -3,21 +3,18 @@ import {
   ThemeName,
   ViewMode,
   type AppModel,
+  type HarnessVerification,
   type ReviewSessionState,
   type ReviewItems,
-  type Slot,
-  type SubmittedComparison,
 } from '../app/types';
 import {
-  contestant,
   initialModel,
   compareReviewChanges,
   getOperationTargetPath,
-  mergedOperations,
+  reviewDelta,
   validateReviewItems,
 } from '../app/state/domain';
 import type {
-  ArenaAnalysis,
   FileNode,
   RepoConstellation,
   ReviewChange,
@@ -25,177 +22,103 @@ import type {
 } from '../types';
 import { estimateTokens } from './token_estimator';
 import { localTree, makeThread, snapshot } from '../app/state/threads';
-import { DEMO_ROOT } from './demo_sentinel';
+import { DEMO_ROOT, SAMPLE_NAME } from './demo_sentinel';
+// One source of truth, shared with `rw tui --demo`: the sample project, the
+// prepared agent reply, and the run the real binary recorded from them.
+import change from '../../samples/shop-app/change.md?raw';
+import run from '../../samples/shop-app/run.json';
 export { DEMO_ROOT } from './demo_sentinel';
 
-const taskText =
-  'Retry a webhook once on 504. Reuse the idempotency key on retries and queue redelivery. Keep 503 handling. Add a test.';
-const deliver = 'src/deliver.js',
-  retry = 'src/retry.js',
-  test = 'test/deliver.test.js';
-const targets = [deliver, test, retry];
-const adr = 'evo/decisions/ADR-004-idempotency.md';
+const PROJECT = '../../samples/shop-app/project/';
 const full = (path: string) => DEMO_ROOT + '/' + path;
 const relative = (path: string) =>
   path.startsWith(DEMO_ROOT + '/') ? path.slice(DEMO_ROOT.length + 1) : path;
-export const DEMO_FILES: Readonly<Record<string, string>> = {
-  'package.json':
-    '{"name":"outbox","private":true,"type":"module","scripts":{"test":"node --test"}}\n',
-  'README.md': `# outbox
 
-Run node --test with Node 22 or later. The sender retries a 503 once.
-A gateway timeout can arrive after the receiver has already acted.
-The receiver deduplicates by endpoint and Idempotency-Key.
-Each event ID names one immutable event, including on queue redelivery.
-`,
-  [deliver]: `import { shouldRetry } from './retry.js';
+export const DEMO_FILES: Readonly<Record<string, string>> = Object.fromEntries(
+  Object.entries(
+    import.meta.glob<string>('../../samples/shop-app/project/**/*', {
+      query: '?raw',
+      import: 'default',
+      eager: true,
+    })
+  )
+    .map(([path, text]) => [path.slice(PROJECT.length), text] as const)
+    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+);
 
-export async function deliver(event, post) {
-  const body = JSON.stringify(event);
+/** The recorded run, as the real `rw` binary wrote it. */
+export const SAMPLE_RUN = run;
+/** The four sample tasks. The first one carries the recorded run. */
+export const SAMPLE_TASKS = [
+  {
+    id: 'sample-discount',
+    title: '10% off orders over $100',
+    goal: 'Give customers 10% off when their order is over $100.',
+  },
+  {
+    id: 'sample-shipping',
+    title: 'Free shipping over $50',
+    goal: 'Make shipping free when the order is over $50.',
+  },
+  {
+    id: 'sample-decimals',
+    title: 'Show prices with two decimals',
+    goal: 'Show every price with two decimals, like $12.50.',
+  },
+  {
+    id: 'sample-empty-cart',
+    title: 'Fix total for an empty cart',
+    goal: 'Return a total of zero for an empty cart.',
+  },
+] as const;
+const [HERO] = SAMPLE_TASKS;
 
-  for (let attempt = 1; ; attempt++) {
-    const response = await post({
-      headers: {
-        'Content-Type': 'application/json',
-        'Idempotency-Key': crypto.randomUUID(),
-      },
-      body,
-    });
-
-    if (response.ok) return response;
-    if (!shouldRetry(response.status, attempt)) {
-      throw new Error(\`HTTP \${response.status}\`);
+/**
+ * Applies the prepared reply (MODIFY plus SEARCH/REPLACE blocks) to the
+ * sample files. Every count on screen derives from this result.
+ */
+export function sampleChange(): typeof ReviewItems.Type {
+  const items = [];
+  const blocks = /^MODIFY[ \t]+([^\n]+)\n```[^\n]*\n([\s\S]*?)^```[ \t]*$/gm;
+  for (const block of change.replaceAll('\r\n', '\n').matchAll(blocks)) {
+    const filePath = block[1].trim();
+    if (!Object.hasOwn(DEMO_FILES, filePath))
+      throw Error('The sample change names an unknown file: ' + filePath);
+    let content = DEMO_FILES[filePath];
+    const hunks =
+      /<<<<<<< SEARCH\n([\s\S]*?)=======\n([\s\S]*?)>>>>>>> REPLACE\n?/g;
+    for (const [, search, replace] of block[2].matchAll(hunks)) {
+      if (!content.includes(search))
+        throw Error('The sample change does not match ' + filePath);
+      content = content.replace(search, () => replace);
     }
-  }
-}
-`,
-  [retry]: `export function shouldRetry(status, attempt) {
-  return attempt < 2 && status === 503;
-}
-`,
-  [test]: `import test from 'node:test';
-import assert from 'node:assert/strict';
-import { deliver } from '../src/deliver.js';
-
-const event = {
-  id: 'evt_41', type: 'order.sent',
-};
-
-test('rejects a bad request', async () => {
-  const post = async () =>
-    new Response(null, { status: 400 });
-  await assert.rejects(
-    deliver(event, post), /HTTP 400/
-  );
-});
-`,
-  'test/retry.test.js': `import test from 'node:test';
-import assert from 'node:assert/strict';
-import { shouldRetry } from '../src/retry.js';
-
-test('retries 503 only once', () => {
-  assert.equal(shouldRetry(503, 1), true);
-  assert.equal(shouldRetry(503, 2), false);
-});
-
-test('never retries 400', () => {
-  assert.equal(shouldRetry(400, 1), false);
-});
-`,
-  'docs/delivery.md': `# Queue redelivery
-
-A worker can stop before acknowledging a delivery. The queue can send
-the same event to a new worker. Reuse the original event ID as the key.
-Test this by calling deliver twice with copies of the same event.
-`,
-  [adr]: `# ADR-004 · Idempotency keys
-
-Accepted. Scope keys by endpoint. One event ID always identifies the
-same payload. A fresh UUID per deliver call cannot survive redelivery.
-`,
-};
-
-const tests = {
-  A: `test('retries a gateway timeout', async () => {
-  const codes = [504, 204];
-  const post = async () =>
-    new Response(null, {
-      status: codes.shift() ?? 400,
+    items.push({
+      sourceModel: 'Sample agent',
+      operation: {
+        type: 'modify' as const,
+        filePath,
+        content,
+        isNewFile: false,
+      },
     });
-  const result = await deliver(event, post);
-  assert.equal(result.status, 204);
-});
-`,
-  B: `test('reuses the key after a 504', async () => {
-  const keys = [];
-  const post = async ({ headers }) => {
-    keys.push(headers['Idempotency-Key']);
-    const status =
-      keys.length === 1 ? 504 : 204;
-    return new Response(null, { status });
-  };
-  await deliver(event, post);
-  assert.equal(keys.length, 2);
-  assert.ok(keys[0]);
-  assert.equal(keys[1], keys[0]);
-});
-`,
-};
-
-function replaceOnce(text: string, match: string, replacement: string) {
-  const parts = text.split(match);
-  if (parts.length !== 2)
-    throw Error('Expected exactly one occurrence of ' + match);
-  return parts.join(replacement);
+  }
+  return items;
 }
 
-function proposal(slot: keyof typeof tests) {
-  const key = slot === 'A' ? 'event.id' : 'crypto.randomUUID()';
-  const sender = replaceOnce(
-    replaceOnce(
-      DEMO_FILES[deliver],
-      "'Idempotency-Key': crypto.randomUUID(),",
-      "'Idempotency-Key': key,"
-    ),
-    '  for (let attempt',
-    '  const key = ' + key + ';\n\n  for (let attempt'
-  );
-  const policy = replaceOnce(
-    DEMO_FILES[retry],
-    'status === 503',
-    '[503, 504].includes(status)'
-  );
-  const content = [sender, DEMO_FILES[test] + '\n' + tests[slot], policy];
-  const operations = targets.map((filePath, i) => ({
-    type: 'modify' as const,
-    filePath,
-    isNewFile: false,
-    content: content[i],
-  }));
-  const appended = (text: string) => text.split('\n').length - 1;
-  const totalRemovedLines = 2; // The request header and the retry condition.
-  const analysis: ArenaAnalysis = {
-    operations,
-    fileCount: operations.length,
-    totalRemovedLines,
-    totalAddedLines:
-      totalRemovedLines +
-      operations.reduce(
-        (sum, op) =>
-          sum + appended(op.content) - appended(DEMO_FILES[op.filePath]),
-        0
-      ),
-    avgConfidence: 0,
-    fuzzyHunkFiles: 0,
-    errors: [],
-    warnings: [],
-  };
+/** The verdict of the recorded run. The browser replays it and runs nothing. */
+export function recordedVerdict(): HarnessVerification {
   return {
-    ...contestant(slot, 'Proposal ' + slot),
-    analysis,
-    rawMarkdown: operations
-      .map(op => '## ' + op.filePath + '\n```js\n' + op.content + '```\n')
-      .join('\n'),
+    checked: run.check.executed,
+    verified: run.check.executed && run.check.exit_code === 0,
+    verifyCmd: run.check.command,
+    verifyMs: 0,
+    turns: run.turns,
+    maxTurns: run.max_turns,
+    promptTokens: 0,
+    skeletonTokensSaved: 0,
+    compactOutput: '',
+    packed: run.packed,
+    settledAt: 0,
   };
 }
 
@@ -219,7 +142,7 @@ export function skeletonizeDemoFile(path: string) {
 
 export function demoTree() {
   const root: FileNode = {
-    name: 'outbox',
+    name: SAMPLE_NAME,
     path: DEMO_ROOT,
     isDirectory: true,
     children: [],
@@ -350,23 +273,16 @@ export const demoHistory = {
   forgottenTombs: [],
 };
 export const demoEvo = {
-  enabled: true,
-  profile: 'outbox',
-  counts: { decision: 1 },
-  records: [
-    {
-      id: 'ADR-004',
-      kind: 'decision',
-      title: 'Idempotency keys',
-      status: 'Accepted',
-      relativePath: adr,
-    },
-  ],
+  enabled: false,
+  profile: SAMPLE_NAME,
+  counts: {},
+  records: [],
 };
 
+/** Stages a change over the in-memory sample files. Nothing is written. */
 export function stageDemoReview(
   items: typeof ReviewItems.Type,
-  comparisonGeneration: number | null
+  verdict: HarnessVerification | null = null
 ): ReviewSessionState {
   validateReviewItems(items);
   const changes: ReviewChange[] = items.map((item, i) => ({
@@ -385,8 +301,7 @@ export function stageDemoReview(
     return [c.id, text] as const;
   });
   return {
-    origin: comparisonGeneration === null ? 'task' : 'compare',
-    comparisonGeneration,
+    origin: 'task',
     backupId: 'demo-backup',
     changes,
     originals,
@@ -395,37 +310,46 @@ export function stageDemoReview(
     sideBySide: true,
     error: null,
     errorChangeId: null,
+    harnessVerification: verdict,
   };
 }
 
-const aliases = new Map([
-  ['src-tauri/src/harness.rs', deliver],
-  ['src/app/state/turns.ts', test],
-]);
-function comparePath(path: string) {
-  const resolved = aliases.get(path) ?? path;
-  return targets.includes(resolved) ? resolved : deliver;
+/**
+ * Run in the sample: the recorded result for the recorded goal, or nothing.
+ * No progress is faked and no other goal gets a made-up answer.
+ */
+export function sampleRun(instructions: string): ReviewSessionState | null {
+  return instructions.trim() === HERO.goal
+    ? stageDemoReview(sampleChange(), recordedVerdict())
+    : null;
 }
+
+const states = ['draft', 'ready', 'applied', 'diff', 'running'] as const;
+type SampleState = (typeof states)[number];
 interface DemoUrlOverrides {
   demo: boolean;
   view?: ViewMode;
+  state?: SampleState;
   theme?: ThemeName;
   dark?: boolean;
   file?: string;
   lens?: AppModel['lens'];
-  compare?: string;
 }
 export function parseDemoUrlParams(search: string): DemoUrlOverrides {
   const params = new URLSearchParams(search);
   const view = params.get('view'),
+    state = states.find(s => s === params.get('state')),
     theme = params.get('theme'),
     scheme = params.get('scheme'),
     lens = params.get('lens'),
-    file = params.get('file'),
-    compare = params.get('compare');
+    file = params.get('file');
+  // The running fixture is for QA only and never a public capture.
+  const allowed = state !== 'running' || params.get('qa') === '1';
   return {
     demo: ['1', 'true'].includes(params.get('demo') ?? ''),
-    ...(S.is(ViewMode)(view) ? { view } : {}),
+    // Unknown views, including the removed arena, fall back to the task.
+    ...(S.is(ViewMode)(view) && view !== 'review' ? { view } : {}),
+    ...(state && allowed ? { state } : {}),
     ...(S.is(ThemeName)(theme) ? { theme } : {}),
     ...(scheme === 'light' || scheme === 'dark'
       ? { dark: scheme === 'dark' }
@@ -434,75 +358,69 @@ export function parseDemoUrlParams(search: string): DemoUrlOverrides {
       ? { lens }
       : {}),
     ...(file && Object.hasOwn(DEMO_FILES, file) ? { file } : {}),
-    ...(compare ? { compare: comparePath(compare) } : {}),
   };
 }
 
 export function createDemoWorkspacePatch(
   options: Partial<DemoUrlOverrides> = {}
 ): Partial<AppModel> {
-  const {
-    view = 'arena',
-    theme,
-    dark,
-    lens,
-    file = view === 'workspace' ? deliver : undefined,
-  } = options;
-  const selected = [deliver, retry, test];
-  const selectedWinners: [string, Slot][] =
-    view === 'review'
-      ? [
-          [deliver, 'A'],
-          [test, 'B'],
-          [retry, 'A'],
-        ]
-      : [];
-  const submittedComparison: SubmittedComparison = {
-    taskText,
-    generation: 1,
-    slots: [proposal('A'), proposal('B')],
-    selectedWinners,
-  };
-  const path = comparePath(options.compare ?? deliver);
+  const { state = 'ready', theme, dark, lens, file } = options;
+  const view: ViewMode =
+    state === 'diff' ? 'review' : (options.view ?? 'workspace');
+  const staged =
+    state === 'ready' || state === 'diff' || state === 'applied'
+      ? stageDemoReview(sampleChange(), recordedVerdict())
+      : null;
+  const review =
+    staged && state === 'applied'
+      ? {
+          ...staged,
+          changes: staged.changes.map(c => ({
+            ...c,
+            status: 'applied' as const,
+          })),
+        }
+      : staged;
   const patch: Partial<AppModel> = {
     rootPath: DEMO_ROOT,
     projectRoot: DEMO_ROOT,
     view,
     fileTree: demoTree(),
     files: Object.keys(DEMO_FILES).map(full),
-    expanded: ['src', 'test', 'docs', 'evo', 'evo/decisions'].map(full),
-    selectedFilePaths: selected.map(full),
+    expanded: ['src', 'test', 'docs'].map(full),
+    selectedFilePaths: [],
     skeletonFilePaths: [],
-    context: selected.map(path => {
-      const content = DEMO_FILES[path],
-        tokens = estimateTokens(content);
-      return {
-        path,
-        content,
-        tokens,
-        originalTokens: tokens,
-        isSkeleton: false,
-      };
-    }),
-    instructions: taskText,
+    context: [],
+    instructions: HERO.goal,
     composerMode: 'edit',
-    taskMode: 'compare',
-    enabledMetaPromptIds: ['starter-tree', 'starter-reviewer'],
-    autoVerify: false,
-    verifyCmd: '',
+    taskMode: 'single',
+    autoVerify: true,
+    verifyCmd: run.check.command,
+    maxTurns: run.max_turns,
     constellation: demoGraph(),
     archaeology: demoHistory,
     evo: demoEvo,
-    submittedComparison,
-    arenaComparePath: path,
-    arenaCompareModels: path === retry ? null : ['A', 'B'],
-    review:
-      view === 'review'
-        ? stageDemoReview(
-            mergedOperations({ submittedComparison }),
-            submittedComparison.generation
-          )
-        : null,
+    review,
+    ...(state === 'running'
+      ? {
+          // QA fixture: a frozen frame of a run in its check step.
+          preparing: 'harness' as const,
+          harness: {
+            stage: 'verify' as const,
+            turn: run.turns,
+            maxTurns: run.max_turns,
+            files: run.packed.length,
+            skeletonFiles: run.packed.filter(f => f.mode === 'skeleton').length,
+            packed: run.packed,
+            promptTokens: 0,
+            skeletonTokensSaved: 0,
+            command: run.check.command,
+            repairStage: null,
+            diagnostic: '',
+            verified: null,
+          },
+        }
+      : {}),
     ...(file && Object.hasOwn(DEMO_FILES, file)
       ? {
           activeFilePath: full(file),
@@ -516,112 +434,76 @@ export function createDemoWorkspacePatch(
   };
   const sample = { ...initialModel(), ...patch };
   const main = localTree(DEMO_ROOT);
-  const fix = localTree(
-    full('worktrees/fix-webhook-504'),
-    'wt/fix-webhook-504',
+  const shipping = localTree(
+    full('worktrees/free-shipping'),
+    'wt/free-shipping',
     true
   );
-  const jitter = localTree(
-    full('worktrees/backoff-jitter'),
-    'wt/backoff-jitter',
-    true
-  );
-  const first = makeThread(sample, fix, 'Retry webhook on 504', 'sample-retry');
-  function draft(
-    title: string,
-    instructions: string,
-    paths: string[],
-    tree: typeof main,
-    id: string,
-    focus = paths[0]
-  ) {
+  const [, second, third, fourth] = SAMPLE_TASKS;
+  const hero = makeThread(sample, main, HERO.title, HERO.id);
+  function draft(task: (typeof SAMPLE_TASKS)[number], tree: typeof main) {
     const model = {
       ...initialModel(),
       rootPath: DEMO_ROOT,
       projectRoot: DEMO_ROOT,
       expanded: sample.expanded,
-      autoVerify: false,
-      instructions,
-      selectedFilePaths: paths.map(full),
-      activeFilePath: full(focus),
-      content: DEMO_FILES[focus],
-      context: paths.map(path => {
-        const content = DEMO_FILES[path],
-          tokens = estimateTokens(content);
-        return {
-          path,
-          content,
-          tokens,
-          originalTokens: tokens,
-          isSkeleton: false,
-        };
-      }),
+      autoVerify: true,
+      verifyCmd: run.check.command,
+      instructions: task.goal,
     };
-    return snapshot(model, makeThread(model, tree, title, id));
+    return snapshot(model, makeThread(model, tree, task.title, task.id));
   }
-  const second = draft(
-    'Add jitter to 503 backoff',
-    'Add bounded exponential backoff with jitter on 503 responses and cover it in retry.test.js.',
-    [retry, 'test/retry.test.js'],
-    jitter,
-    'sample-jitter'
-  );
-  const third = draft(
-    'Reject malformed event IDs',
-    'Validate non-empty event.id before dispatching a webhook request.',
-    [deliver, test],
-    main,
-    'sample-validate',
-    test
-  );
-  const fourth = draft(
-    'Drop stale retry headers',
-    'Clear retry headers after a successful delivery.',
-    [deliver, test],
-    main,
-    'sample-headers'
-  );
+  const done = (
+    task: (typeof SAMPLE_TASKS)[number],
+    touchedFiles: string[],
+    addedLines: number,
+    removedLines: number
+  ) => {
+    const thread = draft(task, main);
+    return {
+      ...thread,
+      rounds: [
+        {
+          ...thread.rounds[0],
+          status: 'applied' as const,
+          summary: 'Applied ' + touchedFiles.length + ' file',
+          touchedFiles,
+          addedLines,
+          removedLines,
+        },
+      ],
+    };
+  };
   const now = Date.now();
   return {
     ...patch,
-    worktrees: [main, fix, jitter],
-    activeThreadId: first.id,
+    worktrees: [main, shipping],
+    activeThreadId: hero.id,
     threads: [
-      snapshot(sample, first),
-      { ...second, createdAt: now - 120000, updatedAt: now - 120000 },
+      snapshot(sample, hero),
       {
-        ...third,
-        createdAt: now - 7200000,
-        updatedAt: now - 3600000,
-        rounds: [
-          {
-            ...third.rounds[0],
-            status: 'applied',
-            summary: 'Validated event IDs before dispatch',
-            touchedFiles: [deliver, test],
-            addedLines: 8,
-          },
-        ],
+        ...draft(second, shipping),
+        createdAt: now - 120000,
+        updatedAt: now - 120000,
       },
       {
-        ...fourth,
+        ...done(third, ['src/format.js'], 1, 1),
+        createdAt: now - 7200000,
+        updatedAt: now - 3600000,
+      },
+      {
+        ...done(fourth, ['src/cart.js'], 1, 1),
         createdAt: now - 14400000,
         updatedAt: now - 10800000,
         settled: true,
-        rounds: [
-          {
-            ...fourth.rounds[0],
-            status: 'applied',
-            summary: 'Removed stale headers after delivery',
-            touchedFiles: [deliver, test],
-            addedLines: 5,
-            removedLines: 2,
-          },
-        ],
       },
     ],
   };
 }
+
+/** Lines the sample change adds and removes, derived from the fixture. */
+export const sampleDelta = () =>
+  reviewDelta(stageDemoReview(sampleChange(), recordedVerdict()));
 
 // Browser samples deliberately accept only whole-file edits to known fixtures.
 // Real repositories always use the Rust parser and its backup service.
@@ -650,34 +532,6 @@ export function sampleResponse(markdown: string, sourceModel: string) {
     end = match.index + match[0].length;
   }
   if (input.slice(end).trim() || !items.length)
-    throw Error(
-      'The sample accepts REWRITE path and a fenced code block. Try the example response.'
-    );
+    throw Error('The sample accepts REWRITE path and a fenced code block.');
   return items;
-}
-
-// Like the sample review, this only accepts whole-file replacements of known
-// fixtures. Count each replacement as the removal and insertion of a file.
-export function analyzeSampleResponse(
-  markdown: string,
-  id: string
-): ArenaAnalysis {
-  const items = sampleResponse(markdown, id);
-  validateReviewItems(items);
-  const operations = items.map(item => item.operation);
-  const lines = (s: string) =>
-    s ? s.replace(/\n$/, '').split('\n').length : 0;
-  return {
-    operations,
-    fileCount: operations.length,
-    totalAddedLines: operations.reduce((n, o) => n + lines(o.content), 0),
-    totalRemovedLines: operations.reduce(
-      (n, o) => n + lines(DEMO_FILES[o.filePath]),
-      0
-    ),
-    avgConfidence: 0,
-    fuzzyHunkFiles: 0,
-    errors: [],
-    warnings: [],
-  };
 }

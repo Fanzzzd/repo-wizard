@@ -1,0 +1,826 @@
+/* The center column: the task on top, the docked terminal under it. */
+.rw-center {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+.rw-canvas {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+.rw-canvas > * {
+  flex: 1;
+  min-height: 0;
+}
+
+/* The header: project on the left, four controls on the right. */
+.rw-shell {
+  grid-template-rows: 48px minmax(0, 1fr);
+}
+.rw-top-mid {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  justify-content: center;
+  min-width: 0;
+}
+.rw-top-title {
+  display: none;
+  min-width: 0;
+  font-size: 14px;
+  letter-spacing: -0.15px;
+}
+.rw-term-toggle {
+  position: relative;
+}
+.rw-alive {
+  width: 6px;
+  height: 6px;
+  flex: none;
+  border-radius: 50%;
+  background: var(--brand);
+}
+.rw-start-kind {
+  font-size: 16px;
+  font-weight: 550;
+  letter-spacing: -0.2px;
+  color: var(--foreground);
+}
+
+/* The task sheet: one column, 680 wide. The goal, the steps, the outcome. */
+.rw-workbench:not(.rw-file-open) {
+  overflow-y: auto;
+  scrollbar-gutter: stable both-edges;
+}
+.rw-task-sheet {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  gap: 20px;
+  width: 100%;
+  max-width: 704px;
+  margin-inline: auto;
+  padding: 40px 12px 40px;
+}
+.rw-task-head {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  min-width: 0;
+  margin-bottom: -4px;
+}
+.rw-task-head h1 {
+  min-width: 0;
+  font-size: 20px;
+  font-weight: 600;
+  line-height: 28px;
+  letter-spacing: -0.35px;
+}
+.rw-task-where {
+  flex: none;
+  max-width: 45%;
+  overflow: hidden;
+  font: 400 13px/20px var(--font-mono);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--muted-foreground);
+}
+.rw-task-repo {
+  display: none;
+}
+.rw-qa {
+  border: 1px dashed var(--border);
+  background: transparent;
+}
+.rw-goal {
+  min-height: 96px;
+  max-height: 40vh;
+  padding: 10px 12px;
+  border-radius: 8px;
+  font-size: 15px;
+  line-height: 24px;
+  field-sizing: content;
+}
+.rw-goal-text {
+  font-size: 15px;
+  line-height: 24px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+.rw-plan,
+.rw-last,
+.rw-held,
+.rw-note,
+.rw-working,
+.rw-checking,
+.rw-card-sub {
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--text-secondary);
+  overflow-wrap: anywhere;
+}
+.rw-plan {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0 6px;
+}
+.rw-held {
+  color: var(--foreground);
+}
+.rw-plan .rw-menu-trigger,
+.rw-card-actions .rw-menu-trigger {
+  min-width: 0;
+  min-height: 20px;
+  padding: 0;
+  font-size: 13px;
+  color: var(--brand);
+}
+.rw-plan .rw-menu-trigger:hover,
+.rw-card-actions .rw-menu-trigger:hover,
+.rw-link:hover:not(:disabled) {
+  background: transparent;
+  color: var(--brand);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.rw-link {
+  display: inline;
+  padding: 0;
+  border-radius: 4px;
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--brand);
+}
+.rw-link:disabled {
+  color: var(--muted-foreground);
+}
+
+/* Read, Edit, Check, Result: a receipt row once settled, a list while it runs. */
+.rw-steps {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 20px;
+  font-size: 13px;
+  line-height: 20px;
+}
+.rw-steps li {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.rw-step-mark {
+  display: flex;
+  flex: none;
+  color: var(--text-secondary);
+}
+.rw-step-name {
+  font-weight: 500;
+}
+.rw-step-fact,
+.rw-step-time,
+.rw-mono {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.rw-step-fact,
+.rw-step-time {
+  color: var(--text-secondary);
+}
+.rw-steps
+  li:is([data-state='pending'], [data-state='skipped'])
+  :is(.rw-step-mark, .rw-step-name) {
+  font-weight: 400;
+  color: var(--muted-foreground);
+}
+.rw-steps li[data-state='active'] :is(.rw-step-mark, .rw-step-name) {
+  color: var(--brand);
+}
+.rw-steps[data-layout='list'] {
+  flex-direction: column;
+  flex-wrap: nowrap;
+  gap: 0;
+  padding: 6px 0;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--card);
+}
+.rw-steps[data-layout='list'] li {
+  min-height: 36px;
+  padding-inline: 20px;
+  gap: 10px;
+}
+.rw-steps[data-layout='list'] .rw-step-name {
+  width: 52px;
+  flex: none;
+}
+.rw-steps[data-layout='list'] .rw-step-fact {
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.rw-steps[data-layout='list'] .rw-step-time {
+  margin-left: auto;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .rw-steps li[data-state='active'] .rw-step-mark svg {
+    animation: sheet-turn 1s linear infinite;
+  }
+}
+@keyframes sheet-turn {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+/* The outcome card. Borders only: one surface, one status colour on the icon. */
+.rw-card {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 20px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--card);
+}
+.rw-card-title {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  min-width: 0;
+}
+.rw-card-title h2 {
+  min-width: 0;
+  font-size: 17px;
+  font-weight: 600;
+  line-height: 24px;
+  letter-spacing: -0.25px;
+  overflow-wrap: anywhere;
+}
+.rw-card-icon {
+  display: flex;
+  align-items: center;
+  flex: none;
+  height: 24px;
+  color: var(--muted-foreground);
+}
+.rw-card[data-tone='success'] .rw-card-icon {
+  color: var(--success);
+}
+.rw-card[data-tone='warning'] .rw-card-icon {
+  color: var(--warning);
+}
+.rw-card[data-tone='danger'] .rw-card-icon {
+  color: var(--destructive);
+}
+.rw-card-sub,
+.rw-card-files,
+.rw-facts {
+  padding-left: 26px;
+}
+.rw-card-sub {
+  margin-top: -8px;
+}
+.rw-card-files {
+  font: 400 12px/20px var(--font-mono);
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+.rw-facts {
+  display: grid;
+  gap: 4px;
+  font-size: 13px;
+  line-height: 20px;
+}
+.rw-facts > div {
+  display: grid;
+  grid-template-columns: 72px minmax(0, 1fr);
+  gap: 8px;
+}
+.rw-facts dt {
+  color: var(--muted-foreground);
+}
+.rw-facts dd {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 0 12px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.rw-diagnostic,
+.rw-more pre {
+  max-height: 264px;
+  overflow: auto;
+  border-radius: 6px;
+  background: var(--background);
+  font: 400 12px/18px var(--font-mono);
+  user-select: text;
+}
+.rw-diagnostic pre,
+.rw-more pre {
+  padding: 10px 12px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.rw-diagnostic summary {
+  display: block;
+  list-style: none;
+}
+.rw-diagnostic summary::-webkit-details-marker {
+  display: none;
+}
+.rw-diagnostic summary span {
+  display: block;
+  padding: 0 12px 8px;
+  font: 400 12px/18px var(--font-sans);
+  color: var(--brand);
+}
+.rw-diagnostic[open] summary pre,
+.rw-diagnostic[open] .rw-closed,
+.rw-diagnostic:not([open]) .rw-open {
+  display: none;
+}
+.rw-diagnostic[open] .rw-open {
+  padding-top: 8px;
+}
+.rw-more {
+  font-size: 13px;
+  line-height: 20px;
+}
+.rw-more summary {
+  width: fit-content;
+  color: var(--text-secondary);
+}
+.rw-more pre {
+  margin-top: 8px;
+}
+.rw-checking {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0 4px;
+}
+.rw-checking .rw-link {
+  margin-left: 8px;
+}
+.rw-card-actions,
+.rw-task-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-width: 0;
+}
+.rw-card-actions {
+  margin-top: 2px;
+}
+.rw-card-actions > .rw-link,
+.rw-task-actions > .rw-link,
+.rw-card-actions > .flex {
+  margin-left: 8px;
+}
+.rw-card-actions > button:not(.rw-link),
+.rw-task-actions > button:not(.rw-link) {
+  min-width: 84px;
+}
+
+/* Run and its caret share one control. */
+.rw-split {
+  display: inline-flex;
+  align-items: stretch;
+}
+.rw-split > button {
+  gap: 8px;
+  padding-inline: 14px 10px;
+  border-top-right-radius: 0;
+  border-bottom-right-radius: 0;
+}
+.rw-split > button kbd {
+  border-color: transparent;
+  background: color-mix(in srgb, var(--brand-foreground) 16%, transparent);
+  color: inherit;
+}
+.rw-split .rw-menu-trigger {
+  min-width: 28px;
+  height: 100%;
+  justify-content: center;
+  padding: 0;
+  border-left: 1px solid
+    color-mix(in srgb, var(--brand-foreground) 28%, transparent);
+  border-radius: 0 6px 6px 0;
+  background: var(--brand);
+  color: var(--brand-foreground);
+}
+.rw-split .rw-menu-trigger:hover {
+  background: color-mix(in srgb, var(--brand) 88%, var(--foreground));
+  color: var(--brand-foreground);
+}
+.rw-split:has(> button:disabled) .rw-menu-trigger {
+  background: color-mix(in srgb, var(--brand) 50%, var(--card));
+}
+.rw-answer {
+  padding-top: 16px;
+  border-top: 1px solid var(--border);
+  font-size: 14px;
+  line-height: 22px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+.rw-rounds {
+  display: grid;
+  gap: 2px;
+}
+.rw-rounds .rw-history {
+  padding: 10px 12px;
+  font-size: 13px;
+  line-height: 20px;
+}
+.rw-legacy-mode {
+  align-self: flex-start;
+}
+
+/* Change…: agent, model, check command and two switches. Nothing else. */
+.rw-popup-change {
+  width: min(320px, 100vw - 24px);
+}
+.rw-set {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 6px;
+}
+.rw-set-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 4px 8px;
+}
+.rw-set-label {
+  grid-column: 1 / -1;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 16px;
+  color: var(--text-secondary);
+}
+.rw-set-row > :nth-child(2):last-child {
+  grid-column: 1 / -1;
+}
+.rw-set .rw-field {
+  padding-block: 6px;
+  font-size: 13px;
+}
+.rw-set input.rw-field {
+  font-family: var(--font-mono);
+}
+.rw-set-switch {
+  padding-inline: 0;
+  font-size: 13px;
+}
+.rw-set-switch:hover {
+  background: transparent;
+}
+.rw-set-switch:disabled {
+  background: transparent;
+  color: var(--muted-foreground);
+}
+.rw-link:disabled {
+  background: transparent;
+}
+.rw-set-note {
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--muted-foreground);
+}
+
+/* Files, in Edit mode: what the harness read, then what changed. */
+.rw-runfiles {
+  flex: none;
+  max-height: 46%;
+  overflow-y: auto;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--border);
+}
+.rw-runfiles .rw-side-head {
+  height: 36px;
+  padding-inline: 14px 12px;
+}
+.rw-runfiles .rw-side-head > strong {
+  font-size: 12px;
+}
+.rw-runfiles li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  min-height: 26px;
+  padding-inline: 14px 12px;
+  font-size: 13px;
+}
+.rw-runfiles .rw-file {
+  min-width: 0;
+  flex: 1;
+  text-align: left;
+}
+.rw-runfiles button.rw-file:hover:not(:disabled) {
+  color: var(--brand);
+}
+.rw-runfiles li > small {
+  flex: none;
+  font-size: 11px;
+}
+.rw-runfiles > p {
+  padding: 2px 14px 6px;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--muted-foreground);
+}
+
+/* The diff inspector's own header. */
+.rw-diff-head {
+  display: flex;
+  align-items: center;
+  flex: none;
+  gap: 12px;
+  min-width: 0;
+  height: 44px;
+  padding-inline: 8px 16px;
+  border-bottom: 1px solid var(--border);
+  background: var(--background);
+}
+.rw-diff-head h1 {
+  flex: none;
+  font-size: 14px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.rw-diff-goal {
+  min-width: 0;
+  flex: 1;
+  font-size: 13px;
+  color: var(--muted-foreground);
+}
+.rw-checks[data-state='recorded'] {
+  color: var(--text-secondary);
+}
+.rw-pre {
+  font: 400 12px/18px var(--font-mono);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
+/* The docked terminal. */
+.rw-term {
+  position: relative;
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  height: clamp(140px, var(--terminal-size, 260px), 60%);
+  min-height: 0;
+  border-top: 1px solid var(--border);
+  background: var(--card);
+}
+.rw-term-split {
+  position: absolute;
+  inset: -3px 0 auto;
+  z-index: 2;
+  height: 6px;
+  cursor: row-resize;
+  touch-action: none;
+}
+.rw-term-split:is(:hover, :focus-visible, :active):after {
+  content: '';
+  position: absolute;
+  inset: 2px 0;
+  background: var(--brand);
+}
+.rw-term-split:focus-visible {
+  outline: none;
+}
+.rw-term-bar {
+  display: flex;
+  align-items: center;
+  flex: none;
+  gap: 2px;
+  min-width: 0;
+  height: 36px;
+  padding-inline: 8px 4px;
+  border-bottom: 1px solid var(--border);
+  --control-size: 26px;
+}
+.rw-term-tabs {
+  display: flex;
+  flex: none;
+  gap: 2px;
+}
+.rw-term-tabs button {
+  height: 26px;
+  padding-inline: 9px;
+  border-radius: 6px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--muted-foreground);
+}
+.rw-term-tabs button:hover {
+  color: var(--foreground);
+}
+.rw-term-tabs button[aria-selected='true'] {
+  background: var(--accent);
+  color: var(--foreground);
+}
+.rw-term-where {
+  min-width: 0;
+  margin-left: 10px;
+  font: 400 11px/18px var(--font-mono);
+  color: var(--muted-foreground);
+}
+.rw-term-state {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  gap: 6px;
+  margin-left: 10px;
+  font-size: 11px;
+  white-space: nowrap;
+  color: var(--muted-foreground);
+}
+.rw-term-state > span {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--muted-foreground) 60%, transparent);
+}
+.rw-term-state[data-state='running'] > span {
+  background: var(--brand);
+}
+.rw-term-bar > button {
+  gap: 5px;
+  padding-inline: 7px;
+  font-size: 12px;
+  font-weight: 450;
+  color: var(--text-secondary);
+}
+.rw-term-bar > button svg {
+  width: 13px;
+  height: 13px;
+}
+.rw-term-body {
+  position: relative;
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+}
+.rw-term-host {
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+  padding: 8px 4px 8px 8px;
+}
+.rw-term-surface {
+  width: 100%;
+  height: 100%;
+}
+.rw-term-line {
+  flex: none;
+  padding: 5px 12px;
+  border-bottom: 1px solid var(--border);
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--text-secondary);
+}
+.rw-term-note {
+  display: flex;
+  align-items: center;
+  flex-direction: column;
+  gap: 10px;
+  margin: auto;
+  padding: 16px;
+  font-size: 13px;
+  line-height: 20px;
+  text-align: center;
+  color: var(--text-secondary);
+}
+
+/* The Files inspector no longer squeezes the sheet below its own width. */
+@container (max-width: 703px) {
+  .rw-task-sheet {
+    padding-top: 28px;
+  }
+}
+
+@media (max-width: 759px) {
+  /* The header carries the task title, so the sheet opens with where it runs. */
+  .rw-top-title {
+    display: block;
+  }
+  .rw-top-mid {
+    justify-content: flex-start;
+    padding-left: 4px;
+  }
+  /* The sample label stays: a recording must say so at every width. */
+  .rw-top .rw-identity > :is(img, .rw-product, .rw-repository),
+  .rw-top .rw-commands {
+    display: none;
+  }
+  .rw-task-sheet {
+    gap: 16px;
+    padding: 16px 16px 24px;
+  }
+  .rw-task-head h1 {
+    display: none;
+  }
+  .rw-task-where {
+    max-width: 100%;
+    font-family: var(--font-sans);
+  }
+  .rw-task-repo {
+    display: inline;
+  }
+  .rw-goal,
+  .rw-goal-text {
+    font-size: 16px;
+  }
+  .rw-steps[data-layout='row'] {
+    gap: 4px 16px;
+  }
+  .rw-card {
+    padding: 16px;
+  }
+  .rw-card-sub,
+  .rw-card-files,
+  .rw-facts {
+    padding-left: 0;
+  }
+  .rw-card-actions,
+  .rw-task-actions {
+    align-items: stretch;
+    flex-direction: column;
+    --control-size: 44px;
+  }
+  .rw-card-actions > button:not(.rw-link),
+  .rw-task-actions > button:not(.rw-link),
+  .rw-split {
+    width: 100%;
+    min-height: 44px;
+  }
+  .rw-split > button {
+    flex: 1;
+  }
+  .rw-split .rw-menu-trigger {
+    min-width: 44px;
+  }
+  .rw-card-actions > .rw-link,
+  .rw-task-actions > .rw-link,
+  .rw-card-actions > .flex {
+    align-self: flex-start;
+    margin-left: 0;
+    min-height: 44px;
+  }
+  /* The terminal is a bottom sheet over the task. It never covers the header. */
+  .rw-term {
+    position: absolute;
+    inset: auto 0 0;
+    z-index: 5;
+    height: 60%;
+    border: 1px solid var(--border);
+    border-bottom: 0;
+    border-radius: 14px 14px 0 0;
+    overflow: hidden;
+  }
+  .rw-term-split {
+    position: static;
+    flex: none;
+    height: 18px;
+  }
+  .rw-term-split:before {
+    content: '';
+    display: block;
+    width: 36px;
+    height: 4px;
+    margin: 7px auto;
+    border-radius: 2px;
+    background: var(--border);
+  }
+  .rw-term-split:after {
+    content: none;
+  }
+  .rw-term-where {
+    display: none;
+  }
+  .rw-diff-goal {
+    display: none;
+  }
+}

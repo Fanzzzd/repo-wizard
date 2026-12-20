@@ -1,11 +1,7 @@
 .rw-top .rw-files-toggle,
 .rw-thread-heading,
 .rw-thread-meta,
-.rw-branch,
-.rw-spec-heading,
-.rw-spec-tools,
-.rw-dispatch,
-.rw-original summary {
+.rw-branch {
   display: flex;
   align-items: center;
   min-width: 0;
@@ -390,288 +386,15 @@
 .rw-total button:first-child:hover {
   text-decoration: underline;
 }
-.rw-spec {
-  --control-size: 28px;
-  background: var(--card);
-  border-bottom: 1px solid var(--border);
-  padding: 0 16px;
-  /* Tall enough for Agent mode with its verify row, run hint and disclosure. */
-  max-height: min(240px, 45%);
-  overflow: auto;
-  flex: none;
-  font-size: 13px;
-}
-.rw-spec-heading {
-  min-height: 50px;
-  gap: 5px;
-}
-.rw-spec-heading h1 {
-  font-size: 16px;
-  font-weight: 600;
-  letter-spacing: -0.35px;
-  min-width: 60px;
-}
-/* A long title gives way first. Controls keep their full width. */
-.rw-spec-heading > :is(.rw-task-modes, .rw-round, button) {
-  flex: none;
-}
-.rw-spec-heading .rw-branch {
-  max-width: 30%;
-  background: var(--background);
-  padding: 2px 6px;
-  border-radius: 5px;
-  margin-inline: 3px;
-}
-.rw-spec-heading button,
-.rw-spec-tools button,
-.rw-spec .rw-segments button {
-  font-size: 12px;
-  padding-inline: 5px;
-  gap: 4px;
-  --control-size: 26px;
-}
-.rw-spec :is(.rw-spec-heading, .rw-spec-tools) > button {
-  color: var(--text-secondary);
-}
-.rw-spec-body {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(254px, 38%);
-  gap: 20px;
-  padding: 2px 0 12px;
-}
-.rw-spec-text,
-.rw-dispatch-box {
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-.rw-spec-text > .rw-line {
-  min-height: 20px;
-}
-.rw-spec-text .rw-line .rw-line > strong {
-  display: none;
-}
-.rw-spec-text .rw-segments {
-  padding: 2px;
-}
-.rw-spec-text .rw-segments button {
-  --control-size: 20px;
-  font-size: 11px;
-}
-.rw-spec #instructions {
-  box-sizing: border-box;
-  padding: 8px 10px;
-  resize: none;
-  line-height: 20px;
-  font-size: 13px;
-  min-height: 78px;
-  flex: 1;
-  background: var(--background);
-  border-color: var(--border);
-  border-radius: 8px;
-}
-.rw-spec #instructions:focus {
-  outline: 2px solid var(--brand-wash);
-  outline-offset: 0;
-  border-color: color-mix(in srgb, var(--brand) 46%, var(--border));
-}
-.rw-spec-tools {
-  gap: 4px;
-}
-.rw-spec-tools button {
-  color: var(--text-secondary);
-  font-weight: 500;
-  min-height: 26px;
-}
-.rw-spec-tools button svg,
-.rw-spec-heading button svg {
-  width: 14px;
-  height: 14px;
-}
-.rw-spec-tools > button:last-child {
-  margin-left: auto;
-}
-.rw-dispatch-box {
-  gap: 8px;
-  justify-content: space-between;
-}
-.rw-dispatch-box > button,
-.rw-dispatch > button {
-  font-size: 13px;
-  --control-size: 32px;
-}
-.rw-dispatch > button:first-child {
-  flex: 1;
-}
-.rw-dispatch-box > button {
-  flex-direction: row-reverse;
-}
-.rw-sample-agents {
-  display: grid;
-  gap: 6px;
-  min-width: 0;
-}
-.rw-sample-slots {
-  overflow: hidden;
-  background: var(--background);
-  border: 1px solid var(--border);
-  border-radius: 8px;
-}
-.rw-sample-slot + .rw-sample-slot {
-  border-top: 1px solid var(--border);
-}
-.rw-sample-slot small {
-  white-space: nowrap;
-}
-.rw-sample-slot {
-  display: flex;
-  align-items: center;
-  font-size: 13px;
-  gap: 7px;
-  padding: 6px 9px;
-}
-.rw-sample-slot .rw-source-mark {
-  background: var(--source);
-  color: var(--brand-foreground);
-  font-size: 12px;
-}
-.rw-sample-agents small {
-  font-size: 11px;
-}
-.rw-sample-verify {
-  display: flex;
-  align-items: start;
-  padding: 1px 0;
-  gap: 6px;
-}
-.rw-sample-verify svg {
-  color: var(--brand);
-  margin-top: 2px;
-}
-.rw-sample-verify p {
-  font-size: 12px;
-  color: var(--text-secondary);
-  line-height: 15px;
-}
-.rw-sample-draft {
-  display: grid;
-  gap: 8px;
-}
-.rw-sample-draft p {
-  color: var(--text-secondary);
-}
-.rw-dispatch-box .rw-agents {
-  gap: 4px;
-}
-.rw-dispatch-box .rw-agents > .rw-line {
-  justify-content: flex-end;
-  min-height: 22px;
-}
-.rw-dispatch-box .rw-agents > .rw-line strong {
-  margin-right: auto;
-}
-.rw-dispatch-box .rw-agents > .rw-line button {
-  --control-size: 22px;
-  padding: 2px;
-  gap: 3px;
-}
-.rw-agent-config select {
-  font-size: 12px;
-  padding-block: 2px;
-  padding-left: 6px;
-}
-.rw-dispatch-box .rw-verify {
-  gap: 4px;
-}
-.rw-verify button,
-.rw-verify input {
-  font-size: 12px;
-  --control-size: 24px;
-  padding: 1px 6px;
-}
 .rw-disclosure {
   font-size: 11px;
   line-height: 15px;
   color: var(--text-secondary);
   padding-bottom: 8px;
 }
-.rw-spec:has(.rw-paste[open]),
-.rw-spec[data-channel='clipboard'] {
-  max-height: 65%;
-}
-.rw-spec[data-channel='clipboard'] .rw-spec-body {
-  grid-template-columns: minmax(0, 1fr) minmax(275px, 44%);
-}
-.rw-spec .rw-copy button {
-  font-size: 12px;
-  --control-size: 30px;
-  padding-inline: 4px;
-  gap: 3px;
-}
-.rw-spec .rw-response {
-  padding-top: 6px;
-}
-.rw-spec .rw-response .rw-line {
-  flex-wrap: wrap;
-  margin-bottom: 6px;
-}
-.rw-spec .rw-response textarea {
-  font-size: 12px;
-  min-height: 88px;
-}
-.rw-executions {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(276px, 100%), 1fr));
-  align-content: start;
-  overflow: auto;
-  padding: 16px;
-  gap: 12px;
-}
-.rw-executions article {
-  min-width: 0;
-  border: 1px solid var(--border);
-  border-radius: 10px;
-  padding: 16px;
-  margin: 0;
-  background: var(--card);
-  font-size: 13px;
-}
-.rw-execution .rw-live-pill {
-  margin-bottom: 12px;
-}
 .rw-workbench .rw-file-toolbar {
   height: 42px;
   background: var(--background);
-}
-.rw-original {
-  border-bottom: 1px solid var(--border);
-  flex: none;
-  font-size: 13px;
-  background: var(--background);
-}
-.rw-original summary {
-  height: 39px;
-  gap: 9px;
-  padding: 0 16px;
-  color: var(--text-secondary);
-}
-.rw-original summary strong {
-  flex: none;
-}
-.rw-original summary svg {
-  color: var(--brand);
-  flex: none;
-}
-.rw-original[open] .truncate {
-  visibility: hidden;
-}
-.rw-original p {
-  padding: 0 16px 12px;
-  overflow-wrap: anywhere;
-  max-height: 100px;
-  overflow: auto;
-  user-select: text;
 }
 .rw-changes > .rw-change-nav {
   height: auto;
@@ -681,7 +404,7 @@
   border-bottom: 1px solid var(--border);
   background: var(--background);
 }
-.rw-changes > .rw-change-nav :is(h2, .rw-batch, .rw-brief, .rw-filename small) {
+.rw-changes > .rw-change-nav :is(h2, .rw-batch, .rw-filename small) {
   display: none;
 }
 .rw-changes .rw-change-list {
@@ -733,114 +456,38 @@
 .rw-changes .rw-source {
   height: 46px;
 }
-/* At the default pane width the thread title needs the room more than the
-   mode switch needs icons beside its labels. */
-@container (max-width:720px) {
-  .rw-spec-heading .rw-task-modes svg {
-    display: none;
-  }
-}
 @container (max-width:690px) {
-  .rw-spec {
-    padding: 0 10px;
-  }
-  .rw-spec-heading .rw-branch {
-    max-width: 20%;
-  }
-  .rw-spec-heading h1 {
-    font-size: 14px;
-  }
-  .rw-spec-heading .rw-task-modes svg {
-    display: none;
-  }
-  .rw-spec-body {
-    gap: 12px;
-    grid-template-columns: minmax(0, 1fr) minmax(224px, 40%);
-  }
-  .rw-spec-tools {
-    gap: 2px;
-  }
-  .rw-spec-tools button {
-    font-size: 11px;
-  }
-  .rw-spec-heading {
-    gap: 3px;
-  }
-  .rw-spec-heading .rw-round + button {
-    font-size: 0;
-    gap: 0;
-  }
-  .rw-original summary,
   .rw-changes .rw-path {
     padding-inline: 8px;
     gap: 5px;
   }
+
   .rw-changes .rw-decision {
     gap: 5px;
     padding-inline: 8px;
   }
 }
-@container (560px < width <= 690px) {
-  .rw-spec-tools > button:last-child {
-    margin-left: 0;
-  }
-}
 @container (max-width:560px) {
-  /* Stacked, the task spec needs the run hint and disclosure in view. */
-  .rw-spec {
-    max-height: 56%;
-  }
-  .rw-spec-heading {
-    flex-wrap: wrap;
-    padding-block: 8px;
-    row-gap: 6px;
-  }
-  .rw-spec-heading .rw-branch {
-    display: none;
-  }
-  .rw-spec-heading .rw-task-modes {
-    order: 1;
-    width: 100%;
-  }
-  .rw-spec-heading h1 {
-    max-width: 54%;
-  }
-  .rw-spec-body,
-  .rw-spec[data-channel='clipboard'] .rw-spec-body {
-    grid-template-columns: minmax(0, 1fr);
-    gap: 8px;
-  }
-  .rw-spec #instructions {
-    min-height: 72px;
-    line-height: 18px;
-  }
-  .rw-dispatch-box,
-  .rw-spec-text,
-  .rw-sample-agents {
-    gap: 4px;
-  }
-  .rw-sample-slot {
-    padding: 4px 8px;
-  }
   .rw-workbench .rw-file-toolbar {
     height: 46px;
     padding-inline: 6px;
     gap: 3px;
   }
+
   .rw-workbench .rw-file-toolbar button {
     font-size: 11px;
     gap: 3px;
     padding-inline: 4px;
   }
+
   .rw-changes .rw-path {
     height: auto;
   }
+
   .rw-changes .rw-source {
     height: 48px;
   }
-  .rw-original summary {
-    font-size: 12px;
-  }
+
   .rw-changes.rw-review .rw-change-footer {
     grid-template-columns: minmax(0, 1fr);
   }
@@ -849,23 +496,19 @@
   .rw-top {
     gap: 3px;
   }
-  .rw-top nav > button {
-    padding-inline: 7px;
-  }
-  .rw-top .rw-sample {
-    display: none;
-  }
 }
 @media (max-width: 800px) {
   .rw-top .rw-files-toggle {
     padding: 4px;
     gap: 2px;
   }
+
   .rw-top .rw-files-toggle > span:first-of-type,
   .rw-commands span,
   .rw-commands kbd {
     display: none;
   }
+
   .rw-top {
     padding-inline: 6px;
   }
@@ -874,17 +517,16 @@
   .rw-identity {
     margin-right: 0;
   }
+
   .rw-top .rw-identity img {
     width: 25px;
     height: 25px;
   }
-  .rw-top nav .rw-select select {
-    font-size: 12px;
-    padding: 3px 20px 3px 5px;
-  }
+
   .rw-top .rw-commands {
     padding-inline: 4px;
   }
+
   .rw-top {
     gap: 2px;
   }
@@ -894,33 +536,14 @@
     opacity: 1;
     pointer-events: auto;
   }
+
   .rw-thread-heading {
     padding-right: 44px;
   }
+
   .rw-thread-heading small {
     display: none;
   }
-}
-.rw-agent-slots {
-  display: grid;
-  gap: 4px;
-  overflow: auto;
-  max-height: 60px;
-}
-.rw-dispatch-box:has(.rw-agent-config) {
-  gap: 4px;
-}
-.rw-spec:has(.rw-agent-config) .rw-spec-body {
-  padding-bottom: 5px;
-}
-.rw-spec:has(.rw-agent-config) .rw-spec-heading {
-  min-height: 44px;
-}
-.rw-spec:has(.rw-agent-config) .rw-spec-text {
-  gap: 4px;
-}
-.rw-spec:has(.rw-agent-config) #instructions {
-  min-height: 70px;
 }
 .rw-threads > .rw-splitter {
   right: 0;
@@ -932,133 +555,10 @@
 .rw-files-drawer .rw-side-head {
   height: 42px;
 }
-@container (min-width:691px) and (max-width:740px) {
-  .rw-spec-heading {
-    gap: 4px;
-  }
-  .rw-spec-heading h1 {
-    font-size: 15px;
-    flex-shrink: 2;
-  }
-  .rw-spec-heading .rw-branch {
-    flex-shrink: 0;
-    max-width: 23%;
-  }
-}
 /* Keep the dialog's save and destructive actions clear of stacked notifications. */
 body:has(.rw-dialog) [data-side='bottom'][class*='group/toasts'] {
   bottom: 6px;
   pointer-events: none;
-}
-.rw-spec .rw-paste summary {
-  padding: 0;
-  min-height: 20px;
-}
-.rw-spec .rw-paste:not([open]) {
-  font-size: 12px;
-  line-height: 18px;
-}
-.rw-spec:has(.rw-paste) .rw-dispatch-box {
-  gap: 4px;
-}
-.rw-spec:has(.rw-paste) .rw-spec-body {
-  padding-bottom: 6px;
-}
-.rw-original[open] svg:last-child {
-  transform: rotate(180deg);
-}
-/* Task spec: templates sit with the label, attachments sit under the text. */
-.rw-spec-label {
-  gap: 6px;
-}
-:is(.rw-spec-label, .rw-attach) .rw-menu-trigger {
-  min-width: 0;
-  min-height: 22px;
-  padding: 1px 6px;
-  gap: 4px;
-  font-size: 11px;
-  font-weight: 500;
-  color: var(--text-secondary);
-}
-:is(.rw-spec-label, .rw-attach) .rw-menu-trigger svg {
-  width: 13px;
-  height: 13px;
-}
-.rw-attach {
-  min-height: 26px;
-}
-.rw-attach-label {
-  margin-right: 2px;
-  font-size: 11px;
-  font-weight: 500;
-  color: var(--muted-foreground);
-}
-/* A dashed chip is an empty slot. A filled chip is attached to the prompt. */
-.rw-spec .rw-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  flex: none;
-  min-height: 22px;
-  padding: 1px 7px;
-  border: 1px dashed var(--input);
-  border-radius: 11px;
-  font-size: 11px;
-  font-weight: 500;
-  line-height: 16px;
-  white-space: nowrap;
-  color: var(--text-secondary);
-}
-.rw-spec .rw-chip:hover:enabled {
-  border-color: color-mix(in srgb, var(--brand) 50%, var(--input));
-  color: var(--foreground);
-}
-.rw-spec .rw-chip[aria-pressed='true'] {
-  border: 1px solid transparent;
-  background: var(--brand-wash);
-  color: var(--brand);
-  font-weight: 600;
-}
-.rw-spec .rw-chip:disabled {
-  opacity: 0.55;
-  cursor: not-allowed;
-}
-.rw-chip .rw-count {
-  padding-inline: 4px;
-  background: var(--card);
-  font-size: 10px;
-  line-height: 14px;
-}
-.rw-format {
-  display: flex;
-  align-items: center;
-  gap: 5px;
-  flex: none;
-}
-.rw-format > span {
-  font-size: 11px;
-  font-weight: 500;
-  color: var(--muted-foreground);
-}
-.rw-format .rw-select select {
-  min-height: 22px;
-  padding: 1px 20px 1px 7px;
-  font-size: 11px;
-  line-height: 16px;
-  background: var(--card);
-  border-color: var(--border);
-}
-.rw-format .rw-select svg {
-  right: 5px;
-}
-/* One line under the run button: the blocker, or what the run produces. */
-/* The hint belongs to the run button: keep them close, and keep the spec
-   short enough that the file below it still shows in full. */
-.rw-dispatch-box:has(.rw-run-hint) {
-  gap: 4px;
-}
-.rw-spec-body:has(.rw-run-hint) {
-  padding-bottom: 8px;
 }
 .rw-run-hint {
   min-height: 15px;
@@ -1153,30 +653,6 @@ body:has(.rw-dialog) [data-side='bottom'][class*='group/toasts'] {
 .rw-sent[data-outline] {
   color: var(--brand);
 }
-/* Patch Arena tabs: a caption per kind, then the decision on each tab. */
-.rw-tab-group {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  flex: none;
-  padding: 0 2px 0 10px;
-  font-size: 11px;
-  font-weight: 600;
-  color: var(--muted-foreground);
-}
-.rw-tab-group:first-child {
-  padding-left: 2px;
-}
-.rw-tab-group small {
-  font: 500 11px/16px var(--font-mono);
-}
-.rw-pick {
-  flex: none;
-  font-size: 11px;
-  font-weight: 500;
-  white-space: nowrap;
-  color: var(--muted-foreground);
-}
 .rw-delta {
   display: inline-flex;
   flex: none;
@@ -1184,11 +660,6 @@ body:has(.rw-dialog) [data-side='bottom'][class*='group/toasts'] {
 }
 .rw-source .rw-delta {
   margin-right: 2px;
-}
-.rw-phase-step {
-  display: inline-flex;
-  color: var(--muted-foreground);
-  opacity: 0.7;
 }
 .rw-neighbors-head {
   display: flex;
@@ -1242,14 +713,4 @@ body:has(.rw-dialog) [data-side='bottom'][class*='group/toasts'] {
 .rw-provider > small {
   flex: none;
   color: var(--muted-foreground);
-}
-@container (max-width:690px) {
-  .rw-attach-label {
-    display: none;
-  }
-}
-@media (max-width: 759px) {
-  .rw-phase-step {
-    display: none;
-  }
 }

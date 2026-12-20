@@ -1,4 +1,3 @@
-import { ResizePane } from './components/Splitter';
 import { assert, describe, it } from '@effect/vitest';
 import { Channel } from '@tauri-apps/api/core';
 import { mockIPC } from '@tauri-apps/api/mocks';
@@ -7,35 +6,31 @@ import { HtmlPlay, HtmlLocator, HtmlScene } from 'effect/ui/html/testing';
 import { Locator, Story, TestHost } from 'effect/ui/testing';
 import { afterEach, expect, vi } from 'vitest';
 import { AppError } from '#lib/error';
-import { AttachMonacoDiff } from '#lib/monaco_mount';
-import { getArenaVerdict } from '#lib/wizard_lore';
+import { SAMPLE_RUN, SAMPLE_TASKS } from '#lib/demo_workspace';
 import {
   applyChange,
   startReviewFromOperations,
 } from '../services/reviewService';
 import * as api from '../services/tauriApi';
-import { FocusCurrent } from './components/ChangeNavigator';
 import { App, Observatory, reviewShortcut } from './App';
-import { M, type AppModel } from './types';
+import { M, type AppModel, type HarnessVerification } from './types';
 import {
   initialModel,
-  autoPick,
-  bindDuel,
-  computeFileConsensus,
   isNativeFastAgent,
   pickDefaultModelId,
+  project,
 } from './state/domain';
+import { localTree } from './state/threads';
 import { transition } from './state/AppStore';
-import { liveTurn } from './state/acp';
+import { harnessIdle, liveTurn } from './state/acp';
+import { sheetState, type SheetState } from './state/sheet';
 import { paletteChoice, paletteItems } from './components/CommandPalette';
+import { sampleModel } from './testing';
 import type {
   AcpDiscoveredAgent,
   AcpProbeResult,
-  ArenaAnalysis,
   HarnessRunResult,
   HarnessStreamEvent,
-  MatchStrategy,
-  PatchTelemetry,
 } from '../types';
 
 const probe: AcpProbeResult = {
@@ -59,57 +54,112 @@ const native: AcpDiscoveredAgent = {
   note: '',
   available: true,
 };
-const analysis = (content: string, errors: string[] = []): ArenaAnalysis => ({
-  operations: ['constructor', '__proto__'].map(filePath => ({
-    type: 'modify',
-    filePath,
-    content,
-    isNewFile: false,
-  })),
-  fileCount: 2,
-  totalAddedLines: 1,
-  totalRemovedLines: 1,
-  avgConfidence: 1,
-  fuzzyHunkFiles: 0,
-  errors,
-  warnings: [],
-});
 
-function startTurn(action: 'single' | 'duel') {
-  const base = initialModel();
-  const m: AppModel = {
-    ...base,
+/**
+ * One rendered model. These scenes assert what is on screen, so the editor,
+ * splitter and focus mounts stay unacknowledged.
+ */
+const show = (model: AppModel) => HtmlScene.start(Observatory, {}).given(model);
+const primary = Locator.attr('data-primary', 'true');
+const card = Locator.className('rw-card');
+const sheet = Locator.className('rw-task-sheet');
+const [HERO, SHIPPING, DECIMALS, EMPTY_CART] = SAMPLE_TASKS;
+const button = (name: string) => HtmlLocator.role('button', { name });
+const tick = (ms = 25) =>
+  Effect.promise(() => new Promise<void>(resolve => setTimeout(resolve, ms)));
+
+/** A connected desktop repository with a goal typed in. */
+function armed(): AppModel {
+  return {
+    ...initialModel(),
     rootPath: '/repo',
-    instructions: 'change',
+    instructions: 'fix the flaky cache',
+    verifyCmd: 'pnpm test',
     agents: [native],
     probes: [[native.id, probe]],
     selectedAgentId: native.id,
     selectedModelId: pickDefaultModelId(probe),
-    contestants: bindDuel(base.contestants, native.id, probe),
   };
-  const started = transition(
-    m,
-    action === 'single' ? M.RunAcpSingle() : M.RunAcpDuel()
-  );
+}
+const asking = (): AppModel => ({
+  ...armed(),
+  instructions: 'change',
+  taskMode: 'ask',
+  composerMode: 'qa',
+});
+/** A question on the single-shot prompt, after its prompt is packed. */
+function startTurn() {
+  const started = transition(asking(), M.RunAcpSingle());
+  assert.strictEqual(started.model.preparing, 'single');
   return transition(
     started.model,
-    M.Prepared({ action, prompt: 'a', time: 100 })
+    M.Prepared({ action: 'single', prompt: 'a', time: 100 })
   ).model;
 }
+const operation = (filePath = 'src/a.ts', content = 'fixed') => ({
+  type: 'modify' as const,
+  filePath,
+  content,
+  isNewFile: false,
+});
+const packed = [
+  { path: 'src/a.ts', mode: 'full' },
+  { path: 'src/b.ts', mode: 'skeleton' },
+];
+const verification: HarnessVerification = {
+  verified: true,
+  checked: true,
+  verifyCmd: 'pnpm test',
+  verifyMs: 840,
+  turns: 1,
+  maxTurns: 2,
+  promptTokens: 4200,
+  skeletonTokensSaved: 3400,
+  compactOutput: '',
+  packed,
+};
+/** A staged one-file change on the desktop, with the loop's verdict. */
+const staged = (
+  harnessVerification: Partial<HarnessVerification> | null = verification,
+  view: AppModel['view'] = 'workspace'
+): AppModel => ({
+  ...armed(),
+  view,
+  review: {
+    origin: 'task' as const,
+    errorChangeId: null,
+    backupId: 'b',
+    changes: [
+      {
+        id: 'c1',
+        status: 'pending' as const,
+        sourceModel: 'Local',
+        operation: operation(),
+      },
+    ],
+    activeId: 'c1',
+    combo: 0,
+    sideBySide: true,
+    originals: [['c1', 'old'] as [string, string]],
+    error: null,
+    ...(harnessVerification
+      ? { harnessVerification: { ...verification, ...harnessVerification } }
+      : {}),
+  },
+});
 
 describe('ACP completion', () => {
   afterEach(() => vi.unstubAllGlobals());
 
   async function resolveTurn(
-    action: 'single' | 'duel',
     terminalEvents: (
       | { stopReason?: unknown }
       | { error: string; afterMs?: number }
     )[],
     delayMs = 0,
-    ipcResponse: string | Promise<string> = delayMs ? 'IPC response' : 'patch'
+    ipcResponse: string | Promise<string> = delayMs ? 'IPC response' : 'answer'
   ) {
-    const active = startTurn(action);
+    const active = startTurn();
     vi.stubGlobal('window', { crypto: globalThis.crypto });
     mockIPC((command, args) => {
       if (
@@ -131,7 +181,7 @@ describe('ACP completion', () => {
           } else {
             channel.onmessage({
               type: 'done',
-              data: { fullText: 'patch', ...fields },
+              data: { fullText: 'answer', ...fields },
             });
           }
         }
@@ -149,140 +199,105 @@ describe('ACP completion', () => {
     return transition(active, last);
   }
 
-  for (const action of ['single', 'duel'] as const) {
-    it(`reports a ${action} error without waiting for unresolved IPC`, async () => {
+  it('reports an error without waiting for unresolved IPC', async () => {
+    const { model, jobs } = await resolveTurn(
+      [{ error: 'Agent stopped' }],
+      0,
+      new Promise<string>(() => {})
+    );
+    assert.isEmpty(jobs);
+    assert.strictEqual(model.single.streamStatus, 'Agent stopped');
+    assert.strictEqual(sheetState(model), 'Failed');
+  });
+
+  it.each([
+    { name: 'absent done event', done: [] },
+    { name: 'missing stop reason', done: [{}] },
+    { name: 'empty stop reason', done: [{ stopReason: '' }] },
+    { name: 'blank stop reason', done: [{ stopReason: '   ' }] },
+    { name: 'non-string stop reason', done: [{ stopReason: 5 }] },
+    { name: 'unaccepted stop reason', done: [{ stopReason: 'max_tokens' }] },
+    {
+      name: 'invalid then valid completion',
+      done: [{ stopReason: null }, { stopReason: 'end_turn' }],
+    },
+  ])('rejects a resolved turn with $name', async ({ done }) => {
+    const { model, jobs, toasts } = await resolveTurn(done);
+    assert.isEmpty(jobs);
+    assert.isFalse(model.reviewBusy);
+    assert.isNull(model.review);
+    assert.match(model.single.streamStatus, /Incomplete ACP turn/);
+    assert.strictEqual(toasts[0].type, 'error');
+    // An incomplete reply is never shown as an answer.
+    assert.strictEqual(sheetState(model), 'Failed');
+  });
+
+  it.each([
+    { event: { error: 'Agent interrupted' }, message: /Agent interrupted/ },
+    { event: { stopReason: 'max_tokens' }, message: /max_tokens/ },
+  ])(
+    'rejects a late failure ($message) even if followed by a valid done',
+    async ({ event, message }) => {
       const { model, jobs } = await resolveTurn(
-        action,
-        [{ error: 'Agent stopped' }],
-        0,
-        new Promise<string>(() => {})
+        [event, { stopReason: 'end_turn' }],
+        10
       );
       assert.isEmpty(jobs);
-      const result =
-        action === 'single'
-          ? model.single
-          : (model.submittedComparison?.slots ?? model.contestants)[0];
-      assert.strictEqual(result.streamStatus, 'Agent stopped');
-    });
+      assert.match(model.single.streamStatus, message);
+      assert.strictEqual(sheetState(model), 'Failed');
+    }
+  );
 
-    it.each([
-      { name: 'absent done event', done: [] },
-      { name: 'missing stop reason', done: [{}] },
-      { name: 'empty stop reason', done: [{ stopReason: '' }] },
-      { name: 'blank stop reason', done: [{ stopReason: '   ' }] },
-      { name: 'non-string stop reason', done: [{ stopReason: 5 }] },
-      { name: 'unaccepted stop reason', done: [{ stopReason: 'max_tokens' }] },
-      {
-        name: 'invalid then valid completion',
-        done: [{ stopReason: null }, { stopReason: 'end_turn' }],
-      },
-    ])(`rejects a resolved ${action} turn with $name`, async ({ done }) => {
-      const { model, jobs, toasts } = await resolveTurn(action, done);
+  it.each([
+    { delayMs: 0, afterMs: 0 },
+    { delayMs: 10, afterMs: 0 },
+    { delayMs: 0, afterMs: 40 },
+    { delayMs: 180, afterMs: 40 },
+  ])(
+    'rejects an error $afterMs ms after valid done (channel delay $delayMs ms)',
+    async ({ delayMs, afterMs }) => {
+      const { model, jobs } = await resolveTurn(
+        [{ stopReason: 'end_turn' }, { error: 'Agent interrupted', afterMs }],
+        delayMs
+      );
       assert.isEmpty(jobs);
       assert.isFalse(model.reviewBusy);
       assert.isNull(model.review);
-      assert.isFalse(
-        (model.submittedComparison?.slots ?? model.contestants)[0].isAnalyzing
+      assert.strictEqual(model.single.streamStatus, 'Agent interrupted');
+      assert.strictEqual(sheetState(model), 'Failed');
+    }
+  );
+
+  it.each([
+    { stopReason: 'end_turn', delayMs: 0 },
+    { stopReason: ' STOP_SEQUENCE ', delayMs: 0 },
+    { stopReason: 'completed', delayMs: 0 },
+    { stopReason: 'end_turn', delayMs: 10 },
+    { stopReason: 'stop_sequence', delayMs: 10 },
+    { stopReason: 'completed', delayMs: 10 },
+  ])(
+    'shows the answer after $stopReason (channel delay $delayMs ms)',
+    async ({ stopReason, delayMs }) => {
+      const { model, jobs, toasts } = await resolveTurn(
+        [{ stopReason }],
+        delayMs
       );
-      if (action === 'single') {
-        assert.match(model.single.streamStatus, /Incomplete ACP turn/);
-        assert.strictEqual(toasts[0].type, 'error');
-      } else {
-        assert.match(
-          (model.submittedComparison?.slots ?? model.contestants)[0].error ??
-            '',
-          /Incomplete ACP turn/
-        );
-        assert.isFalse(
-          (model.submittedComparison?.slots ?? model.contestants)[0].isStreaming
-        );
-      }
-    });
-
-    it.each([
-      { event: { error: 'Agent interrupted' }, message: /Agent interrupted/ },
-      { event: { stopReason: 'max_tokens' }, message: /max_tokens/ },
-    ])(
-      `rejects a late ${action} failure ($message) even if followed by a valid done`,
-      async ({ event, message }) => {
-        const { model, jobs } = await resolveTurn(
-          action,
-          [event, { stopReason: 'end_turn' }],
-          10
-        );
-        assert.isEmpty(jobs);
-        const result =
-          action === 'single'
-            ? model.single
-            : (model.submittedComparison?.slots ?? model.contestants)[0];
-        assert.match(result.streamStatus, message);
-      }
-    );
-
-    it.each([
-      { delayMs: 0, afterMs: 0 },
-      { delayMs: 10, afterMs: 0 },
-      { delayMs: 0, afterMs: 40 },
-      { delayMs: 180, afterMs: 40 },
-    ])(
-      `rejects a ${action} error $afterMs ms after valid done (channel delay $delayMs ms)`,
-      async ({ delayMs, afterMs }) => {
-        const { model, jobs } = await resolveTurn(
-          action,
-          [{ stopReason: 'end_turn' }, { error: 'Agent interrupted', afterMs }],
-          delayMs
-        );
-        assert.isEmpty(jobs);
-        assert.isFalse(model.reviewBusy);
-        assert.isNull(model.review);
-        assert.isFalse(
-          (model.submittedComparison?.slots ?? model.contestants)[0].isAnalyzing
-        );
-        const result =
-          action === 'single'
-            ? model.single
-            : (model.submittedComparison?.slots ?? model.contestants)[0];
-        assert.strictEqual(result.streamStatus, 'Agent interrupted');
-      }
-    );
-
-    it.each([
-      { stopReason: 'end_turn', delayMs: 0 },
-      { stopReason: ' STOP_SEQUENCE ', delayMs: 0 },
-      { stopReason: 'completed', delayMs: 0 },
-      { stopReason: 'end_turn', delayMs: 10 },
-      { stopReason: 'stop_sequence', delayMs: 10 },
-      { stopReason: 'completed', delayMs: 10 },
-    ])(
-      `advances a confirmed ${action} turn after $stopReason (channel delay $delayMs ms)`,
-      async ({ stopReason, delayMs }) => {
-        const { model, jobs } = await resolveTurn(
-          action,
-          [{ stopReason }],
-          delayMs
-        );
-        const single = action === 'single';
-        assert.deepEqual(
-          jobs.map(job => job.name),
-          [single ? 'StartReviewFromMarkdown' : 'AnalyzeArenaMarkdown']
-        );
-        assert.strictEqual(model.reviewBusy, single);
-        assert.strictEqual(
-          (model.submittedComparison?.slots ?? model.contestants)[0]
-            .isAnalyzing,
-          !single
-        );
-        const result = single
-          ? model.single
-          : (model.submittedComparison?.slots ?? model.contestants)[0];
-        assert.strictEqual(result.streamStatus, 'Complete');
-        assert.strictEqual(result.rawMarkdown, 'patch');
-      }
-    );
-  }
+      // A question stages nothing and writes nothing.
+      assert.isEmpty(jobs);
+      assert.isFalse(model.reviewBusy);
+      assert.isNull(model.review);
+      assert.strictEqual(model.single.streamStatus, 'Complete');
+      assert.strictEqual(model.single.rawMarkdown, 'answer');
+      assert.strictEqual(sheetState(model), 'Answer');
+      assert.deepEqual(
+        toasts.map(t => t.title),
+        ['Answer ready']
+      );
+    }
+  );
 });
 
-describe('Arena review preconditions', () => {
+describe('Review preconditions', () => {
   const create = {
     type: 'rewrite',
     filePath: 'new.ts',
@@ -419,301 +434,97 @@ describe('Arena review preconditions', () => {
   });
 });
 
-describe('Match details', () => {
-  function patch(
-    strategy: MatchStrategy,
-    confidence: number,
-    details: Pick<PatchTelemetry, 'canonicalHash' | 'entropy'> = {}
-  ): ArenaAnalysis {
-    return {
-      ...analysis('patch'),
-      fileCount: 1,
-      avgConfidence: confidence,
-      fuzzyHunkFiles:
-        strategy === 'fuzzy' || strategy === 'indent_normalized' ? 1 : 0,
-      operations: [
-        {
-          type: strategy === 'rewrite' ? 'rewrite' : 'modify',
-          filePath: 'file.ts',
-          content: 'patch',
-          isNewFile: strategy === 'new_file',
-          matchInfo: {
-            strategy,
-            confidence,
-            hunksApplied: 1,
-            addedLines: 1,
-            removedLines: 1,
-            warnings: [],
-            ...details,
-          },
-        },
-      ],
-    };
-  }
-
-  it.effect(
-    'opens match information from File details in both preference modes',
-    () =>
-      Effect.gen(function* () {
-        const base = initialModel();
-        const analyzed = patch('fuzzy', 0.94, {
-          canonicalHash: 'ab12cd34ef56ab78',
-          entropy: {
-            meanBits: 7,
-            baselineBits: 3,
-            zScore: 2.35,
-            curseLevel: 'cursed',
-            suspiciousLines: [],
-          },
-        });
-        analyzed.operations.forEach(op => {
-          if ('matchInfo' in op && op.matchInfo)
-            op.matchInfo.warnings.push('Inspect offset');
-        });
-        for (const arcaneQuipsEnabled of [false, true]) {
-          const inspection = yield* HtmlScene.make(Observatory, {});
-          const second = patch('exact', 1);
-          second.operations = [
-            {
-              type: 'modify',
-              filePath: 'file.ts',
-              content: 'patch 2',
-              isNewFile: false,
-            },
-          ];
-          const slots = [
-            { ...base.contestants[0], analysis: analyzed },
-            { ...base.contestants[1], analysis: second },
-          ];
-          inspection
-            .given({
-              ...base,
-              rootPath: '/repo',
-              view: 'arena',
-              rightRailOpen: false,
-              arcaneQuipsEnabled,
-              arenaComparePath: 'file.ts',
-              submittedComparison: {
-                slots,
-                generation: 1,
-                taskText: 'Inspect',
-                selectedWinners: [],
+describe('Change details', () => {
+  it('opens match information from Details in both preference modes', () => {
+    const base = staged(null, 'review');
+    const matched: AppModel = {
+      ...base,
+      rightRailOpen: false,
+      review: {
+        ...base.review!,
+        changes: [
+          {
+            ...base.review!.changes[0],
+            operation: {
+              ...operation('file.ts', 'patch'),
+              matchInfo: {
+                strategy: 'fuzzy',
+                confidence: 0.94,
+                hunksApplied: 1,
+                addedLines: 1,
+                removedLines: 1,
+                warnings: ['Inspect offset'],
+                canonicalHash: 'ab12cd34ef56ab78',
+                entropy: {
+                  meanBits: 7,
+                  baselineBits: 3,
+                  zScore: 2.35,
+                  curseLevel: 'cursed',
+                  suspiciousLines: [],
+                },
               },
-            })
-            .expectMount(ResizePane({ part: 'threads' }))
-            .expectMount(
-              AttachMonacoDiff({
-                purpose: 'compare',
-                documentKey: JSON.stringify([1, 'file.ts', 'A', 'B']),
-                originalAriaLabel: 'A · Agent A · file.ts',
-                modifiedAriaLabel: 'B · Agent B · file.ts',
-                language: 'typescript',
-                dark: false,
-                renderSideBySide: true,
-                original: 'patch',
-                modified: 'patch 2',
-              })
-            )
-            .click('Details')
-            .expect(Locator.className('rw-details-body'))
-            .toHaveText(
-              /Fuzzy.*1 hunk.*ab12cd34ef56ab78.*Line surprisal · z 2\.35/
-            );
-          inspection.expect(Locator.text('Cursed')).toHaveCount(0);
-          inspection.expect(Locator.text('Inspect offset')).toHaveCount(1);
-        }
-      })
-  );
-
-  for (const mode of ['quip', 'serious'] as const) {
-    it(`describes actual match strategies in ${mode} copy`, () => {
-      const verdict = (a: ArenaAnalysis) => getArenaVerdict(a)[mode];
-      const exact = patch('exact', 1);
-      const fuzzy = patch('fuzzy', 0.994);
-      assert.include(
-        verdict(exact),
-        '100% exact hunks with minimal diff footprint.'
-      );
-      assert.include(verdict(fuzzy), 'High-confidence fuzzy match (99.4%)');
-      const withWarning = { ...fuzzy, warnings: ['Check hunk 1'] };
-      assert.include(verdict(withWarning), 'fuzzy match (99.4%)');
-      assert.include(verdict(withWarning), 'warnings');
-      assert.include(
-        verdict(patch('indent_normalized', 0.97)),
-        'indent-normalized match (97%)'
-      );
-      assert.include(verdict(patch('rewrite', 1)), 'Clean whole-file rewrite');
-      assert.include(verdict(patch('fuzzy', 0.86)), 'Low match confidence');
-      for (const a of [
-        fuzzy,
-        patch('fuzzy', 1),
-        patch('indent_normalized', 1),
-        patch('unified_diff', 1),
-        patch('new_file', 1),
-        patch('exact', 0.994),
-        {
-          ...exact,
-          operations: [...exact.operations, ...fuzzy.operations],
-          fileCount: 2,
-        },
-        { ...exact, operations: patch('exact', 0.999).operations },
-        { ...exact, warnings: ['Inspect hunk'] },
-        { ...exact, operations: [] },
-        analysis('no telemetry'),
-      ])
-        assert.notInclude(verdict(a), '100% exact hunks');
-    });
-  }
+            },
+          },
+        ],
+      },
+    };
+    for (const arcaneQuipsEnabled of [false, true]) {
+      const scene = show({ ...matched, arcaneQuipsEnabled, drawer: 'file' });
+      scene
+        .expect(Locator.className('rw-details-body'))
+        .toHaveText(
+          /Fuzzy.*1 hunk.*ab12cd34ef56ab78.*Line surprisal · z 2\.35/
+        );
+      scene.expect(Locator.text('Cursed')).toHaveCount(0);
+      scene
+        .expect(Locator.className('rw-warning'))
+        .toHaveText(/Inspect offset · Fuzzy match/);
+    }
+  });
 });
 
 describe('Observatory', () => {
-  it.effect('updates the live single-cast response line count', () =>
-    Effect.gen(function* () {
-      const scene = yield* HtmlScene.make(Observatory, {});
-      const active = startTurn('single');
-      const { key } = liveTurn(active.runs[0]);
-      const card = Locator.className('rw-execution');
-      scene
-        .given(active)
-        .expectMount(FocusCurrent({}))
-        .expectMount(ResizePane({ part: 'selection' }))
-        .expectMount(ResizePane({ part: 'explorer' }))
-        .expectMount(ResizePane({ part: 'threads' }))
-        .expect(card)
-        .toHaveText(/0 chars · 0 lines/);
-      const chunk = (rawMarkdown: string, elapsed: number) =>
-        M.AcpChunk({
-          id: active.runs[0].id,
-          frame: {
-            rawMarkdown,
-            elapsed,
-            thought: 'plan',
-            streamStatus: 'Live',
-          },
-        });
-      scene
-        .subscription(key, chunk('one', 1))
-        .expect(card)
-        .toHaveText(/1s · 3 chars · 1 line · 4 agent note chars/);
-      scene
-        .subscription(key, chunk('one\ntwo\nthree', 2))
-        .expect(card)
-        .toHaveText(/2s · 13 chars · 3 lines · 4 agent note chars/);
-    })
-  );
+  it('renders three repository signals with metric explanations', () => {
+    const nodes = ['a.ts', 'b.ts', 'c.ts'].map(name => ({
+      id: name,
+      name,
+      path: '/repo/' + name,
+      relativePath: name,
+      group: 'src',
+      language: 'typescript',
+      tokens: 10,
+      fanIn: 0,
+      fanOut: 0,
+      x: 0,
+      y: 0,
+      archetype: 'hermit',
+    }));
+    const scene = show({
+      ...initialModel(),
+      rootPath: '/repo',
+      view: 'tarot',
+      constellation: {
+        nodes,
+        edges: [],
+        totalFiles: 3,
+        totalEdges: 0,
+        totalTokens: 30,
+        mostHauntedFanIn: 0,
+        biggestWhaleTokens: 10,
+        hermitCount: 3,
+      },
+    });
+    const cards = Locator.and(
+      Locator.tag('article'),
+      Locator.className('rw-signal')
+    );
+    scene.expect(cards).toHaveCount(3);
+    scene
+      .expect(Locator.inside(cards, Locator.className('rw-signal-basis')))
+      .toHaveCount(3);
+    scene.click('Show other files').expect(cards).toHaveCount(3);
+  });
 
-  it.effect('keeps duel thoughts separate from response counts', () =>
-    Effect.gen(function* () {
-      const scene = yield* HtmlScene.make(Observatory, {});
-      const active = startTurn('duel');
-      const run = active.runs[0];
-      const { key } = liveTurn(run);
-      const header = (text: string) =>
-        Locator.inside(
-          Locator.className('rw-progress-row'),
-          Locator.text(text, { exact: true })
-        );
-      const chunk = (rawMarkdown: string, elapsed: number) =>
-        M.AcpChunk({
-          id: run.id,
-          frame: {
-            rawMarkdown,
-            elapsed,
-            thought: 'plan\nnext',
-            streamStatus: 'Live',
-          },
-        });
-      scene
-        .given(active)
-        .expectMount(FocusCurrent({}))
-        .expectMount(ResizePane({ part: 'threads' }))
-        .expectMount(ResizePane({ part: 'selection' }))
-        .expectMount(ResizePane({ part: 'explorer' }))
-        .expect(header('Connecting… · 0s · 0 chars · 0 lines'))
-        .toHaveCount(2);
-      scene
-        .subscription(key, chunk('', 1))
-        .expect(
-          header(
-            'Agent notes · 1s · 0 chars · 0 lines · Agent notes · 9 chars · 2 lines'
-          )
-        )
-        .toHaveCount(1);
-      scene
-        .subscription(key, chunk('one', 2))
-        .expect(
-          header(
-            'Streaming · 2s · 3 chars · 1 line · Agent notes · 9 chars · 2 lines'
-          )
-        )
-        .toHaveCount(1);
-    })
-  );
-
-  it.effect(
-    'clips streaming previews to seven whole lines inside the padding',
-    () =>
-      Effect.gen(function* () {
-        const scene = yield* HtmlScene.make(Observatory, {});
-        scene
-          .given(startTurn('duel'))
-          .expectMount(FocusCurrent({}))
-          .expectMount(ResizePane({ part: 'threads' }))
-          .expectMount(ResizePane({ part: 'selection' }))
-          .expectMount(ResizePane({ part: 'explorer' }));
-        scene
-          .expect(
-            Locator.inside(
-              Locator.className('rw-tail-frame'),
-              Locator.inside(Locator.className('rw-tail'), Locator.tag('pre'))
-            )
-          )
-          .toHaveCount(2);
-      })
-  );
-  it.effect('renders three repository signals with metric explanations', () =>
-    Effect.gen(function* () {
-      const scene = yield* HtmlScene.make(Observatory, {});
-      const nodes = ['a.ts', 'b.ts', 'c.ts'].map(name => ({
-        id: name,
-        name,
-        path: '/repo/' + name,
-        relativePath: name,
-        group: 'src',
-        language: 'typescript',
-        tokens: 10,
-        fanIn: 0,
-        fanOut: 0,
-        x: 0,
-        y: 0,
-        archetype: 'hermit',
-      }));
-      scene.given({
-        ...initialModel(),
-        rootPath: '/repo',
-        view: 'tarot',
-        constellation: {
-          nodes,
-          edges: [],
-          totalFiles: 3,
-          totalEdges: 0,
-          totalTokens: 30,
-          mostHauntedFanIn: 0,
-          biggestWhaleTokens: 10,
-          hermitCount: 3,
-        },
-      });
-      const cards = Locator.and(
-        Locator.tag('article'),
-        Locator.className('rw-signal')
-      );
-      scene.expect(cards).toHaveCount(3);
-      scene
-        .expect(Locator.inside(cards, Locator.className('rw-signal-basis')))
-        .toHaveCount(3);
-      scene.click('Show other files').expect(cards).toHaveCount(3);
-    })
-  );
   it.effect(
     'opens the real palette from a focused field and dismisses with Escape',
     () =>
@@ -722,64 +533,40 @@ describe('Observatory', () => {
         const palette = HtmlLocator.role('combobox', {
           name: 'Search commands, files and agents…',
         });
-        yield* play.click(
-          HtmlLocator.role('button', { name: 'Try sample comparison' })
-        );
-        yield* Effect.promise(() => new Promise(r => setTimeout(r, 25)));
-        yield* play.click(HtmlLocator.role('button', { name: 'Workbench' }));
-        yield* play.focus(HtmlLocator.label('Task instructions'));
+        yield* play.click(button('Try the sample project'));
+        yield* tick();
+        // The draft task has the goal field.
+        yield* play.click(button(SHIPPING.title));
+        yield* play.focus(HtmlLocator.label('Goal'));
         yield* play.press('k', { meta: true });
         yield* play.expect(palette).toExist();
         yield* play.press('Escape');
         yield* play.expect(palette).toBeAbsent();
       }).pipe(Effect.provide(TestHost.layer()))
   );
+
   it.effect('navigates between views and opens and closes the palette', () =>
     Effect.gen(function* () {
       const s = yield* Story.make(Observatory, {});
-      s.given(startTurn('duel'))
-        .send(M.SetView({ view: 'arena' }))
+      s.given(sampleModel())
+        .send(M.SetView({ view: 'tarot' }))
         .send(M.TogglePalette());
       assert.strictEqual(s.model.modal, 'palette');
       s.send(M.MovePalette({ delta: 1 }));
       assert.strictEqual(s.model.paletteIndex, 1);
       s.send(M.CloseModal());
       assert.isNull(s.model.modal);
-      assert.strictEqual(s.model.view, 'arena');
+      assert.strictEqual(s.model.view, 'tarot');
     })
   );
+
   it('never auto-probes package launchers or defaults to an MLX model', () => {
     for (const command of ['npx', '/bin/bunx', 'C:\\node\\npx.CMD', 'bunx.exe'])
       assert.isFalse(isNativeFastAgent({ ...native, command }));
     assert.isTrue(isNativeFastAgent(native));
     assert.strictEqual(pickDefaultModelId(probe), 'hosted/other');
-    assert.deepEqual(
-      bindDuel(initialModel().contestants, native.id, probe).map(
-        x => x.acpModelId
-      ),
-      ['hosted/pickle', 'hosted/flash']
-    );
   });
-  it('keeps filenames safe and distinguishes equal-size changes without hashes', () => {
-    const rows = initialModel().contestants.map((c, i) => ({
-      ...c,
-      analysis: analysis(i ? 'one' : 'two', i ? [] : ['miss']),
-    }));
-    const votes = computeFileConsensus(rows);
-    assert.deepEqual(
-      votes.map(x => x.distinctVariants),
-      [2, 2]
-    );
-    assert.deepEqual(autoPick(rows), [
-      ['constructor', 'B'],
-      ['__proto__', 'B'],
-    ]);
-    assert.isTrue(
-      computeFileConsensus(
-        rows.map(c => ({ ...c, analysis: analysis('same') }))
-      ).every(x => x.isUnanimous)
-    );
-  });
+
   it('keeps the latest file and context when older requests resolve late', () => {
     const a = transition(initialModel(), M.ReadFile({ path: '/a' })).model;
     const b = transition(a, M.ReadFile({ path: '/b' })).model;
@@ -814,31 +601,35 @@ describe('Observatory', () => {
       ['ReadFile', 'ToggleFile']
     );
   });
-  it('updates only the matching live model and drops late deltas after cancellation', () => {
-    const active = startTurn('duel');
-    assert.strictEqual(active.runs.length, 2);
-    const id = active.runs[1].id;
-    const chunk = M.AcpChunk({
-      id,
-      frame: {
-        elapsed: 2,
-        rawMarkdown: 'abc',
-        thought: 'progress',
-        streamStatus: 'Live',
-      },
-    });
+
+  it('updates the live run and drops late deltas after cancellation', () => {
+    const active = startTurn();
+    assert.strictEqual(active.runs.length, 1);
+    const id = active.runs[0].id;
+    const frame = {
+      elapsed: 2,
+      rawMarkdown: 'abc',
+      thought: 'progress',
+      streamStatus: 'Live',
+    };
+    const chunk = M.AcpChunk({ id, frame });
     const streaming = transition(active, chunk).model;
-    assert.strictEqual(streaming.submittedComparison!.slots[0].rawMarkdown, '');
+    assert.strictEqual(streaming.single.rawMarkdown, 'abc');
+    assert.strictEqual(sheetState(streaming), 'Running');
+    // A delta for a run this task does not own changes nothing.
     assert.strictEqual(
-      streaming.submittedComparison!.slots[1].rawMarkdown,
-      'abc'
+      transition(active, M.AcpChunk({ id: 'other', frame })).model.single
+        .rawMarkdown,
+      ''
     );
     const stopped = transition(streaming, M.CancelAcpRun({ id })).model;
+    assert.isEmpty(stopped.runs);
+    assert.strictEqual(stopped.single.streamStatus, 'Canceled');
     assert.strictEqual(
-      transition(stopped, chunk).model.submittedComparison!.slots[1]
-        .streamStatus,
+      transition(stopped, chunk).model.single.streamStatus,
       'Canceled'
     );
+    assert.strictEqual(sheetState(stopped), 'Draft');
   });
 });
 
@@ -878,22 +669,6 @@ describe('Closed-loop harness', () => {
     ...overrides,
   });
 
-  function armed(): AppModel {
-    const base = initialModel();
-    return {
-      ...base,
-      rootPath: '/repo',
-      instructions: 'fix the flaky cache',
-      taskMode: 'single',
-      lastEditTaskMode: 'single',
-      composerMode: 'edit',
-      verifyCmd: 'pnpm test',
-      agents: [native],
-      probes: [[native.id, probe]],
-      selectedAgentId: native.id,
-      selectedModelId: pickDefaultModelId(probe),
-    };
-  }
   function startHarness() {
     const started = transition(armed(), M.RunAcpSingle());
     assert.strictEqual(started.model.preparing, 'harness');
@@ -953,17 +728,25 @@ describe('Closed-loop harness', () => {
     assert.strictEqual(stale.verifyCmd, '');
   });
 
-  it('keeps Q&A and auto-verify off on the single-shot ACP prompt', () => {
+  it('answers a question on the single-shot prompt and runs every edit through the loop', () => {
+    const ask = transition(asking(), M.RunAcpSingle());
+    assert.strictEqual(ask.model.preparing, 'single');
+    assert.deepEqual(
+      ask.jobs.map(job => job.name),
+      ['RunAcpSingle']
+    );
+    // Without a check the loop still reads, edits and stages. The result
+    // is then unchecked, never passed.
     for (const m of [
-      { ...armed(), composerMode: 'qa' as const },
+      armed(),
       { ...armed(), autoVerify: false },
       { ...armed(), verifyCmd: '   ' },
     ]) {
       const { model, jobs } = transition(m, M.RunAcpSingle());
-      assert.strictEqual(model.preparing, 'single');
+      assert.strictEqual(model.preparing, 'harness');
       assert.deepEqual(
         jobs.map(job => job.name),
-        ['RunAcpSingle']
+        ['RunHarness']
       );
     }
   });
@@ -973,6 +756,7 @@ describe('Closed-loop harness', () => {
     const run = active.runs[0];
     assert.deepEqual(run.harness, {
       verifyCmd: 'pnpm test',
+      autoVerify: true,
       maxTurns: 2,
       settings: {
         respectGitignore: active.respectGitignore,
@@ -1068,21 +852,30 @@ describe('Closed-loop harness', () => {
       repairStage: 'verify',
       diagnostic: 'expected 2, got 3',
     });
-    assert.deepEqual(model.pendingVerification, {
+    expect(model.pendingVerification).toMatchObject({
+      checked: true,
       verified: true,
       verifyCmd: 'pnpm test',
       verifyMs: 840,
       turns: 2,
+      maxTurns: 2,
       promptTokens: 4200,
       skeletonTokensSaved: 3400,
       compactOutput: '',
     });
+    // The files the harness read stay with the change for the Files list.
+    assert.deepEqual(
+      model.pendingVerification?.packed?.map(f => [f.path, f.mode]),
+      [
+        ['src/a.ts', 'full'],
+        ['src/b.ts', 'skeleton'],
+      ]
+    );
     const reviewed = transition(
       model,
       M.ReviewReady({
         review: {
           origin: 'task' as const,
-          comparisonGeneration: null,
           errorChangeId: null,
           backupId: 'b',
           changes: [
@@ -1103,6 +896,9 @@ describe('Closed-loop harness', () => {
     ).model;
     assert.isNull(reviewed.pendingVerification);
     assert.strictEqual(reviewed.review?.harnessVerification?.verified, true);
+    // A change with run facts opens on the task, as the Ready card.
+    assert.strictEqual(reviewed.view, 'workspace');
+    assert.strictEqual(sheetState(reviewed), 'Ready');
     const finished = transition(
       transition(transition(reviewed, M.FinishReview()).model, M.Confirm())
         .model,
@@ -1177,7 +973,8 @@ describe('Closed-loop harness', () => {
         }),
       })
     );
-    assert.strictEqual(done.toasts[0].type, 'warning');
+    // The card states the outcome once the change is staged, not before.
+    assert.isEmpty(done.toasts);
     assert.deepEqual(
       done.jobs.map(job => job.name),
       ['StartReviewFromOps']
@@ -1186,6 +983,17 @@ describe('Closed-loop harness', () => {
       done.model.pendingVerification?.compactOutput,
       'FAIL cache.test.ts\nexpected 2, got 3'
     );
+    const stagedFailure = transition(
+      done.model,
+      M.ReviewReady({ review: staged(null).review! })
+    );
+    assert.deepEqual(stagedFailure.toasts, [
+      {
+        title: 'The check still fails. The change is staged.',
+        type: 'warning',
+      },
+    ]);
+    assert.strictEqual(sheetState(stagedFailure.model), 'CheckFailed');
     const empty = transition(
       active,
       M.HarnessDone({
@@ -1206,194 +1014,203 @@ describe('Closed-loop harness', () => {
     assert.strictEqual(empty.toasts[0].type, 'error');
   });
 
-  it.effect('renders the Run & Verify CTA and the live stage rail', () =>
-    Effect.gen(function* () {
-      const scene = yield* HtmlScene.make(Observatory, {});
-      scene
-        .given(armed())
-        .expectMount(FocusCurrent({}))
-        .expectMount(ResizePane({ part: 'selection' }))
-        .expectMount(ResizePane({ part: 'explorer' }))
-        .expectMount(ResizePane({ part: 'threads' }))
-        .expect(Locator.text('Run & Verify'))
-        .toHaveCount(1);
-      scene.expect(Locator.attr('data-harness-note', 'true')).toHaveCount(1);
-      scene
-        .expect(Locator.text('Context is picked automatically'))
-        .toHaveCount(1);
-      scene.expect(Locator.className('rw-context')).toHaveCount(0);
-      scene
-        .expect(Locator.className('rw-automatic'))
-        .toHaveText(/stay selected for other tasks/);
-      scene
-        .expect(
-          Locator.and(
-            Locator.className('rw-verify-switch'),
-            Locator.attr('role', 'switch'),
-            Locator.attr('aria-checked', 'true')
-          )
-        )
-        .toHaveCount(1);
-      scene.expect(Locator.className('rw-turns-label')).toHaveText('Turns');
-      scene
-        .given({ ...armed(), composerMode: 'qa', taskMode: 'ask' })
-        .expectMount(FocusCurrent({}))
-        .expectMount(ResizePane({ part: 'selection' }))
-        .expectMount(ResizePane({ part: 'explorer' }))
-        .expectMount(ResizePane({ part: 'threads' }))
-        .expect(Locator.text('Ask agent'))
-        .toHaveCount(1);
-      const active = startHarness();
-      const run = active.runs[0];
-      const { key } = liveTurn(run);
-      const step = (state: string) =>
-        Locator.and(
-          Locator.className('rw-rail-step'),
-          Locator.attr('data-state', state)
-        );
-      scene
-        .given(active)
-        .expectMount(FocusCurrent({}))
-        .expectMount(ResizePane({ part: 'selection' }))
-        .expectMount(ResizePane({ part: 'explorer' }))
-        .expectMount(ResizePane({ part: 'threads' }))
-        .expect(step('active'))
-        .toHaveCount(1);
-      scene
-        .subscription(
-          key,
-          M.HarnessProgressed({
-            id: run.id,
-            progress: {
-              ...active.harness!,
-              stage: 'patch',
-              turn: 2,
-              files: 5,
-              skeletonFiles: 2,
-              promptTokens: 4200,
-              skeletonTokensSaved: 3400,
-              repairStage: 'verify',
-              diagnostic: 'expected 2, got 3',
-            },
-          })
-        )
-        .expect(step('done'))
-        .toHaveCount(1);
-      scene.expect(Locator.className('rw-rail-repair')).toHaveCount(1);
-      scene
-        .expect(Locator.className('rw-harness-metrics'))
-        .toHaveText(
-          /5 files \(2 outlines\) · 4\.2k prompt tokens · 3\.4k tokens saved by outlines · Turn 2\/2/
-        );
-      scene
-        .expect(Locator.className('rw-harness-diagnostic'))
-        .toHaveText(/expected 2, got 3/);
-      // Execution cards keep the active stage and cancellation visible.
-      scene
-        .given({
-          ...active,
-          modal: null,
-          harness: { ...active.harness!, stage: 'verify', turn: 2 },
-        })
-        .expectMount(FocusCurrent({}))
-        .expectMount(ResizePane({ part: 'selection' }))
-        .expectMount(ResizePane({ part: 'explorer' }))
-        .expectMount(ResizePane({ part: 'threads' }))
-        .expect(Locator.className('rw-live-pill'))
-        .toHaveText(/Verify · Turn 2\/2.*Cancel/);
-    })
-  );
+  it('shows Run, the plan and four pending steps before a run', () => {
+    const scene = show(armed());
+    scene.expect(primary).toHaveCount(1).expect(primary).toHaveText(/^Run/);
+    scene
+      .expect(Locator.className('rw-plan'))
+      .toHaveText(
+        /OpenCode reads the repo, makes the change, then runs pnpm test\./
+      );
+    const steps = Locator.inside(
+      Locator.className('rw-steps'),
+      Locator.tag('li')
+    );
+    scene.expect(steps).toHaveCount(4);
+    scene
+      .expect(Locator.and(steps, Locator.attr('data-state', 'pending')))
+      .toHaveCount(4);
+    scene
+      .expect(Locator.className('rw-steps'))
+      .toHaveText(/Read.*Edit.*Check.*Result/);
+    scene
+      .expect(Locator.className('rw-disclosure'))
+      .toHaveText(
+        'Your agent reads the files the harness picks. The check runs on this machine.'
+      );
+    // A question has no pipeline and names its files.
+    const ask = show(asking());
+    ask.expect(primary).toHaveCount(1).expect(primary).toHaveText(/^Ask/);
+    ask.expect(Locator.className('rw-steps')).toHaveCount(0);
+    ask
+      .expect(Locator.className('rw-plan'))
+      .toHaveText(/answers from the files you select\. No file is changed\./);
+    // No check: the plan says so before the run.
+    show({ ...armed(), autoVerify: false })
+      .expect(Locator.className('rw-plan'))
+      .toHaveText(/The check is off, so the result will be unchecked\./);
+  });
 
-  it.effect(
-    'shows the verified badge and the failed verify diagnostic in review',
-    () =>
-      Effect.gen(function* () {
-        const scene = yield* HtmlScene.make(Observatory, {});
-        const verification = {
-          verified: true,
-          verifyCmd: 'pnpm test',
-          verifyMs: 840,
-          turns: 1,
-          promptTokens: 4200,
-          skeletonTokensSaved: 3400,
-          compactOutput: '',
-        };
-        const reviewing = (harnessVerification: typeof verification) => ({
-          ...armed(),
-          view: 'review' as const,
-          rightRailOpen: false,
-          review: {
-            origin: 'task' as const,
-            comparisonGeneration: null,
-            errorChangeId: null,
-            backupId: 'b',
-            changes: [
-              {
-                id: 'c1',
-                status: 'pending' as const,
-                sourceModel: 'Local',
-                operation: harnessResult().operations[0],
-              },
-            ],
-            activeId: 'c1',
-            combo: 0,
-            sideBySide: true,
-            originals: [['c1', 'old'] as [string, string]],
-            error: null,
-            harnessVerification,
-          },
-        });
-        const badge = (state: string) =>
-          Locator.and(
-            Locator.className('rw-verified'),
-            Locator.attr('data-state', state)
-          );
-        const editor = AttachMonacoDiff({
-          purpose: 'review',
-          documentKey: JSON.stringify(['b', 'c1']),
-          originalAriaLabel: 'Snapshot · src/a.ts',
-          modifiedAriaLabel: 'Selected · Local · src/a.ts',
-          original: 'old',
-          modified: 'fixed',
-          language: 'typescript',
-          renderSideBySide: true,
-          dark: armed().dark,
-        });
-        scene
-          .given(reviewing(verification))
-          .expectMount(ResizePane({ part: 'threads' }))
-          .expectMount(editor)
-          .expectMount(FocusCurrent({}))
-          .expect(badge('verified'))
-          .toHaveText(/^Candidate passed pnpm test$/);
-        scene
-          .click('Details')
-          .expect(Locator.className('rw-details-body'))
-          .toHaveText(
-            /840ms · 1 turn.*4200 prompt tokens · 3400 tokens saved by outlines/
-          );
-        // Each review mounts Monaco, so the failed case gets its own scene.
-        const failed = yield* HtmlScene.make(Observatory, {});
-        failed
-          .given(
-            reviewing({
-              ...verification,
-              verified: false,
-              turns: 2,
-              compactOutput: 'expected 2, got 3',
-            })
-          )
-          .expectMount(ResizePane({ part: 'threads' }))
-          .expectMount(editor)
-          .expectMount(FocusCurrent({}))
-          .expect(Locator.and(badge('failed'), Locator.attr('open', '')))
-          .toHaveText(/Verify failed · 2 turns[\s\S]*expected 2, got 3/);
-        failed.expect(badge('verified')).toHaveCount(0);
-      })
-  );
+  it('shows one live step with its fact while the loop runs', () => {
+    const active = startHarness();
+    const live = (patch: Partial<NonNullable<AppModel['harness']>>) =>
+      show({
+        ...active,
+        harness: {
+          ...active.harness!,
+          packed,
+          files: 2,
+          ...patch,
+        },
+      });
+    const current = Locator.and(
+      Locator.tag('li'),
+      Locator.attr('aria-current', 'step')
+    );
+    const reading = live({ stage: 'pack' });
+    reading.expect(sheet).toHaveAttribute('data-state', 'Running');
+    reading.expect(current).toHaveCount(1).expect(current).toHaveText(/Read/);
+    const editing = live({ stage: 'patch', turn: 1 });
+    editing.expect(current).toHaveText(/Edit.*writing the change · try 1 of 2/);
+    const repairing = live({
+      stage: 'patch',
+      turn: 2,
+      repairStage: 'verify',
+      diagnostic: 'expected 2, got 3',
+    });
+    repairing
+      .expect(current)
+      .toHaveText(/Edit.*fixing what the check found · try 2 of 2/);
+    const checking = live({ stage: 'verify', turn: 2, command: 'pnpm test' });
+    checking.expect(current).toHaveCount(1);
+    checking.expect(current).toHaveText(/Check.*pnpm test/);
+    checking
+      .expect(
+        Locator.text(
+          'The change is tried in your folder for the check, then put back.'
+        )
+      )
+      .toHaveCount(1);
+    // Cancel is the only action, and the goal can no longer be edited.
+    checking.expect(primary).toHaveCount(1);
+    checking.expect(primary).toHaveText(/Cancel/);
+    checking.expect(Locator.attr('id', 'instructions')).toHaveCount(0);
+    checking
+      .expect(Locator.className('rw-goal-text'))
+      .toHaveText('fix the flaky cache');
+  });
+
+  it('states the outcome on one card and keeps emerald for a passed check', () => {
+    const tone = (value: string) =>
+      Locator.and(card, Locator.attr('data-tone', value));
+    const title = Locator.attr('id', 'outcome-title');
+    const passed = show(staged());
+    passed.expect(sheet).toHaveAttribute('data-state', 'Ready');
+    passed.expect(tone('success')).toHaveCount(1);
+    passed.expect(title).toHaveText('The change passed your check.');
+    passed
+      .expect(Locator.className('rw-facts'))
+      .toHaveText(
+        /Changed.*1 file.*\+1 -1.*Check.*pnpm test.*passed.*Tries.*1 of 2/
+      );
+    passed
+      .expect(Locator.className('rw-note'))
+      .toHaveText('Your files are unchanged. Accept writes the change.');
+    passed.expect(primary).toHaveCount(1).expect(primary).toHaveText('Accept');
+    passed.expect(Locator.text('Discard', { exact: true })).toHaveCount(1);
+    passed.expect(Locator.text('View diff', { exact: true })).toHaveCount(1);
+
+    const failed = show(
+      staged({ verified: false, turns: 2, compactOutput: 'expected 2, got 3' })
+    );
+    failed.expect(sheet).toHaveAttribute('data-state', 'CheckFailed');
+    failed.expect(tone('danger')).toHaveCount(1);
+    failed.expect(tone('success')).toHaveCount(0);
+    failed.expect(title).toHaveText('The check still fails after 2 tries.');
+    failed
+      .expect(Locator.className('rw-diagnostic'))
+      .toHaveText(/expected 2, got 3/);
+    failed
+      .expect(primary)
+      .toHaveCount(1)
+      .expect(primary)
+      .toHaveText('View diff');
+    failed.expect(Locator.text('Run again', { exact: true })).toHaveCount(1);
+    failed.expect(Locator.text('Accept', { exact: true })).toHaveCount(0);
+
+    const unchecked = show(staged({ checked: false, verifyCmd: '' }));
+    unchecked.expect(sheet).toHaveAttribute('data-state', 'Unchecked');
+    unchecked.expect(tone('warning')).toHaveCount(1);
+    unchecked.expect(title).toHaveText('Ready, not checked.');
+    unchecked.expect(primary).toHaveCount(1);
+    unchecked.expect(primary).toHaveText('View diff');
+    unchecked
+      .expect(Locator.text('Accept without a check', { exact: true }))
+      .toHaveCount(1);
+    unchecked.expect(Locator.text('Check now', { exact: true })).toHaveCount(1);
+
+    const stale = show(staged({ stale: true }));
+    stale.expect(tone('warning')).toHaveCount(1);
+    stale.expect(title).toHaveText('Files changed since the check.');
+    stale
+      .expect(primary)
+      .toHaveCount(1)
+      .expect(primary)
+      .toHaveText('Check again');
+  });
+
+  it('heads the diff with its size and offers Accept anyway only without a pass', () => {
+    const anyway = Locator.text('Accept anyway', { exact: true });
+    const passed = show(staged(verification, 'review'));
+    passed
+      .expect(
+        Locator.inside(Locator.className('rw-diff-head'), Locator.tag('h1'))
+      )
+      .toHaveText('Diff · 1 file · +1 -1');
+    passed.expect(Locator.text('Back to task', { exact: true })).toHaveCount(1);
+    passed.expect(anyway).toHaveCount(0);
+    passed
+      .expect(
+        Locator.and(
+          Locator.className('rw-verified'),
+          Locator.attr('data-state', 'verified')
+        )
+      )
+      .toHaveText('The change passed pnpm test');
+    const failed = show(
+      staged(
+        { verified: false, turns: 2, compactOutput: 'expected 2, got 3' },
+        'review'
+      )
+    );
+    failed.expect(anyway).toHaveCount(1);
+    failed
+      .expect(
+        Locator.and(
+          Locator.className('rw-verified'),
+          Locator.attr('data-state', 'failed'),
+          Locator.attr('open', '')
+        )
+      )
+      .toHaveText(/Check failed · 2 tries · pnpm test[\s\S]*expected 2, got 3/);
+    failed
+      .expect(
+        Locator.and(
+          Locator.className('rw-verified'),
+          Locator.attr('data-state', 'verified')
+        )
+      )
+      .toHaveCount(0);
+    show(staged({ checked: false }, 'review'))
+      .expect(anyway)
+      .toHaveCount(1);
+    show(staged(null, 'review'))
+      .expect(Locator.className('rw-check-line'))
+      .toHaveText(/No check has run/);
+  });
 });
 
-describe('UX Craft, State Reliability & Demo Mode', () => {
+describe('UX Craft, State Reliability & Sample', () => {
   afterEach(() => {
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
@@ -1402,7 +1219,7 @@ describe('UX Craft, State Reliability & Demo Mode', () => {
   it('defaults arcaneQuipsEnabled to false and blocks SetVerifyCmd while busy', () => {
     const base = initialModel();
     assert.isFalse(base.arcaneQuipsEnabled);
-    const active = startTurn('single');
+    const active = startTurn();
     const blocked = transition(
       active,
       M.SetVerifyCmd({ value: 'cargo test' })
@@ -1570,163 +1387,111 @@ describe('UX Craft, State Reliability & Demo Mode', () => {
   );
 
   it.effect(
-    'guards Escape from closing FileViewer when focus is inside an input or Monaco editor',
+    'guards Escape from closing the file viewer when focus is inside a field',
     () =>
       Effect.gen(function* () {
-        yield* Effect.promise(() => import('#lib/demo_workspace'));
         const play = yield* HtmlPlay.make(App, {});
-        // Open FileViewer by clicking a file after loading demo workspace.
-        const demoBtn = HtmlLocator.role('button', {
-          name: 'Try sample comparison',
-        });
-        yield* play.click(demoBtn);
-        yield* Effect.promise(() => new Promise(r => setTimeout(r, 15)));
-        yield* play.click(HtmlLocator.role('button', { name: 'Workbench' }));
-        const pkgBtn = HtmlLocator.role('button', { name: 'package.json' });
+        yield* play.click(button('Try the sample project'));
+        yield* tick();
+        // The file tree lives in the Files inspector, closed by default.
+        yield* play.expect(HtmlLocator.label('Filter files…')).toBeAbsent();
+        yield* play.click(button('Files'));
+        const pkgBtn = button('package.json');
         yield* play.expect(pkgBtn).toExist();
         yield* play.click(pkgBtn);
-        const closeBtn = HtmlLocator.role('button', { name: 'Close file' });
+        yield* tick();
+        const closeBtn = button('Back to task');
         yield* play.expect(closeBtn).toExist();
-        // Focusing the Explorer filter input and pressing Escape must NOT close FileViewer.
+        // Escape in the filter field must not close the file.
         yield* play.focus(HtmlLocator.label('Filter files…'));
         yield* play.press('Escape');
         yield* play.expectIgnored();
         yield* play.expect(closeBtn).toExist();
-        // Focusing a regular button and pressing Escape DOES close FileViewer.
+        // Escape on a plain button closes it and the task comes back.
         yield* play.focus(closeBtn);
         yield* play.press('Escape');
         yield* play.expect(closeBtn).toBeAbsent();
+        yield* play.expect(button('Simulate accept')).toExist();
       }).pipe(Effect.provide(TestHost.layer()))
   );
 
-  it.effect(
-    'renders DiffReview error status in destructive color, hides Combo ×0, and steps changes',
-    () =>
-      Effect.gen(function* () {
-        const scene = yield* HtmlScene.make(Observatory, {});
-        const base = initialModel();
-        const op = (filePath: string, content: string) => ({
-          type: 'modify' as const,
-          filePath,
-          content,
-          isNewFile: false,
-          matchInfo: {
-            strategy: 'exact' as const,
-            confidence: 1,
-            hunksApplied: 1,
-            addedLines: 1,
-            removedLines: 1,
-            warnings: [],
-            entropy: {
-              meanBits: 3.1,
-              baselineBits: 3.0,
-              zScore: 0.12,
-              curseLevel: 'calm' as const,
-              suspiciousLines: [],
-            },
-          },
-        });
-        const reviewModel: AppModel = {
-          ...base,
-          rootPath: '/repo',
-          view: 'review',
-          rightRailOpen: false,
-          review: {
-            origin: 'task' as const,
-            comparisonGeneration: null,
-            errorChangeId: 'c1',
-            backupId: 'demo-backup',
-            activeId: 'c1',
-            combo: 0,
-            sideBySide: true,
-            originals: [
-              ['c1', 'old1'],
-              ['c2', 'old2'],
-            ],
-            error: 'Write failed for a.ts',
-            changes: [
-              { id: 'c1', status: 'error', operation: op('a.ts', 'new1') },
-              { id: 'c2', status: 'pending', operation: op('b.ts', 'new2') },
-            ],
-          },
-        };
-        const editor = AttachMonacoDiff({
-          purpose: 'review',
-          documentKey: JSON.stringify(['demo-backup', 'c1']),
-          originalAriaLabel: 'Snapshot · a.ts',
-          modifiedAriaLabel: 'Selected · a.ts',
-          original: 'old1',
-          modified: 'new1',
-          language: 'typescript',
-          renderSideBySide: true,
-          dark: base.dark,
-        });
-        scene
-          .given(reviewModel)
-          .expectMount(ResizePane({ part: 'threads' }))
-          .expectMount(editor)
-          .expectMount(FocusCurrent({}))
-          .expect(Locator.text('Combo ×0'))
-          .toHaveCount(0);
-        scene
-          .expect(
-            Locator.and(
-              Locator.className('text-destructive'),
-              Locator.text('Error', { exact: true })
-            )
-          )
-          .toHaveCount(1);
-        scene
-          .click('Details')
-          .expect(Locator.text('Line surprisal · z 0.12'))
-          .toHaveCount(1);
+  it('shows a write error on its file only, and steps between files', () => {
+    const base = staged(null, 'review');
+    const matched = (filePath: string, content: string) => ({
+      ...operation(filePath, content),
+      matchInfo: {
+        strategy: 'exact' as const,
+        confidence: 1,
+        hunksApplied: 1,
+        addedLines: 1,
+        removedLines: 1,
+        warnings: [],
+        entropy: {
+          meanBits: 3.1,
+          baselineBits: 3.0,
+          zScore: 0.12,
+          curseLevel: 'calm' as const,
+          suspiciousLines: [],
+        },
+      },
+    });
+    const reviewModel: AppModel = {
+      ...base,
+      rightRailOpen: false,
+      review: {
+        ...base.review!,
+        errorChangeId: 'c1',
+        backupId: 'demo-backup',
+        originals: [
+          ['c1', 'old1'],
+          ['c2', 'old2'],
+        ],
+        error: 'Write failed for a.ts',
+        changes: [
+          { id: 'c1', status: 'error', operation: matched('a.ts', 'new1') },
+          { id: 'c2', status: 'pending', operation: matched('b.ts', 'new2') },
+        ],
+      },
+    };
+    assert.strictEqual(sheetState(reviewModel), 'Unchecked');
+    const scene = show(reviewModel);
+    scene.expect(Locator.text('Combo ×0')).toHaveCount(0);
+    scene
+      .expect(
+        Locator.and(
+          Locator.className('rw-warning'),
+          Locator.attr('role', 'alert')
+        )
+      )
+      .toHaveText('Write failed for a.ts');
+    show({ ...reviewModel, drawer: 'file' })
+      .expect(Locator.text('Line surprisal · z 0.12'))
+      .toHaveCount(1);
+    const stepped = transition(
+      reviewModel,
+      M.StepReviewChange({ delta: 1 })
+    ).model;
+    assert.strictEqual(stepped.review?.activeId, 'c2');
+    show(stepped).expect(Locator.text('Write failed for a.ts')).toHaveCount(0);
+    const toggled = transition(stepped, M.ToggleDiff()).model;
+    assert.isFalse(toggled.review?.sideBySide);
+  });
 
-        scene.expect(Locator.text('Write failed for a.ts')).toHaveCount(1);
-        const stepped = transition(
-          reviewModel,
-          M.StepReviewChange({ delta: 1 })
-        ).model;
-        assert.strictEqual(stepped.review?.activeId, 'c2');
-        scene
-          .given(stepped)
-          .expectMount(ResizePane({ part: 'threads' }))
-          .expectMount(
-            AttachMonacoDiff({
-              purpose: 'review',
-              documentKey: JSON.stringify(['demo-backup', 'c2']),
-              originalAriaLabel: 'Snapshot · b.ts',
-              modifiedAriaLabel: 'Selected · b.ts',
-              original: 'old2',
-              modified: 'new2',
-              language: 'typescript',
-              renderSideBySide: true,
-              dark: base.dark,
-            })
-          )
-          .expectMount(FocusCurrent({}))
-          .expect(Locator.text('Write failed for a.ts'))
-          .toHaveCount(0);
-        const toggled = transition(stepped, M.ToggleDiff()).model;
-        assert.isFalse(toggled.review?.sideBySide);
-      })
-  );
-
-  it('bootstraps interactive demo workspace with URL overrides for view, theme, and scheme', async () => {
+  it('bootstraps the sample with URL overrides for state, theme and scheme', async () => {
     const { parseDemoUrlParams, createDemoWorkspacePatch, DEMO_ROOT } =
       await import('#lib/demo_workspace');
     const overrides = parseDemoUrlParams(
-      '?demo=1&view=review&theme=ember&scheme=light'
+      '?demo=1&state=diff&theme=ember&scheme=light'
     );
     assert.deepEqual(overrides, {
       demo: true,
-      view: 'review',
+      state: 'diff',
       theme: 'ember',
       dark: false,
     });
-    const patch = createDemoWorkspacePatch(overrides);
     const loaded = transition(
       initialModel(),
-      M.DemoWorkspaceLoaded({ patch })
+      M.DemoWorkspaceLoaded({ patch: createDemoWorkspacePatch(overrides) })
     ).model;
     assert.strictEqual(loaded.rootPath, DEMO_ROOT);
     assert.strictEqual(loaded.view, 'review');
@@ -1734,60 +1499,45 @@ describe('UX Craft, State Reliability & Demo Mode', () => {
     assert.isFalse(loaded.dark);
     assert.isNotNull(loaded.constellation);
     assert.isNotNull(loaded.archaeology);
-    assert.isUndefined(loaded.review?.harnessVerification);
+    // The verdict is the recording. Nothing is applied until the user says so.
+    assert.strictEqual(
+      loaded.review?.harnessVerification?.checked,
+      SAMPLE_RUN.check.executed
+    );
     assert.deepEqual(
       loaded.review?.changes.map(c => c.status),
-      ['pending', 'pending', 'pending']
+      Array(SAMPLE_RUN.files_changed).fill('pending')
     );
+    // The removed compare view and its parameters fall back to the task.
+    const old = createDemoWorkspacePatch(
+      parseDemoUrlParams('?demo=1&view=arena&compare=src/cart.js')
+    );
+    assert.strictEqual(old.view, 'workspace');
+    assert.strictEqual(old.taskMode, 'single');
   });
 
-  it.effect(
-    'exposes partial folders, dependency map controls and defined signal meters',
-    () =>
-      Effect.gen(function* () {
-        const { createDemoWorkspacePatch } = yield* Effect.promise(
-          () => import('#lib/demo_workspace')
-        );
-        const demoModel: AppModel = {
-          ...initialModel(),
-          ...createDemoWorkspacePatch(),
-        };
-        const ws = yield* HtmlScene.make(Observatory, {});
-        ws.given({ ...demoModel, view: 'workspace' })
-          .expectMount(FocusCurrent({}))
-          .expectMount(ResizePane({ part: 'selection' }))
-          .expectMount(ResizePane({ part: 'explorer' }))
-          .expectMount(ResizePane({ part: 'threads' }))
-          .expect(Locator.attr('aria-checked', 'mixed'))
-          .toHaveCount(1);
-
-        const constellation = yield* HtmlScene.make(Observatory, {});
-        constellation
-          .given({ ...demoModel, view: 'constellation' })
-          .expect(
-            Locator.and(
-              Locator.attr('role', 'group'),
-              Locator.attr('aria-label', 'Dependency map')
-            )
-          )
-          .toHaveCount(1);
-        constellation
-          .expect(
-            Locator.and(
-              Locator.className('rw-node'),
-              Locator.attr('role', 'button'),
-              Locator.attr('tabindex', '0')
-            )
-          )
-          .toHaveCount(demoModel.constellation!.nodes.length);
-
-        const tarot = yield* HtmlScene.make(Observatory, {});
-        tarot
-          .given({ ...demoModel, view: 'tarot' })
-          .expect(Locator.attr('role', 'meter'))
-          .toHaveCount(2);
-      })
-  );
+  it('exposes dependency map controls and defined signal meters', () => {
+    const sample = sampleModel();
+    show({ ...sample, view: 'constellation' })
+      .expect(
+        Locator.and(
+          Locator.attr('role', 'group'),
+          Locator.attr('aria-label', 'Dependency map')
+        )
+      )
+      .toHaveCount(1)
+      .expect(
+        Locator.and(
+          Locator.className('rw-node'),
+          Locator.attr('role', 'button'),
+          Locator.attr('tabindex', '0')
+        )
+      )
+      .toHaveCount(sample.constellation!.nodes.length);
+    show({ ...sample, view: 'tarot' })
+      .expect(Locator.attr('role', 'meter'))
+      .toHaveCount(2);
+  });
 
   it('preserves pending context refresh when deselecting a file mid-reload', () => {
     const base: AppModel = {
@@ -1817,117 +1567,15 @@ describe('UX Craft, State Reliability & Demo Mode', () => {
     assert.isTrue(next.model.contextPending);
     assert.strictEqual(next.jobs.length, 1);
   });
-
-  it.effect(
-    'mounts the two submitted sources with a stable comparison identity',
-    () =>
-      Effect.gen(function* () {
-        const { createDemoWorkspacePatch } = yield* Effect.promise(
-          () => import('#lib/demo_workspace')
-        );
-        const model = transition(
-          initialModel(),
-          M.DemoWorkspaceLoaded({ patch: createDemoWorkspacePatch() })
-        ).model;
-        const comparison = model.submittedComparison!;
-        const [original, modified] = comparison.slots.map(slot => {
-          const op = slot.analysis!.operations[0];
-          if (op.type !== 'modify') throw Error('Expected sample modification');
-          return op.content;
-        });
-        const scene = yield* HtmlScene.make(Observatory, {});
-        scene
-          .given(model)
-          .expectMount(ResizePane({ part: 'threads' }))
-          .expectMount(
-            AttachMonacoDiff({
-              purpose: 'compare',
-              documentKey: JSON.stringify([
-                comparison.generation,
-                'src/deliver.js',
-                'A',
-                'B',
-              ]),
-              originalAriaLabel: 'A · Proposal A · src/deliver.js',
-              modifiedAriaLabel: 'B · Proposal B · src/deliver.js',
-              original,
-              modified,
-              language: 'javascript',
-              dark: false,
-              renderSideBySide: true,
-            })
-          );
-      })
-  );
-
-  it('deep-links demo compare view, keeps risk-first order, and allows Arena-to-Review staging', async () => {
-    const { parseDemoUrlParams, createDemoWorkspacePatch } = await import(
-      '#lib/demo_workspace'
-    );
-    const { computeChangeRiskScore } = await import('#lib/prompt_optimizer');
-    const overrides = parseDemoUrlParams(
-      '?demo=1&view=arena&compare=src-tauri/src/harness.rs&lens=ghosts'
-    );
-    const loaded = transition(
-      initialModel(),
-      M.DemoWorkspaceLoaded({ patch: createDemoWorkspacePatch(overrides) })
-    ).model;
-    assert.strictEqual(loaded.arenaComparePath, 'src/deliver.js');
-    assert.deepEqual(loaded.arenaCompareModels, ['A', 'B']);
-    assert.strictEqual(loaded.lens, 'ghosts');
-    assert.isNull(loaded.review);
-    assert.isEmpty(loaded.submittedComparison!.selectedWinners);
-    let model = loaded;
-    for (const [path, id] of [
-      ['test/deliver.test.js', 'B'],
-      ['src/deliver.js', 'A'],
-    ]) {
-      model = transition(
-        model,
-        M.PickWinner({
-          path,
-          id,
-          generation: model.submittedComparison!.generation,
-          revision: 0,
-        })
-      ).model;
-    }
-    model = transition(model, M.IncludeIdentical()).model;
-    const staged = transition(model, M.StartReviewFromOps());
-    assert.isTrue(staged.model.reviewBusy);
-    assert.strictEqual(staged.jobs.length, 1);
-    assert.isEmpty(staged.toasts);
-    const job = staged.jobs[0];
-    if (job._tag !== 'Effect') throw Error('Expected the staging command');
-    const result = await Effect.runPromise(job.effect);
-    if (!Schema.is(M)(result) || result._tag !== 'ReviewReady')
-      throw Error('Expected a review');
-    const ready = transition(staged.model, result).model;
-    const changes = ready.review!.changes;
-    assert.deepEqual(
-      changes.map(c => c.sourceModel),
-      ['A · Proposal A', 'A · Proposal A', 'B · Proposal B']
-    );
-    assert.deepEqual(
-      changes.map(c => computeChangeRiskScore(c)),
-      [20, 20, 20]
-    );
-    assert.isEmpty(transition(ready, M.StartReviewFromOps()).jobs);
-  });
 });
 
-describe('Task, Compare and Review interactions', () => {
+describe('Task and Review interactions', () => {
   afterEach(() => {
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
   });
-  async function sample(view: AppModel['view'] = 'arena') {
-    const { createDemoWorkspacePatch } = await import('#lib/demo_workspace');
-    return transition(
-      initialModel(),
-      M.DemoWorkspaceLoaded({ patch: createDemoWorkspacePatch({ view }) })
-    ).model;
-  }
+  const sample = (state: 'draft' | 'ready' | 'applied' | 'diff' = 'ready') =>
+    sampleModel({ state });
   async function complete(m: AppModel, message: typeof M.Type) {
     const next = transition(m, message);
     const job = next.jobs[0];
@@ -1938,91 +1586,85 @@ describe('Task, Compare and Review interactions', () => {
     return transition(next.model, result);
   }
 
-  it.effect(
-    'opens a standalone browser launch screen and shows the failed repository with Retry',
-    () =>
-      Effect.gen(function* () {
-        const scene = yield* HtmlScene.make(Observatory, {});
-        scene
-          .given(initialModel())
-          .expect(Locator.text('Try sample comparison'))
-          .toHaveCount(1)
-          .expect(Locator.className('rw-composer'))
-          .toHaveCount(0)
-          .expect(Locator.className('rw-explorer'))
-          .toHaveCount(0)
-          .expect(Locator.text('Open repository'))
-          .toHaveCount(0);
-        scene
-          .given({
-            ...initialModel(),
-            openingPath: '/tmp/example',
-            loading: true,
-          })
-          .expect(Locator.text('Opening example…'))
-          .toHaveCount(1);
-        scene
-          .given({ ...initialModel(), openError: 'Permission denied' })
-          .expect(Locator.text('Permission denied'))
-          .toHaveCount(1)
-          .expect(Locator.text('Retry'))
-          .toHaveCount(1);
-      })
-  );
+  it('opens a standalone browser launch screen and shows the failed repository with Retry', () => {
+    show(initialModel())
+      .expect(Locator.text('Try the sample project'))
+      .toHaveCount(1)
+      .expect(Locator.text('A new kind of coding harness.'))
+      .toHaveCount(1)
+      .expect(Locator.text('A recorded run. Nothing executes in the browser.'))
+      .toHaveCount(1)
+      .expect(sheet)
+      .toHaveCount(0)
+      .expect(Locator.className('rw-explorer'))
+      .toHaveCount(0)
+      .expect(Locator.text('Open repository'))
+      .toHaveCount(0);
+    // The launch card walks the same four steps the task shows.
+    show(initialModel())
+      .expect(Locator.className('rw-flow'))
+      .toHaveText(/Read.*Edit.*Check.*Result/);
+    show({ ...initialModel(), openingPath: '/tmp/example', loading: true })
+      .expect(Locator.text('Opening example…'))
+      .toHaveCount(1);
+    show({ ...initialModel(), openError: 'Permission denied' })
+      .expect(Locator.text('Permission denied'))
+      .toHaveCount(1)
+      .expect(Locator.text('Retry'))
+      .toHaveCount(1);
+  });
 
   it.effect(
-    'filters the thread queue, expands settled work and manages a background thread',
+    'filters the task rail, expands settled work and manages a background task',
     () =>
       Effect.gen(function* () {
-        yield* Effect.promise(() => import('#lib/demo_workspace'));
         const play = yield* HtmlPlay.make(App, {});
-        const button = (name: string) => HtmlLocator.role('button', { name });
-        yield* play.click(button('Try sample comparison'));
-        yield* Effect.promise(() => new Promise(r => setTimeout(r, 30)));
-        const done = 'Reject malformed event IDs',
-          old = 'Drop stale retry headers',
-          draft = 'Add jitter to 503 backoff';
-        const clear = button('Clear thread filter');
+        yield* play.click(button('Try the sample project'));
+        yield* tick(30);
+        const done = DECIMALS.title,
+          old = EMPTY_CART.title,
+          draft = SHIPPING.title;
+        const clear = button('Clear task filter');
         // Status and search sit behind one header icon. Picking a status
         // closes the menu and leaves a single chip that resets the list.
-        const show = (status: string) =>
+        const pick = (status: string) =>
           Effect.gen(function* () {
-            yield* play.click(button('Filter threads'));
+            yield* play.click(button('Filter tasks'));
             yield* play.click(button(status));
             yield* play.expect(button(status)).toBeAbsent();
           });
         yield* play.expect(button(old)).toBeAbsent();
         yield* play.expect(button('Working')).toBeAbsent();
         yield* play.expect(clear).toBeAbsent();
-        yield* play.expect(button('New worktree thread')).toExist();
+        yield* play.expect(button('New task in a worktree')).toExist();
         yield* play.click(button('Settled (1)'));
         yield* play.expect(button(old)).toExist();
-        yield* show('Working');
+        yield* pick('Working');
         yield* play.expect(button(draft)).toBeAbsent();
         yield* play.expect(clear).toExist();
-        yield* show('Done');
+        yield* pick('Done');
         yield* play.expect(button(done)).toExist();
         yield* play.click(button('Settle ' + done));
         yield* play.expect(button(done)).toBeAbsent();
-        yield* show('Settled');
+        yield* pick('Settled');
         yield* play.expect(button(old)).toExist();
         yield* play.click(button('Unsettle ' + done));
         yield* play.click(clear);
         yield* play.expect(clear).toBeAbsent();
         yield* play.expect(button(done)).toExist();
         yield* play.click(button('Manage ' + draft));
-        yield* play.click(button('Archive thread'));
+        yield* play.click(button('Archive task'));
         yield* play.expect(button(draft)).toBeAbsent();
-        yield* show('Archived');
+        yield* pick('Archived');
         yield* play.expect(button(draft)).toExist();
         yield* play.click(button('Manage ' + draft));
-        yield* play.click(button('Unarchive thread'));
-        yield* show('Active');
+        yield* play.click(button('Unarchive task'));
+        yield* pick('Active');
         yield* play.expect(clear).toBeAbsent();
         yield* play.expect(button(draft)).toExist();
         // Search narrows the same list and reports itself in the chip.
-        yield* play.click(button('Filter threads'));
-        yield* play.type(HtmlLocator.label('Search threads…'), 'jitter');
+        yield* play.click(button('Filter tasks'));
+        yield* play.type(HtmlLocator.label('Search tasks…'), 'shipping');
         yield* play.expect(button(draft)).toExist();
         yield* play.expect(button(done)).toBeAbsent();
         yield* play.expect(clear).toExist();
@@ -2032,146 +1674,151 @@ describe('Task, Compare and Review interactions', () => {
   );
 
   it.effect(
-    'switches workbench artifacts, opens a new thread and restores the compared thread from the rail',
+    'opens Files on demand, starts a new task and returns to the first one from the rail',
     () =>
       Effect.gen(function* () {
-        yield* Effect.promise(() => import('#lib/demo_workspace'));
         const play = yield* HtmlPlay.make(App, {});
-        const button = (name: string) => HtmlLocator.role('button', { name });
-        yield* play.click(button('Try sample comparison'));
-        yield* Effect.promise(() => new Promise(r => setTimeout(r, 30)));
-        yield* play.click(button('Workbench'));
-        yield* play.click(button('Add jitter to 503 backoff'));
-        yield* play.expect(button('Files (2)')).toExist();
-        yield* play.expect(button('Open Patch Arena')).toBeAbsent();
-        yield* play.click(button('New thread'));
-        yield* play.expect(button('Files (0)')).toExist();
-        yield* play.click(button('Retry webhook on 504'));
-        yield* play.expect(button('Files (3)')).toExist();
-        yield* play.click(button('Open Patch Arena'));
+        yield* play.click(button('Try the sample project'));
+        yield* tick(30);
+        // The sample opens on the task with its outcome. Files stay closed.
+        yield* play.expect(button('Simulate accept')).toExist();
         yield* play.expect(HtmlLocator.label('Filter files…')).toBeAbsent();
-        yield* play.click(button('Files (3)'));
+        yield* play.click(button('Files'));
         yield* play.expect(HtmlLocator.label('Filter files…')).toExist();
-        yield* play.click(button('Threads'));
-        yield* play.expect(button('Add jitter to 503 backoff')).toBeAbsent();
+        yield* play.expect(Locator.text('Read by the harness')).toExist();
+        yield* play.expect(Locator.text('Changed', { exact: true })).toExist();
+        yield* play.click(button('Files'));
+        yield* play.expect(HtmlLocator.label('Filter files…')).toBeAbsent();
+        // A draft task shows the goal field and no outcome.
+        yield* play.click(button(SHIPPING.title));
+        yield* play.expect(HtmlLocator.label('Goal')).toExist();
+        yield* play.expect(button('Simulate accept')).toBeAbsent();
+        yield* play.click(button('New task'));
+        yield* play.expect(HtmlLocator.label('Goal')).toExist();
+        yield* play.click(button(HERO.title));
+        yield* play.expect(button('Simulate accept')).toExist();
+        yield* play.click(button('Tasks'));
+        yield* play.expect(button(SHIPPING.title)).toBeAbsent();
       }).pipe(Effect.provide(TestHost.layer()))
-  );
-  it.effect(
-    'shows only direct modes until the Settings switch is enabled and hides all manual controls again on opt-out',
-    () =>
-      Effect.gen(function* () {
-        yield* Effect.promise(() => import('#lib/demo_workspace'));
-        const play = yield* HtmlPlay.make(App, {});
-        const button = (name: string) => HtmlLocator.role('button', { name });
-        const toggle = HtmlLocator.role('switch', {
-          name: 'Enable legacy Copy & Paste workflow',
-        });
-        const tick = () =>
-          Effect.promise(
-            () => new Promise<void>(resolve => setTimeout(resolve, 25))
-          );
-        yield* play.click(button('Try sample comparison'));
-        yield* tick();
-        yield* play.click(button('Workbench'));
-        for (const label of ['Agent', 'Compare', 'Open Patch Arena'])
-          yield* play.expect(button(label)).toExist();
-        for (const label of [
-          'Legacy copy',
-          'Generate & Copy Prompt',
-          'Try example',
-        ])
-          yield* play.expect(button(label)).toBeAbsent();
-        yield* play.expect(HtmlLocator.label('Markdown response')).toBeAbsent();
-        yield* play.expect(HtmlLocator.label('Response A')).toBeAbsent();
-        yield* play.expect(toggle).toBeAbsent();
-        yield* play.click(button('Settings'));
-        yield* play.click(toggle);
-        yield* play.click(button('Save settings'));
-        yield* play.expect(button('Legacy copy')).toExist();
-        yield* play.click(button('Legacy copy'));
-        yield* play.expect(button('Generate & Copy Prompt')).toExist();
-        yield* play.expect(HtmlLocator.label('Markdown response')).toExist();
-        yield* play.click(button('Try example'));
-        yield* play.click(button('Review'));
-        yield* tick();
-        yield* play.expect(button('Simulate apply')).toExist();
-        yield* play.click(button('Finish review…'));
-        yield* play.click(button('End simulation'));
-        yield* tick();
-        yield* play.click(button('Settings'));
-        yield* play.click(toggle);
-        yield* play.click(button('Save settings'));
-        yield* play.expect(button('Open Patch Arena')).toExist();
-        yield* play.expect(button('Legacy copy')).toBeAbsent();
-        yield* play.expect(HtmlLocator.label('Markdown response')).toBeAbsent();
-      }).pipe(Effect.provide(TestHost.layer()))
-  );
-  it.effect(
-    'hides all manual response editors on desktop unless settings allows them',
-    () =>
-      Effect.gen(function* () {
-        const scene = yield* HtmlScene.make(Observatory, {});
-        for (const legacyClipboardEnabled of [false, true]) {
-          scene
-            .given({
-              ...initialModel(),
-              rootPath: '/repo',
-              legacyClipboardEnabled,
-            })
-            .expectMount(FocusCurrent({}))
-            .expectMount(ResizePane({ part: 'selection' }))
-            .expectMount(ResizePane({ part: 'explorer' }))
-            .expectMount(ResizePane({ part: 'threads' }))
-            .expect(Locator.className('rw-paste'))
-            .toHaveCount(legacyClipboardEnabled ? 1 : 0)
-            .expect(Locator.attr('aria-label', 'Response A'))
-            .toHaveCount(legacyClipboardEnabled ? 1 : 0)
-            .expect(Locator.text('Legacy copy'))
-            .toHaveCount(legacyClipboardEnabled ? 1 : 0)
-            .expect(Locator.text('Generate & Copy Prompt'))
-            .toHaveCount(0);
-        }
-      })
   );
 
   it.effect(
-    'chooses A, B and the shared retry file, then simulates apply and revert without native IPC',
+    'keeps legacy copy out of sight until the Settings switch is on, and hides it again on opt-out',
     () =>
       Effect.gen(function* () {
-        yield* Effect.promise(() => import('#lib/demo_workspace'));
+        const play = yield* HtmlPlay.make(App, {});
+        const toggle = HtmlLocator.role('switch', {
+          name: 'Enable legacy Copy & Paste workflow',
+        });
+        const more = button('More ways to run');
+        const legacyRow = button('Legacy copy and paste');
+        const openSettings = Effect.gen(function* () {
+          yield* play.click(button('More'));
+          yield* play.click(button('Settings'));
+        });
+        yield* play.click(button('Try the sample project'));
+        yield* tick();
+        yield* play.click(button(SHIPPING.title));
+        yield* play.click(more);
+        yield* play.expect(button('Ask a question (no edits)')).toExist();
+        yield* play.expect(legacyRow).toBeAbsent();
+        yield* play.press('Escape');
+        for (const label of ['Generate & Copy Prompt', 'Stage the change'])
+          yield* play.expect(button(label)).toBeAbsent();
+        yield* play.expect(HtmlLocator.label('Paste the reply')).toBeAbsent();
+        yield* play.expect(toggle).toBeAbsent();
+        yield* openSettings;
+        yield* play.click(toggle);
+        yield* play.click(button('Save settings'));
+        yield* play.click(more);
+        yield* play.expect(legacyRow).toExist();
+        yield* play.click(legacyRow);
+        yield* play.expect(button('Generate & Copy Prompt')).toExist();
+        yield* play.expect(HtmlLocator.label('Paste the reply')).toExist();
+        yield* openSettings;
+        yield* play.click(toggle);
+        yield* play.click(button('Save settings'));
+        yield* play.expect(button('Generate & Copy Prompt')).toBeAbsent();
+        yield* play.expect(HtmlLocator.label('Paste the reply')).toBeAbsent();
+        yield* play.expect(HtmlLocator.label('Goal')).toExist();
+        yield* play.click(more);
+        yield* play.expect(legacyRow).toBeAbsent();
+      }).pipe(Effect.provide(TestHost.layer()))
+  );
+
+  it('keeps legacy copy off by default and off the sheet unless Settings allows it', () => {
+    assert.isFalse(initialModel().legacyClipboardEnabled);
+    assert.isFalse(sampleModel().legacyClipboardEnabled);
+    for (const legacyClipboardEnabled of [false, true]) {
+      // A saved clipboard task opens as a normal task while the switch is off.
+      const scene = show({
+        ...armed(),
+        taskMode: 'clipboard',
+        legacyClipboardEnabled,
+      });
+      scene
+        .expect(Locator.className('rw-paste'))
+        .toHaveCount(legacyClipboardEnabled ? 1 : 0)
+        .expect(Locator.text('Generate & Copy Prompt'))
+        .toHaveCount(legacyClipboardEnabled ? 1 : 0)
+        .expect(primary)
+        .toHaveCount(1);
+    }
+    // The switch alone changes nothing on an edit task.
+    show({ ...armed(), legacyClipboardEnabled: true })
+      .expect(Locator.className('rw-paste'))
+      .toHaveCount(0)
+      .expect(Locator.text('Generate & Copy Prompt'))
+      .toHaveCount(0);
+  });
+
+  it.effect(
+    'simulates accept, undo and discard in the sample without native IPC',
+    () =>
+      Effect.gen(function* () {
         const ipc = vi.spyOn(api, 'hasTauriIpc');
         const write = vi.spyOn(api, 'writeFileContent');
         const backup = vi.spyOn(api, 'backupFiles');
         const play = yield* HtmlPlay.make(App, {});
-        const button = (name: string) => HtmlLocator.role('button', { name });
-        const tick = () =>
-          Effect.promise(
-            () => new Promise<void>(resolve => setTimeout(resolve, 20))
-          );
-        yield* play.click(button('Try sample comparison'));
+        const title = Locator.attr('id', 'outcome-title');
+        yield* play.click(button('Try the sample project'));
         yield* tick();
         ipc.mockClear();
-        yield* play.click(button('Use A'));
-        yield* play.click(
-          button('test/deliver.test.js · Different · Unchosen')
-        );
-        yield* play.click(button('Use B'));
-        yield* play.click(button('src/retry.js · Identical · Unchosen'));
-        yield* play.click(button('Use shared version'));
-        yield* play.click(button('Review 3 files'));
+        yield* play
+          .expect(title)
+          .toHaveText('Recorded run: the change passed the check.');
+        yield* play.click(button('Simulate accept'));
         yield* tick();
+        yield* play
+          .expect(title)
+          .toHaveText(
+            'Simulated: ' + SAMPLE_RUN.files_changed + ' files written to main.'
+          );
+        yield* play.expect(button('Done')).toExist();
+        yield* play.click(button('Simulate undo'));
+        yield* tick();
+        yield* play
+          .expect(title)
+          .toHaveText('Recorded run: the change passed the check.');
+        // The diff is one click away and applies one file at a time.
+        yield* play.click(button('View diff'));
         yield* play.expect(button('Simulate apply')).toExist();
         yield* play.click(button('Simulate apply'));
         yield* tick();
-        yield* play.click(button('Workbench'));
-        yield* play.click(button('Resume review'));
-        yield* play.click(button('src/deliver.js · A · Applied'));
-        yield* play.click(button('Simulate revert'));
+        yield* play.click(button('Back to task'));
+        yield* play
+          .expect(title)
+          .toHaveText('Simulated: 1 file written to main.');
+        yield* play.click(button('Simulate undo'));
         yield* tick();
-        yield* play.expect(button('Simulate apply')).toExist();
-        yield* play.click(button('Finish review…'));
-        yield* play.click(button('Continue review'));
-        yield* play.expect(button('Simulate apply')).toExist();
+        yield* play
+          .expect(title)
+          .toHaveText('Recorded run: the change passed the check.');
+        // Discarding a change that was never written asks first.
+        yield* play.click(button('Discard'));
+        yield* play.expect(Locator.text('Discard this change?')).toExist();
+        yield* play.click(button('Keep the change'));
+        yield* play.expect(button('Simulate accept')).toExist();
         expect(ipc).not.toHaveBeenCalled();
         expect(write).not.toHaveBeenCalled();
         expect(backup).not.toHaveBeenCalled();
@@ -2179,7 +1826,7 @@ describe('Task, Compare and Review interactions', () => {
   );
 
   it('blocks repeated writes, composition, editing, unrelated focus and every overlay', async () => {
-    const model = await sample('review');
+    const model = sample('diff');
     const focus = { closest: (s: string) => s === '.rw-review' };
     const press = {
       key: 'a',
@@ -2216,7 +1863,7 @@ describe('Task, Compare and Review interactions', () => {
       { modal: 'palette' },
       { menu: 'actions' },
       { drawer: 'file' },
-      { confirmation: { _tag: 'Finish' } },
+      { confirmation: { _tag: 'Discard' } },
       { view: 'workspace' },
     ] as const)
       expect(
@@ -2259,16 +1906,9 @@ describe('Task, Compare and Review interactions', () => {
     ).toBeUndefined();
   });
 
-  it('dispatches only the current labeled task action and retains manual context when Compare is selected', () => {
-    const active = startTurn('duel');
+  it('dispatches only the current labeled task action from the palette', () => {
     const m: AppModel = {
-      ...active,
-      taskMode: 'compare',
-      view: 'workspace',
-      runs: [],
-      submittedComparison: null,
-      verifyCmd: 'pnpm test',
-      autoVerify: true,
+      ...armed(),
       context: [
         {
           path: 'source.ts',
@@ -2279,46 +1919,36 @@ describe('Task, Compare and Review interactions', () => {
         },
       ],
     };
-    const primary = (model: AppModel) =>
+    const run = (model: AppModel) =>
       paletteItems(model).filter(x => x.action._tag.startsWith('RunAcp'));
-    expect(primary(m).map(i => i.title)).toEqual(['Run 2 agents']);
+    expect(run(m).map(i => i.title)).toEqual(['Run']);
     const choice = paletteChoice(
       m,
-      paletteItems(m).findIndex(i => i.title === 'Run 2 agents')
+      paletteItems(m).findIndex(i => i.title === 'Run')
     );
     const chosen = transition({ ...m, modal: 'palette' }, choice);
-    expect(chosen.model.preparing).toBe('duel');
-    expect(chosen.jobs.map(j => j.name)).toEqual(['RunAcpDuel']);
-    expect(chosen.jobs[0]).toMatchObject({
-      args: { input: { files: m.context } },
+    expect(chosen.model.preparing).toBe('harness');
+    expect(chosen.jobs.map(j => j.name)).toEqual(['RunHarness']);
+    // Files picked by hand stay picked while the loop packs its own.
+    expect(chosen.model.context).toBe(m.context);
+    // Asking is the same goal run as a question, on the single-shot prompt.
+    const asked = transition(m, M.AskQuestion());
+    expect(asked.model).toMatchObject({
+      taskMode: 'ask',
+      composerMode: 'qa',
+      preparing: 'single',
     });
-    const single = transition(m, M.SetTaskMode({ mode: 'single' })).model;
-    expect(primary(single).map(i => i.title)).toEqual(['Run & Verify']);
-    expect(
-      transition({ ...single, modal: 'palette' }, choice).jobs
-    ).toHaveLength(0);
-    const unarmed = { ...single, autoVerify: false };
-    const stale = paletteChoice(
-      unarmed,
-      paletteItems(unarmed).findIndex(i => i.title === 'Generate patch')
+    expect(asked.jobs.map(j => j.name)).toEqual(['RunAcpSingle']);
+    const ask: AppModel = { ...m, taskMode: 'ask', composerMode: 'qa' };
+    expect(run(ask).map(i => i.title)).toEqual(['Ask']);
+    // A stale palette choice from the edit task cannot run the question.
+    expect(transition({ ...ask, modal: 'palette' }, choice).jobs).toHaveLength(
+      0
     );
-    expect(
-      transition({ ...single, modal: 'palette' }, stale).jobs
-    ).toHaveLength(0);
-    expect(primary({ ...single, autoVerify: false }).map(i => i.title)).toEqual(
-      ['Generate patch']
-    );
-    expect(
-      primary(transition(single, M.SetTaskMode({ mode: 'ask' })).model).map(
-        i => i.title
-      )
-    ).toEqual(['Ask agent']);
-    for (const view of ['review', 'arena', 'constellation', 'tarot'] as const)
-      expect(primary({ ...m, view })).toEqual([]);
-    expect(primary({ ...m, probes: [] })).toEqual([]);
-    expect(
-      primary({ ...m, activeFilePath: 'source.ts' }).map(i => i.title)
-    ).toEqual(['Run 2 agents']);
+    for (const view of ['review', 'constellation', 'tarot'] as const)
+      expect(run({ ...m, view })).toEqual([]);
+    expect(run({ ...m, probes: [] })).toEqual([]);
+    expect(run({ ...m, instructions: '  ' })).toEqual([]);
     expect(
       paletteItems({ ...m, paletteQuery: 'spellbook' }).filter(
         x => x.section === 'Templates'
@@ -2326,30 +1956,8 @@ describe('Task, Compare and Review interactions', () => {
     ).toHaveLength(6);
   });
 
-  it('discloses excluded paths, acknowledges bulk actions and preserves review identity across navigation', async () => {
-    const m = await sample();
-    expect(transition(m, M.StartReviewFromOps()).jobs).toEqual([]);
-    const prompt = transition(m, M.PickAll({ id: 'B' })).model;
-    expect(prompt.submittedComparison?.selectedWinners).toEqual([]);
-    const all = transition(prompt, M.Confirm()).model;
-    expect(all.submittedComparison?.selectedWinners).toHaveLength(3);
-    const some = transition(m, M.IncludeIdentical()).model;
-    const partial = transition(some, M.StartReviewFromOps()).model;
-    expect(partial.confirmation?._tag).toBe('ReviewSelection');
-    const ready = (await complete(partial, M.Confirm())).model;
-    expect(ready.review?.changes).toHaveLength(1);
-    const away = transition(ready, M.SetView({ view: 'arena' })).model;
-    expect(transition(away, M.StartReviewFromOps()).jobs).toEqual([]);
-    expect(transition(away, M.IncludeIdentical()).model.review).toBe(
-      ready.review
-    );
-    expect(transition(away, M.SetView({ view: 'review' })).model.review).toBe(
-      ready.review
-    );
-  });
-
   it('recovers a partial batch, preserves failed reverts and retries failed backup cleanup', async () => {
-    const m = await sample('review'),
+    const m = sample('diff'),
       s = m.review!;
     const native: AppModel = {
       ...m,
@@ -2372,36 +1980,57 @@ describe('Task, Compare and Review interactions', () => {
       if (p === paths[1] && fail) throw Error('Blocked write');
       files.set(p, text);
     });
-    const restore = vi.spyOn(api, 'revertFileFromBackup').mockResolvedValue();
+    const untouched = new Map(files);
+    const restore = vi
+      .spyOn(api, 'revertFileFromBackup')
+      .mockImplementation(async (root, _backup, relative) => {
+        const path = root + '/' + relative;
+        files.set(path, untouched.get(path)!);
+      });
     const cleanup = vi
       .spyOn(api, 'deleteBackup')
       .mockRejectedValueOnce(Error('Busy backup'))
       .mockResolvedValue();
-    const batch = await complete(
-      transition(native, M.ApplyAllChanges()).model,
-      M.Confirm()
-    );
+    // Accept is all or nothing: one blocked file puts the others back.
+    const batch = await complete(native, M.ApplyAllChanges());
     expect(batch.model.review?.changes.map(c => c.status)).toEqual([
-      'applied',
-      'error',
       'pending',
+      'error',
     ]);
-    expect(batch.model.review?.activeId).toBe(s.changes[1].id);
-    expect(batch.toasts).toEqual([{ title: 'Blocked write', type: 'error' }]);
-    fail = false;
-    const fixed = await complete(
-      batch.model,
-      M.ApplyChange({ id: s.changes[1].id })
+    expect(batch.model.review?.error).toBe(
+      'Blocked write Nothing was written.'
     );
+    // A failed write leaves the earlier verdict in doubt, so it goes stale.
+    expect(sheetState(batch.model)).toBe('Stale');
+    show({ ...batch.model, view: 'workspace' })
+      .expect(
+        Locator.and(
+          Locator.className('rw-card-sub'),
+          Locator.attr('role', 'alert')
+        )
+      )
+      .toHaveText('Blocked write Nothing was written.');
+    expect(batch.model.review?.activeId).toBe(s.changes[1].id);
+    expect(batch.toasts).toEqual([
+      { title: 'Blocked write Nothing was written.', type: 'error' },
+    ]);
+    fail = false;
+    const fixed = await complete(batch.model, M.ApplyAllChanges());
+    expect(fixed.model.review?.changes.map(c => c.status)).toEqual([
+      'applied',
+      'applied',
+    ]);
+    expect(sheetState(fixed.model)).toBe('Applied');
     const revert = M.RevertChange({ id: s.changes[0].id });
     restore.mockRejectedValueOnce(Error('Busy file'));
     const failed = await complete(fixed.model, revert);
     expect(failed.model.review?.changes[0].status).toBe('applied');
     expect(failed.model.review?.errorChangeId).toBe(s.changes[0].id);
+    expect(sheetState(failed.model)).toBe('Partial');
     const reverted = await complete(failed.model, revert);
     expect(reverted.model.review?.changes[0].status).toBe('pending');
-    const finish = (model: AppModel) =>
-      complete(transition(model, M.FinishReview()).model, M.Confirm());
+    // One file is still written, so Done needs no confirmation.
+    const finish = (model: AppModel) => complete(model, M.FinishReview());
     const blocked = await finish(reverted.model);
     expect(blocked.model.review).toBe(reverted.model.review);
     expect(blocked.model.reviewError).toContain('Busy backup');
@@ -2411,25 +2040,8 @@ describe('Task, Compare and Review interactions', () => {
     expect(cleanup).toHaveBeenCalledTimes(2);
   });
 
-  it('keeps legacy comparison aliases and rejects filenames without proposals', async () => {
-    const { createDemoWorkspacePatch, parseDemoUrlParams } = await import(
-      '#lib/demo_workspace'
-    );
-    for (const [path, target] of [
-      ['src/app/state/turns.ts', 'test/deliver.test.js'],
-      ['src-tauri/src/harness.rs', 'src/deliver.js'],
-      ['package.json', 'src/deliver.js'],
-      ['toString', 'src/deliver.js'],
-    ])
-      expect(
-        createDemoWorkspacePatch(
-          parseDemoUrlParams('?demo=1&view=arena&compare=' + path)
-        ).arenaComparePath
-      ).toBe(target);
-  });
-
   it('exports escaped signal evidence and omits an unmeasured age', async () => {
-    const m = await sample('tarot');
+    const m = { ...sample('draft'), view: 'tarot' as const };
     const { deal } = await import('./components/TarotView');
     const { buildTarotPosterSvg } = await import('#lib/poster_export');
     const data = deal(m, m.constellation!)!;
@@ -2443,41 +2055,29 @@ describe('Task, Compare and Review interactions', () => {
       expect(svg).toContain('<title>' + c.card.targetPath + '</title>');
   });
 
-  it.effect(
-    'confirms replacement of a signal task and preserves the draft after cancel',
-    () =>
-      Effect.gen(function* () {
-        const scene = yield* HtmlScene.make(Observatory, {});
-        const initial = yield* Effect.promise(() => sample('tarot'));
-        scene
-          .given(initial)
-          .click('Prepare question')
-          .expect(Locator.text('Replace task instructions?'))
-          .toHaveCount(1)
-          .click('Cancel');
-        scene
-          .expect(Locator.text('Replace task instructions?'))
-          .toHaveCount(0)
-          .click('Back to task')
-          .expectMount(FocusCurrent({}))
-          .expectMount(ResizePane({ part: 'selection' }))
-          .expectMount(ResizePane({ part: 'explorer' }))
-          .expectMount(ResizePane({ part: 'threads' }))
-          .expect(Locator.attr('id', 'instructions'))
-          .toHaveValue(initial.instructions);
-        const next = transition(initial, M.ShuffleTarot()).model;
-        const { deal } = yield* Effect.promise(
-          () => import('./components/TarotView')
-        );
-        assert.notDeepEqual(
-          deal(initial, initial.constellation!)?.poster.cards,
-          deal(next, next.constellation!)?.poster.cards
-        );
-      })
-  );
+  it('confirms replacement of a signal task and preserves the draft after cancel', async () => {
+    const initial = { ...sample('draft'), view: 'tarot' as const };
+    const scene = show(initial);
+    scene
+      .click('Prepare question')
+      .expect(Locator.text('Replace the goal?'))
+      .toHaveCount(1)
+      .click('Cancel');
+    scene.expect(Locator.text('Replace the goal?')).toHaveCount(0);
+    scene
+      .click('Back to task')
+      .expect(Locator.attr('id', 'instructions'))
+      .toHaveValue(initial.instructions);
+    const next = transition(initial, M.ShuffleTarot()).model;
+    const { deal } = await import('./components/TarotView');
+    assert.notDeepEqual(
+      deal(initial, initial.constellation!)?.poster.cards,
+      deal(next, next.constellation!)?.poster.cards
+    );
+  });
 
   it('does not call Git when previewing saved prompt rules in the sample', async () => {
-    const model = await sample('workspace');
+    const model = sample('draft');
     const git = vi.spyOn(api, 'getGitDiff');
     const preview = await complete(
       {
@@ -2502,13 +2102,9 @@ describe('Task, Compare and Review interactions', () => {
     expect(git).not.toHaveBeenCalled();
   });
 
-  it('keeps context and templates ready when Run & Verify packs its own files', () => {
-    const base = startTurn('single');
-    const manual = {
-      ...base,
-      runs: [],
-      modal: null,
-      taskMode: 'single' as const,
+  it('keeps hand-picked context ready while the loop packs its own files', () => {
+    const manual: AppModel = {
+      ...armed(),
       verifyCmd: 'node --test',
       contextPending: true,
       context: [
@@ -2528,91 +2124,75 @@ describe('Task, Compare and Review interactions', () => {
       args: { prompt: manual.instructions },
     });
     expect(next.model.context).toBe(manual.context);
+    // A question needs its files read first.
     expect(
-      transition({ ...manual, autoVerify: false }, M.RunAcpSingle()).jobs
+      transition(
+        { ...manual, taskMode: 'ask', composerMode: 'qa' },
+        M.RunAcpSingle()
+      ).jobs
     ).toEqual([]);
   });
 
-  it.effect('computes a mixed folder checkbox with Windows separators', () =>
-    Effect.gen(function* () {
-      const scene = yield* HtmlScene.make(Observatory, {});
-      const a = {
-        path: 'C:\\repo\\src\\a.ts',
-        name: 'a.ts',
-        isDirectory: false,
-      };
-      const b = { ...a, path: 'C:\\repo\\src\\b.ts', name: 'b.ts' };
-      const folder = {
-        path: 'C:\\repo\\src',
-        name: 'src',
-        isDirectory: true,
-        children: [a, b],
-      };
-      const root = {
-        path: 'C:\\repo',
-        name: 'repo',
-        isDirectory: true,
-        children: [folder],
-      };
-      scene
-        .given({
-          ...initialModel(),
-          rootPath: root.path,
-          fileTree: root,
-          files: [a.path, b.path],
-          selectedFilePaths: [a.path],
-        })
-        .expectMount(FocusCurrent({}))
-        .expectMount(ResizePane({ part: 'selection' }))
-        .expectMount(ResizePane({ part: 'explorer' }))
-        .expectMount(ResizePane({ part: 'threads' }))
-        .expect(Locator.attr('aria-checked', 'mixed'))
-        .toHaveCount(1);
-    })
-  );
+  it('computes a mixed folder checkbox with Windows separators for a question', () => {
+    const a = {
+      path: 'C:\\repo\\src\\a.ts',
+      name: 'a.ts',
+      isDirectory: false,
+    };
+    const b = { ...a, path: 'C:\\repo\\src\\b.ts', name: 'b.ts' };
+    const folder = {
+      path: 'C:\\repo\\src',
+      name: 'src',
+      isDirectory: true,
+      children: [a, b],
+    };
+    const root = {
+      path: 'C:\\repo',
+      name: 'repo',
+      isDirectory: true,
+      children: [folder],
+    };
+    const base: AppModel = {
+      ...initialModel(),
+      rootPath: root.path,
+      fileTree: root,
+      files: [a.path, b.path],
+      expanded: [folder.path],
+      selectedFilePaths: [a.path],
+      rightRailOpen: true,
+    };
+    const mixed = Locator.attr('aria-checked', 'mixed');
+    show({ ...base, taskMode: 'ask', composerMode: 'qa' })
+      .expect(mixed)
+      .toHaveCount(1);
+    // An edit picks its own files: the tree has no checkboxes at all.
+    const edit = show(base);
+    edit.expect(mixed).toHaveCount(0);
+    edit.expect(Locator.attr('role', 'checkbox')).toHaveCount(0);
+    edit
+      .expect(Locator.text('The harness picks the files when the task runs.'))
+      .toHaveCount(1);
+  });
 
-  it('does not read remote or desktop tools from the browser palette', async () => {
-    const m = await sample('workspace');
-    expect(paletteItems(m).map(x => x.action._tag)).not.toContain('RunAcpDuel');
+  it('does not read remote or desktop tools from the browser palette', () => {
+    const m = sample('draft');
     const actions = paletteItems(m)
       .map(x => x.title)
       .join(' ');
     expect(actions).not.toMatch(
-      /launcher|Terminal|Probe|Connect |Run check|Set up agents|Open repository|Grimoire|Cauldron|Spellbook|Tarot|Wizard Duel/
+      /launcher|Probe|Connect |Run check|Set up agents|Open repository|Grimoire|Cauldron|Spellbook|Tarot|Wizard Duel|Patch Arena|Compare/
     );
-    // The view is named like its header tab, and "compare" still finds it.
-    expect(paletteItems({ ...m, paletteQuery: 'arena' })[0].title).toBe(
-      'Patch Arena'
-    );
-    expect(paletteItems({ ...m, paletteQuery: 'compare' })[0].title).toBe(
-      'Patch Arena'
-    );
+    // The removed view is not reachable by any of its old names.
+    for (const paletteQuery of ['arena', 'compare', 'duel'])
+      expect(
+        paletteItems({ ...m, paletteQuery }).map(x => x.title)
+      ).not.toContain('Patch Arena');
     expect(paletteItems({ ...m, paletteQuery: 'tarot' })[0].title).toBe(
       'Repository signals'
     );
-  });
-
-  it('suggests changes only after consent and keeps the active pair independent of choices', () => {
-    const seed = startTurn('duel'),
-      result = seed.submittedComparison!;
-    const m = {
-      ...seed,
-      runs: [],
-      submittedComparison: {
-        ...result,
-        slots: result.slots.map(c => ({
-          ...c,
-          isStreaming: false,
-          analysis: analysis(c.id),
-        })),
-      },
-    };
-    const request = transition(m, M.AutoPick()).model;
-    expect(request.confirmation?._tag).toBe('SuggestChoices');
-    expect(request.submittedComparison?.selectedWinners).toHaveLength(0);
-    const picked = transition(request, M.Confirm()).model;
-    expect(picked.submittedComparison?.selectedWinners).toHaveLength(2);
-    expect(picked.arenaCompareModels).toBe(m.arenaCompareModels);
+    expect(paletteItems({ ...m, paletteQuery: 'terminal' })[0].title).toBe(
+      'Terminal'
+    );
   });
 });
 
@@ -2621,221 +2201,521 @@ describe('Flow clarity', () => {
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
   });
-  // The Workbench mounts its instructions field and three pane splitters.
-  const workbenchMounts = <
-    S extends { expectMount: (mount: ReturnType<typeof FocusCurrent>) => S },
-  >(
-    scene: S
-  ) =>
-    (
-      [
-        FocusCurrent({}),
-        ResizePane({ part: 'selection' }),
-        ResizePane({ part: 'explorer' }),
-        ResizePane({ part: 'threads' }),
-      ] as ReturnType<typeof FocusCurrent>[]
-    ).reduce((s, mount) => s.expectMount(mount), scene);
 
-  it.effect(
-    'offers Connect in place of a disabled run button on a cold start',
-    () =>
-      Effect.gen(function* () {
-        const claude = { ...native, id: 'claude', name: 'Claude Code' };
-        const cold = transition(
-          { ...initialModel(), rootPath: '/repo' },
-          M.Discovered({ agents: [claude] })
-        ).model;
-        const scene = yield* HtmlScene.make(Observatory, {});
-        workbenchMounts(scene.given(cold))
-          .expect(Locator.text('Connect Claude Code'))
-          .toHaveCount(1);
-        scene
-          .expect(Locator.className('rw-run-hint'))
-          .toHaveText(/Starts Claude Code locally to list models\./);
-        scene.expect(Locator.text('Run 2 agents')).toHaveCount(0);
-        // Prompt attachments are labeled chips, and the reply format has a name.
-        scene.expect(Locator.className('rw-chip')).toHaveCount(4);
-        scene.expect(Locator.className('rw-format')).toHaveText(/Format/);
+  it('offers Connect in place of a disabled run button on a cold start', () => {
+    const claude = { ...native, id: 'claude', name: 'Claude Code' };
+    const cold = transition(
+      { ...initialModel(), rootPath: '/repo' },
+      M.Discovered({ agents: [claude] })
+    ).model;
+    const scene = show(cold);
+    scene.expect(primary).toHaveCount(1);
+    scene.expect(primary).toHaveText('Connect Claude Code');
+    scene
+      .expect(Locator.className('rw-run-hint'))
+      .toHaveText(/Starts Claude Code locally to list models\./);
 
-        const pressed = transition(cold, M.ConnectAgents()).model;
-        const bound = transition(
-          pressed,
-          M.Probed({ id: 'claude', version: pressed.workspaceVersion, probe })
-        ).model;
-        const connected = yield* HtmlScene.make(Observatory, {});
-        workbenchMounts(connected.given(bound))
-          .expect(Locator.text('Connect Claude Code'))
-          .toHaveCount(0);
-        connected
-          .expect(Locator.className('rw-run-hint'))
-          .toHaveText(/Write task instructions to run\./);
-        connected.expect(Locator.text('Run 2 agents')).toHaveCount(1);
+    const pressed = transition(cold, M.ConnectAgents()).model;
+    const bound = transition(
+      pressed,
+      M.Probed({ id: 'claude', version: pressed.workspaceVersion, probe })
+    ).model;
+    const connected = show(bound);
+    connected.expect(Locator.text('Connect Claude Code')).toHaveCount(0);
+    connected.expect(primary).toHaveCount(1);
+    connected.expect(primary).toHaveText(/^Run/);
+    connected.expect(primary).toBeDisabled();
+    connected
+      .expect(Locator.className('rw-run-hint'))
+      .toHaveText(/Write a goal to run\./);
 
-        const none = yield* HtmlScene.make(Observatory, {});
-        workbenchMounts(
-          none.given(
-            transition(
-              { ...initialModel(), rootPath: '/repo' },
-              M.Discovered({ agents: [{ ...claude, available: false }] })
-            ).model
+    const none = show(
+      transition(
+        { ...initialModel(), rootPath: '/repo' },
+        M.Discovered({ agents: [{ ...claude, available: false }] })
+      ).model
+    );
+    none.expect(primary).toHaveCount(1);
+    none.expect(primary).toHaveText('Set up an agent');
+    none
+      .expect(Locator.className('rw-run-hint'))
+      .toHaveText(/No ACP agent found on this machine\./);
+  });
+
+  it('reserves the green check line for a pass on applied files', () => {
+    const base = sampleModel({ state: 'diff' });
+    const session = base.review!;
+    const change = session.changes.find(c => c.id === session.activeId)!;
+    const total = session.changes.length;
+    const ran = (
+      state: 'passed' | 'failed' | 'unknown',
+      exitCode: number | null,
+      appliedIds: string[]
+    ) => ({
+      command: 'pnpm test',
+      runId: 'check-1',
+      state,
+      exitCode,
+      elapsedMs: 1200,
+      appliedIds,
+    });
+    const cases = [
+      {
+        check: ran('passed', 0, []),
+        applied: false,
+        green: 0,
+        text: new RegExp(
+          'Check passed before applying · pnpm test · 0 of ' +
+            total +
+            ' files applied'
+        ),
+      },
+      {
+        check: ran('passed', 0, [change.id]),
+        applied: true,
+        green: 1,
+        text: new RegExp(
+          'Check passed · pnpm test · 1 of ' + total + ' files applied'
+        ),
+      },
+      {
+        check: ran('failed', 1, [change.id]),
+        applied: true,
+        green: 0,
+        text: new RegExp(
+          'Check failed \\(exit 1\\) · pnpm test · 1 of ' +
+            total +
+            ' files applied'
+        ),
+      },
+      {
+        check: ran('passed', 0, []),
+        applied: true,
+        green: 0,
+        text: /Files changed since the check passed · Run it again/,
+      },
+      {
+        check: ran('unknown', null, []),
+        applied: false,
+        green: 0,
+        text: /Check ended without an exit code · pnpm test/,
+      },
+    ];
+    for (const item of cases) {
+      const scene = show({
+        ...base,
+        rootPath: '/repo',
+        verifyCmd: 'pnpm test',
+        rightRailOpen: false,
+        review: {
+          ...session,
+          check: item.check,
+          changes: session.changes.map(c =>
+            c.id === change.id && item.applied
+              ? { ...c, status: 'applied' as const }
+              : c
+          ),
+        },
+      });
+      scene.expect(Locator.className('rw-check-line')).toHaveText(item.text);
+      scene
+        .expect(
+          Locator.and(
+            Locator.className('rw-verified'),
+            Locator.attr('data-state', 'verified')
           )
         )
-          .expect(Locator.text('Set up an agent'))
-          .toHaveCount(1);
-        none
-          .expect(Locator.className('rw-run-hint'))
-          .toHaveText(/No ACP agent found on this machine\./);
+        .toHaveCount(item.green);
+      scene.expect(Locator.text('Run again', { exact: true })).toHaveCount(1);
+    }
+  });
+});
+
+describe('Task sheet', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+  const ready = sampleModel({ state: 'ready' });
+  const draft = sampleModel();
+  const verdict = ready.review!.harnessVerification!;
+  const judged = (patch: Partial<typeof verdict>) => ({
+    ...ready,
+    review: {
+      ...ready.review!,
+      harnessVerification: { ...verdict, ...patch },
+    },
+  });
+  const written = (...statuses: ('applied' | 'error')[]) => ({
+    ...ready,
+    review: {
+      ...ready.review!,
+      changes: ready.review!.changes.map((c, i) => ({
+        ...c,
+        status: statuses[i],
+      })),
+    },
+  });
+  const states: [SheetState, AppModel, string | RegExp][] = [
+    ['Draft', draft, /^Run/],
+    ['Running', sampleModel({ state: 'running' }), /Cancel/],
+    ['Ready', ready, 'Simulate accept'],
+    ['Unchecked', judged({ checked: false }), 'View diff'],
+    ['Stale', judged({ stale: true }), 'Check again'],
+    ['CheckFailed', judged({ verified: false }), 'View diff'],
+    ['Applied', sampleModel({ state: 'applied' }), 'Done'],
+    ['Partial', written('applied', 'error'), 'Simulate undo'],
+    [
+      'NoChange',
+      { ...draft, harness: { ...harnessIdle(2), stage: 'empty' } },
+      'Edit goal',
+    ],
+    [
+      'Failed',
+      {
+        ...draft,
+        harness: {
+          ...harnessIdle(2),
+          stage: 'failed',
+          diagnostic: 'agent offline',
+        },
+      },
+      'Run again',
+    ],
+    [
+      'Answer',
+      {
+        ...draft,
+        taskMode: 'ask',
+        composerMode: 'qa',
+        single: { ...draft.single, rawMarkdown: 'It sums the line totals.' },
+      },
+      'New task',
+    ],
+  ];
+
+  it.each(states)(
+    'shows exactly one primary button in %s',
+    (state, model, label) => {
+      assert.strictEqual(sheetState(model), state);
+      const scene = show(model);
+      scene.expect(sheet).toHaveAttribute('data-state', state);
+      scene.expect(primary).toHaveCount(1);
+      scene.expect(primary).toHaveText(label);
+    }
+  );
+
+  it('points a held or blocked folder at the task that holds it', () => {
+    // Two tasks on one real folder. The first has a staged change.
+    const opened = transition(
+      initialModel(),
+      M.LoadedWorkspace({
+        version: 0,
+        rootPath: '/repo',
+        tree: { name: 'repo', path: '/repo', isDirectory: true, children: [] },
+        project,
+        worktrees: [localTree('/repo')],
       })
-  );
+    ).model;
+    const owner = transition(
+      { ...opened, reviewBusy: true },
+      M.ReviewReady({ review: staged().review! })
+    ).model;
+    assert.strictEqual(sheetState(owner), 'Ready');
+    const second = transition(owner, M.NewThread()).model;
+    assert.strictEqual(second.threads.length, 2);
+    assert.strictEqual(sheetState(second), 'Held');
+    const scene = show(second);
+    scene.expect(sheet).toHaveAttribute('data-state', 'Held');
+    scene
+      .expect(Locator.className('rw-held'))
+      .toHaveText('Another task is working in this folder.');
+    scene.expect(primary).toHaveCount(1);
+    scene.expect(primary).toHaveText('Open that task');
+    const run = transition(
+      { ...second, instructions: 'second change' },
+      M.RunAcpSingle()
+    );
+    assert.isEmpty(run.jobs);
+    assert.strictEqual(
+      run.toasts[0].title,
+      'Another task is working in this folder.'
+    );
+    // Open that task goes to the holder.
+    const holder = second.threads.find(s => s.id !== second.activeThreadId)!;
+    const back = transition(second, M.SelectThread({ id: holder.id })).model;
+    assert.strictEqual(back.activeThreadId, holder.id);
+    show(back).expect(sheet).toHaveAttribute('data-state', 'Ready');
+  });
 
-  it.effect('reserves the green check state for a pass on applied files', () =>
-    Effect.gen(function* () {
-      const { createDemoWorkspacePatch } = yield* Effect.promise(
-        () => import('#lib/demo_workspace')
+  it('carries no compare, format, attach, turns or auto-verify control in any state', () => {
+    const banned = [
+      'Compare',
+      'Patch Arena',
+      'Format',
+      'Attach',
+      'Turns',
+      'Auto-verify',
+    ];
+    const screens: AppModel[] = [
+      ...states.map(([, model]) => model),
+      sampleModel({ state: 'diff' }),
+      { ...ready, rightRailOpen: true },
+      { ...draft, rightRailOpen: true, terminalOpen: true },
+      { ...draft, menu: 'change' },
+      { ...draft, menu: 'run' },
+      { ...draft, menu: 'studio' },
+      armed(),
+      staged(),
+    ];
+    for (const model of screens) {
+      const scene = show(model);
+      for (const word of banned)
+        scene.expect(Locator.text(word)).toHaveCount(0);
+      // A task is a sheet, not a chat.
+      scene.expect(Locator.attr('role', 'log')).toHaveCount(0);
+      scene.expect(Locator.className('rw-bubble')).toHaveCount(0);
+    }
+  });
+
+  it('offers five settings behind Change and one extra way to run', () => {
+    const settings = show({ ...armed(), menu: 'change' });
+    const rows = Locator.inside(
+      Locator.className('rw-set'),
+      Locator.className('rw-set-label')
+    );
+    settings.expect(rows).toHaveCount(3);
+    settings
+      .expect(Locator.className('rw-set'))
+      .toHaveText(
+        /Agent.*Model.*Check command.*Reset.*Run the check.*Try again once if the check fails/
       );
-      const base = transition(
-        initialModel(),
-        M.DemoWorkspaceLoaded({
-          patch: createDemoWorkspacePatch({ view: 'review' }),
-        })
-      ).model;
-      const session = base.review!;
-      const change = session.changes.find(c => c.id === session.activeId)!;
-      const operation = change.operation;
-      if (operation.type !== 'modify') throw Error('Expected a modify');
-      const original = new Map(session.originals).get(change.id)!;
-      const ran = (
-        state: 'passed' | 'failed' | 'unknown',
-        exitCode: number | null,
-        appliedIds: string[]
-      ) => ({ command: 'pnpm test', token: 'c1', state, exitCode, appliedIds });
-      const cases = [
-        {
-          check: ran('passed', 0, []),
-          applied: false,
-          green: 0,
-          text: /Check passed before applying · pnpm test · 0 of 3 files applied/,
-        },
-        {
-          check: ran('passed', 0, [change.id]),
-          applied: true,
-          green: 1,
-          text: /Check passed · pnpm test · 1 of 3 files applied/,
-        },
-        {
-          check: ran('failed', 1, [change.id]),
-          applied: true,
-          green: 0,
-          text: /Check failed \(exit 1\) · pnpm test · 1 of 3 files applied/,
-        },
-        {
-          check: ran('passed', 0, []),
-          applied: true,
-          green: 0,
-          text: /Files changed since the check passed · Run it again/,
-        },
-        {
-          check: ran('unknown', null, []),
-          applied: false,
-          green: 0,
-          text: /Check ended without an exit code · pnpm test/,
-        },
-      ];
-      for (const item of cases) {
-        const scene = yield* HtmlScene.make(Observatory, {});
-        scene
-          .given({
-            ...base,
-            rootPath: '/repo',
-            verifyCmd: 'pnpm test',
-            rightRailOpen: false,
-            review: {
-              ...session,
-              check: item.check,
-              changes: session.changes.map(c =>
-                c.id === change.id && item.applied
-                  ? { ...c, status: 'applied' as const }
-                  : c
-              ),
-            },
-          })
-          .expectMount(ResizePane({ part: 'threads' }))
-          .expectMount(FocusCurrent({}))
-          .expectMount(
-            AttachMonacoDiff({
-              purpose: 'review',
-              documentKey: JSON.stringify([session.backupId, change.id]),
-              originalAriaLabel: 'Snapshot · ' + operation.filePath,
-              modifiedAriaLabel:
-                (item.applied ? 'Applied' : 'Selected') +
-                ' · ' +
-                change.sourceModel +
-                ' · ' +
-                operation.filePath,
-              original,
-              modified: operation.content,
-              language: 'javascript',
-              renderSideBySide: true,
-              dark: false,
-            })
-          )
-          .expect(Locator.className('rw-check-line'))
-          .toHaveText(item.text);
-        scene
-          .expect(
-            Locator.and(
-              Locator.className('rw-verified'),
-              Locator.attr('data-state', 'verified')
-            )
-          )
-          .toHaveCount(item.green);
-        scene.expect(Locator.text('Run again')).toHaveCount(1);
-      }
-    })
+    settings
+      .expect(
+        Locator.inside(
+          Locator.className('rw-set'),
+          Locator.attr('role', 'switch')
+        )
+      )
+      .toHaveCount(2);
+    settings
+      .expect(Locator.attr('aria-label', 'Check command'))
+      .toHaveValue('pnpm test');
+    const more = show({ ...armed(), menu: 'run' });
+    more.expect(Locator.text('Ask a question (no edits)')).toHaveCount(1);
+    more.expect(Locator.text('Legacy copy and paste')).toHaveCount(0);
+    // The switches change the plan, and nothing else.
+    const off = transition(armed(), M.ToggleAutoVerify()).model;
+    assert.isFalse(off.autoVerify);
+    const once = transition(armed(), M.SetMaxTurns({ value: 1 })).model;
+    assert.strictEqual(once.maxTurns, 1);
+    assert.strictEqual(
+      transition(once, M.SetMaxTurns({ value: 2 })).model.maxTurns,
+      2
+    );
+  });
+
+  it('lists what the harness read and what changed, without checkboxes, for an edit', () => {
+    const scene = show({ ...ready, rightRailOpen: true });
+    const lists = Locator.className('rw-runfiles');
+    scene
+      .expect(lists)
+      .toHaveText(
+        new RegExp(
+          'Read by the harness.*' +
+            SAMPLE_RUN.packed.map(f => f.path.split('/').pop()).join('.*') +
+            '.*Changed.*'
+        )
+      );
+    scene
+      .expect(Locator.inside(lists, Locator.tag('li')))
+      .toHaveCount(SAMPLE_RUN.files_read + SAMPLE_RUN.files_changed);
+    scene.expect(Locator.attr('role', 'checkbox')).toHaveCount(0);
+    // Closed by default.
+    show(ready).expect(lists).toHaveCount(0);
+    assert.isFalse(ready.rightRailOpen);
+  });
+});
+
+describe('Sample honesty', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+  const ready = sampleModel({ state: 'ready' });
+  const recorded = SAMPLE_RUN.check.command;
+
+  it('labels the recording and keeps the card neutral', () => {
+    const scene = show(ready);
+    scene
+      .expect(Locator.className('rw-sample'))
+      .toHaveText('Sample · recorded');
+    scene
+      .expect(Locator.attr('id', 'outcome-title'))
+      .toHaveText('Recorded run: the change passed the check.');
+    scene.expect(card).toHaveAttribute('data-tone', 'neutral');
+    scene
+      .expect(Locator.and(card, Locator.attr('data-tone', 'success')))
+      .toHaveCount(0);
+    scene
+      .expect(Locator.className('rw-facts'))
+      .toHaveText(
+        new RegExp(
+          'Changed.*' +
+            SAMPLE_RUN.files_changed +
+            ' files.*\\+' +
+            SAMPLE_RUN.added +
+            ' -' +
+            SAMPLE_RUN.removed +
+            '.*Check.*' +
+            recorded +
+            '.*passed \\(recorded\\)'
+        )
+      );
+    scene
+      .expect(Locator.className('rw-note'))
+      .toHaveText(
+        'Sample: nothing is written. The buttons show the next step.'
+      );
+    for (const label of ['Simulate accept', 'Discard', 'View diff'])
+      scene.expect(Locator.text(label, { exact: true })).toHaveCount(1);
+    scene.expect(Locator.text('Accept', { exact: true })).toHaveCount(0);
+    // The diff states the same recording and offers no check to run.
+    const diff = show(sampleModel({ state: 'diff' }));
+    diff
+      .expect(Locator.className('rw-check-line'))
+      .toHaveText(
+        'Recorded: the change passed ' +
+          recorded +
+          ' · Checks run in the desktop app. Nothing ran here.'
+      );
+    diff.expect(Locator.className('rw-verified')).toHaveCount(0);
+    diff.expect(Locator.text('Run check')).toHaveCount(0);
+    // After the simulated write the title says it is simulated.
+    show(sampleModel({ state: 'applied' }))
+      .expect(Locator.attr('id', 'outcome-title'))
+      .toHaveText(/^Simulated: /);
+  });
+
+  it('runs nothing: Run replays the recording and a check answers plainly', () => {
+    const draft = sampleModel();
+    assert.strictEqual(draft.instructions, HERO.goal);
+    const run = transition(draft, M.RunAcpSingle());
+    // No run, no agent, no step in progress: the sheet stays as it is until
+    // the recording is on screen.
+    assert.isEmpty(run.model.runs);
+    assert.isNull(run.model.preparing);
+    assert.isNull(run.model.harness);
+    assert.strictEqual(sheetState(run.model), 'Draft');
+    assert.deepEqual(
+      run.jobs.map(job => job.name),
+      ['SampleRun']
+    );
+    const shown = transition(
+      run.model,
+      M.ReviewReady({ review: ready.review! })
+    );
+    assert.deepEqual(
+      shown.toasts.map(t => [t.title, t.type]),
+      [['Sample: recorded result. Nothing ran here.', 'info']]
+    );
+    assert.strictEqual(sheetState(shown.model), 'Ready');
+    // A second Run on the recording, and a rerun, answer the same way.
+    for (const message of [M.RunAcpSingle(), M.RunAgain()]) {
+      const again = transition(ready, message);
+      assert.isEmpty(again.jobs);
+      assert.strictEqual(
+        again.toasts[0].title,
+        'Sample: recorded result. Nothing ran here.'
+      );
+    }
+    const check = transition(ready, M.CheckAgain());
+    assert.isEmpty(check.jobs);
+    assert.isNull(check.model.checkRun);
+    assert.deepEqual(
+      check.toasts.map(t => t.title),
+      ['Checks run in the desktop app. Nothing ran here.']
+    );
+    const review = transition(
+      sampleModel({ state: 'diff' }),
+      M.RunReviewCheck()
+    );
+    assert.isEmpty(review.jobs);
+    assert.deepEqual(
+      review.toasts.map(t => t.title),
+      ['Checks run in the desktop app. Nothing ran here.']
+    );
+  });
+
+  it.effect('shows the toast and the recorded result, with no progress', () =>
+    Effect.gen(function* () {
+      const ipc = vi.spyOn(api, 'hasTauriIpc');
+      const play = yield* HtmlPlay.make(App, {});
+      const active = Locator.attr('aria-current', 'step');
+      yield* play.click(button('Try the sample project'));
+      yield* tick();
+      ipc.mockClear();
+      yield* play.expect(Locator.text('Sample · recorded')).toExist();
+      // Back to the goal, then Run.
+      yield* play.click(button('Discard'));
+      yield* play.click(button('End simulation'));
+      yield* tick();
+      yield* play.expect(HtmlLocator.label('Goal')).toExist();
+      yield* play.click(HtmlLocator.role('button', { name: /^Run/ }));
+      yield* play.expect(active).toBeAbsent();
+      yield* play
+        .expect(Locator.text('Sample: recorded result. Nothing ran here.'))
+        .toExist();
+      yield* tick();
+      yield* play.expect(active).toBeAbsent();
+      yield* play
+        .expect(Locator.attr('id', 'outcome-title'))
+        .toHaveText('Recorded run: the change passed the check.');
+      yield* play.click(button('Simulate accept'));
+      yield* tick();
+      yield* play.click(button('Check again'));
+      yield* play
+        .expect(
+          Locator.text('Checks run in the desktop app. Nothing ran here.')
+        )
+        .toExist();
+      expect(ipc).not.toHaveBeenCalled();
+    }).pipe(Effect.provide(TestHost.layer()))
   );
 
-  it.effect(
-    'states each pick on its Arena tab and never claims a check in the sample',
-    () =>
-      Effect.gen(function* () {
-        yield* Effect.promise(() => import('#lib/demo_workspace'));
-        const play = yield* HtmlPlay.make(App, {});
-        const button = (name: string) => HtmlLocator.role('button', { name });
-        const tick = () =>
-          Effect.promise(
-            () => new Promise<void>(resolve => setTimeout(resolve, 25))
-          );
-        const pick = (picked: boolean) =>
-          Locator.and(
-            Locator.className('rw-pick'),
-            Locator.attr('data-picked', String(picked))
-          );
-        yield* play.click(button('Try sample comparison'));
-        yield* tick();
-        yield* play.expect(pick(true)).toBeAbsent();
-        yield* play
-          .expect(Locator.text('Pick a version for at least one file'))
-          .toExist();
-        yield* play.click(button('Use A'));
-        yield* play
-          .expect(button('src/deliver.js · Different · Using A'))
-          .toExist();
-        // The picked tab shows what that version changes in the file.
-        yield* play.expect(pick(true)).toExist();
-        yield* play.click(
-          button('test/deliver.test.js · Different · Unchosen')
-        );
-        yield* play.click(button('Use B'));
-        yield* play.click(button('src/retry.js · Identical · Unchosen'));
-        yield* play.click(button('Use shared version'));
-        yield* play.expect(pick(false)).toBeAbsent();
-        yield* play.click(button('Review 3 files'));
-        yield* tick();
-        yield* play
-          .expect(Locator.text('No checks run · Checks run in the desktop app'))
-          .toExist();
-        yield* play.expect(Locator.className('rw-verified')).toBeAbsent();
-        yield* play.expect(button('Run check')).toExist();
-      }).pipe(Effect.provide(TestHost.layer()))
-  );
+  it('opens the terminal frame without a shell in the browser', () => {
+    const scene = show({ ...ready, terminalOpen: true });
+    const panel = Locator.className('rw-term');
+    scene.expect(panel).toHaveCount(1);
+    scene
+      .expect(Locator.className('rw-term-note'))
+      .toHaveText('The terminal runs in the desktop app.');
+    scene.expect(Locator.className('rw-term-host')).toHaveCount(0);
+    scene
+      .expect(Locator.inside(panel, Locator.attr('role', 'separator')))
+      .toHaveAttributes({
+        'aria-orientation': 'horizontal',
+        'aria-valuemin': '140',
+        'aria-valuenow': '260',
+        tabindex: '0',
+      });
+    scene
+      .expect(Locator.inside(panel, Locator.attr('role', 'tab')))
+      .toHaveCount(2);
+    scene
+      .expect(Locator.className('rw-term-where'))
+      .toHaveText('shop-app · main');
+    for (const label of ['Clear', 'Restart', 'Stop'])
+      scene
+        .expect(Locator.inside(panel, Locator.text(label, { exact: true })))
+        .toHaveCount(0);
+    // Closed by default, and the header button reports its state.
+    show(ready).expect(panel).toHaveCount(0);
+    show(ready)
+      .expect(Locator.className('rw-term-toggle'))
+      .toHaveAttribute('aria-pressed', 'false');
+    scene
+      .expect(Locator.className('rw-term-toggle'))
+      .toHaveAttribute('aria-pressed', 'true');
+  });
 });

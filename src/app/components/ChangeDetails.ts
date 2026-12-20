@@ -6,23 +6,15 @@ import {
   DrawerTitle,
   DrawerViewport,
 } from '#ui/drawer';
-import { isDemoPath } from '#lib/demo_sentinel';
 import { computeChangeRiskScore } from '#lib/prompt_optimizer';
 import { M, type H, type AppModel } from '../types';
 import type { ChangeOperation } from '../../types';
-import {
-  comparisonFiles,
-  getOperationTargetPath,
-  telemetry,
-  isIdle,
-  relative,
-} from '../state/domain';
+import { getOperationTargetPath, telemetry, relative } from '../state/domain';
 import { ThreadSidebar } from './ThreadSidebar';
 import { Sidebar } from './Sidebar';
 import { fileIcon } from './FileIcon';
-import { ChangeNavigator, ReviewNavigator } from './ChangeNavigator';
+import { ReviewNavigator } from './ChangeNavigator';
 import { button, icon, iconButton, type row } from './controls';
-import { issues } from './PatchArenaView';
 import { titleCase } from './CommandPalette';
 
 function match(h: H, op: ChangeOperation) {
@@ -84,110 +76,45 @@ function fileDetails(h: H, m: AppModel) {
   const review = m.view === 'review' ? m.review : null,
     c = review?.changes.find(x => x.id === review.activeId),
     v = review?.harnessVerification;
-  const proposal =
-    review?.origin === 'compare' &&
-    review.comparisonGeneration === m.submittedComparison?.generation &&
-    c
-      ? comparisonFiles(m).find(
-          f => f.path === getOperationTargetPath(c.operation)
+  if (!c) return null;
+  return h.div
+    .class('rw-stack')
+    .children(
+      h.strong(c.sourceModel || 'Staged change'),
+      match(h, c.operation),
+      h.details(
+        h.summary('Why this order?'),
+        h.p(
+          'Priority ' +
+            computeChangeRiskScore(c) +
+            '. Moves, deletions, match quality and the number of changed lines affect order. Equal priorities are sorted by path.'
         )
-      : undefined;
-  if (c)
-    return h.div
-      .class('rw-stack')
-      .children(
-        h.strong(c.sourceModel || 'Snapshot comparison'),
-        proposal?.kind === 'identical' &&
-          h.p(
-            'Identical · ' + proposal.sources.map(s => s.slot.id).join(' and ')
-          ),
-        match(h, c.operation),
-        h.details(
-          h.summary('Why this order?'),
-          h.p(
-            'Review priority ' +
-              computeChangeRiskScore(c) +
-              '. Moves, deletions, match quality and the number of changed lines affect order. Equal priorities are sorted by path.'
+      ),
+      v &&
+        h
+          .section()
+          .children(
+            h.strong(
+              !v.checked
+                ? 'No check ran'
+                : (v.verified ? 'Check passed · ' : 'Check failed · ') +
+                    v.verifyCmd
+            ),
+            h.p(
+              v.verifyMs +
+                'ms · ' +
+                v.turns +
+                (v.turns === 1 ? ' try' : ' tries')
+            ),
+            h.p(
+              v.promptTokens +
+                ' prompt tokens · ' +
+                v.skeletonTokensSaved +
+                ' tokens saved by outlines'
+            ),
+            v.compactOutput && h.pre(v.compactOutput)
           )
-        ),
-        v &&
-          h
-            .section()
-            .children(
-              h.strong(
-                (v.verified ? 'Candidate passed ' : 'Candidate failed ') +
-                  v.verifyCmd
-              ),
-              h.p(
-                v.verifyMs +
-                  'ms · ' +
-                  v.turns +
-                  (v.turns === 1 ? ' turn' : ' turns')
-              ),
-              h.p(
-                v.promptTokens +
-                  ' prompt tokens · ' +
-                  v.skeletonTokensSaved +
-                  ' tokens saved by outlines'
-              ),
-              v.compactOutput && h.pre(v.compactOutput)
-            )
-      );
-  const files = comparisonFiles(m),
-    file = files.find(f => f.path === m.arenaComparePath) ?? files[0];
-  return file?.sources.map(({ slot, operation }) =>
-    h.div
-      .class('rw-stack')
-      .children(h.strong(slot.id + ' · ' + slot.name), match(h, operation))
-  );
-}
-function runDetails(h: H, m: AppModel) {
-  const result = m.submittedComparison;
-  if (!result) return null;
-  const idle = isIdle(m) && !m.review,
-    sample = isDemoPath(m.rootPath);
-  return h.div.class('rw-stack').children(
-    h.strong('Task instructions'),
-    h.p(result.taskText),
-    result.slots.map(c =>
-      h.section.class('rw-stack').children(
-        h.h3(c.id + ' · ' + c.name),
-        !sample &&
-          h.small([c.acpAgentId, c.acpModelId].filter(Boolean).join(' · ')),
-        issues(c).map(w => h.p.class('rw-warning').children(w)),
-        c.thought && h.details(h.summary('Agent notes'), h.pre(c.thought)),
-        c.rawMarkdown && h.details(h.summary('Response'), h.pre(c.rawMarkdown)),
-        !sample &&
-          c.rawMarkdown &&
-          button(
-            h,
-            'Analyze again',
-            M.AnalyzeArenaMarkdown({ id: c.id }),
-            undefined,
-            'outline',
-            !idle
-          ),
-        !!c.analysis?.operations.length &&
-          button(
-            h,
-            'Use ' + c.id + ' for its files…',
-            M.PickAll({ id: c.id }),
-            undefined,
-            'outline',
-            !idle
-          )
-      )
-    ),
-    !sample &&
-      button(
-        h,
-        'Suggest by match quality…',
-        M.AutoPick(),
-        undefined,
-        'outline',
-        !idle
-      )
-  );
+    );
 }
 function relatedFiles(h: H, m: AppModel) {
   const selected = new Set(m.selectedFilePaths);
@@ -308,7 +235,7 @@ function relatedFiles(h: H, m: AppModel) {
       ),
       tool(
         'Repository signals',
-        'Heavily linked or churning files, each with a ready task starter.',
+        'Heavily linked or churning files, each with a ready goal.',
         M.SetView({ view: 'tarot' }),
         Activity
       )
@@ -321,15 +248,11 @@ function drawerContent(h: H, m: AppModel) {
     case 'inspector':
       return Sidebar(h, m);
     case 'files':
-      return m.view === 'workspace'
-        ? Sidebar(h, m)
-        : m.view === 'review' && m.review
-          ? ReviewNavigator(h, m)
-          : ChangeNavigator(h, m);
+      return m.view === 'review' && m.review
+        ? ReviewNavigator(h, m)
+        : Sidebar(h, m);
     case 'related':
       return relatedFiles(h, m);
-    case 'run':
-      return runDetails(h, m);
     case 'file':
       return fileDetails(h, m);
   }
@@ -363,17 +286,11 @@ export function ChangeDetails(h: H, m: AppModel) {
                 DrawerTitle(h, d).children(
                   m.drawer
                     ? {
-                        threads: 'Threads',
-                        inspector: 'Files & context',
+                        threads: 'Tasks',
+                        inspector: 'Files',
                         file: 'File details',
-                        run: 'Run details',
                         related: 'Related files',
-                        files:
-                          m.view === 'workspace'
-                            ? 'Files'
-                            : m.view === 'review'
-                              ? 'Review files'
-                              : 'Patch Arena files',
+                        files: m.view === 'review' ? 'Changed files' : 'Files',
                       }[m.drawer]
                     : ''
                 ),
@@ -381,33 +298,7 @@ export function ChangeDetails(h: H, m: AppModel) {
               ),
               d
                 .content(h.div.class('rw-details-body'))
-                .children(
-                  m.view === 'arena' &&
-                    (m.drawer === 'run' || m.drawer === 'file') &&
-                    h.div
-                      .class('rw-actions')
-                      .children(
-                        button(
-                          h,
-                          'File',
-                          M.SetDrawer({ drawer: 'file' }),
-                          undefined,
-                          'ghost',
-                          !m.arenaComparePath,
-                          { pressed: m.drawer === 'file' }
-                        ),
-                        button(
-                          h,
-                          'Run',
-                          M.SetDrawer({ drawer: 'run' }),
-                          undefined,
-                          'ghost',
-                          false,
-                          { pressed: m.drawer === 'run' }
-                        )
-                      ),
-                  drawerContent(h, m)
-                )
+                .children(drawerContent(h, m))
             )
           )
         )

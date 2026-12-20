@@ -12,6 +12,7 @@ import {
   SaveProject,
   watchProject,
   instanceEvents,
+  shellEvents,
 } from './state/commands';
 import { liveTurn } from './state/acp';
 import { initialModel } from './state/domain';
@@ -23,10 +24,10 @@ import { Launchpad } from './components/Launchpad';
 import { WorkbenchCenter } from './components/WorkspaceInspector';
 import { ConstellationView } from './components/ConstellationView';
 import { TarotView } from './components/TarotView';
-import { PatchArenaView } from './components/PatchArenaView';
 import { DiffReviewView } from './components/DiffReviewView';
 import { CommandPalette, paletteChoice } from './components/CommandPalette';
 import { Modals } from './components/Modals';
+import { TerminalPanel } from './terminal/TerminalPanel';
 
 function canvas(h: H, m: AppModel) {
   if (!m.rootPath) return Launchpad(h, m);
@@ -39,8 +40,6 @@ function canvas(h: H, m: AppModel) {
       return ConstellationView(h, m);
     case 'tarot':
       return TarotView(h, m);
-    case 'arena':
-      return PatchArenaView(h, m);
   }
 }
 const shortcut = (key: string, message: typeof M.Type) => ({
@@ -70,6 +69,18 @@ function shortcuts(m: AppModel) {
         ? [shortcut('o', M.OpenFolder())]
         : []),
       ...(free && m.rootPath ? [shortcut('p', M.FindFile())] : []),
+      // The terminal toggles from anywhere, including from inside the shell.
+      ...(free && m.rootPath
+        ? [
+            shortcut('j', M.ToggleTerminal()),
+            {
+              key: '`',
+              ctrl: true,
+              message: M.ToggleTerminal(),
+              whileTyping: true,
+            },
+          ]
+        : []),
       ...(escape ? [{ key: 'Escape', message: escape, ...inside }] : []),
       ...(m.modal === 'palette'
         ? [
@@ -154,14 +165,39 @@ export function reviewShortcut(
   if (e.key === 'r' && change?.status === 'applied')
     return M.RevertChange({ id: change.id });
 }
+/** Esc leaves the diff, unless a field or Monaco's find box has the key. */
+export function leaveDiff(
+  m: AppModel,
+  e: Pick<ReviewKey, 'key' | 'composing' | 'defaultPrevented' | 'modal'>,
+  target: { closest: (selector: string) => unknown } | null
+) {
+  if (
+    e.key !== 'Escape' ||
+    m.view !== 'review' ||
+    m.modal ||
+    m.menu ||
+    m.drawer ||
+    m.confirmation ||
+    e.composing ||
+    e.defaultPrevented ||
+    e.modal
+  )
+    return;
+  if (
+    target?.closest(
+      '.find-widget,.rw-term,input,select,[contenteditable=true],[role=dialog]'
+    ) ||
+    (target?.closest('textarea') && !target.closest('.monaco-editor'))
+  )
+    return;
+  return M.SetView({ view: 'workspace' });
+}
 function reviewKeys(m: AppModel) {
-  return HtmlSubscription.onDocument('keydown', e =>
-    reviewShortcut(
-      m,
-      e,
-      typeof document === 'undefined' ? null : document.activeElement
-    )
-  );
+  return HtmlSubscription.onDocument('keydown', e => {
+    const target =
+      typeof document === 'undefined' ? null : document.activeElement;
+    return leaveDiff(m, e, target) ?? reviewShortcut(m, e, target);
+  });
 }
 function closeFileEscape(m: AppModel) {
   return HtmlSubscription.onDocument('keydown', e => {
@@ -240,6 +276,7 @@ export const Observatory = Html.component({
     m.view === 'review' && reviewKeys(m),
     m.view === 'workspace' && !!m.activeFilePath && closeFileEscape(m),
     isTauri() && instanceEvents,
+    isTauri() && shellEvents,
     isTauri() && !!m.rootPath && !isDemoPath(m.rootPath) && watchProject(m),
     ...m.runs.map(liveTurn),
     ...m.threads
@@ -260,7 +297,12 @@ export const Observatory = Html.component({
                   .class('rw-zones')
                   .children(
                     m.leftRailOpen && !leftDrawer(m) && ThreadSidebar(h, m),
-                    h.div.class('rw-center').children(canvas(h, m)),
+                    h.div
+                      .class('rw-center')
+                      .children(
+                        h.div.class('rw-canvas').children(canvas(h, m)),
+                        TerminalPanel(h, m)
+                      ),
                     m.rightRailOpen && !rightDrawer(m) && Sidebar(h, m)
                   )
           ),

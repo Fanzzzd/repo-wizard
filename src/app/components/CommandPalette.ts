@@ -25,7 +25,6 @@ import {
   Orbit,
   Layers,
   ListFilter,
-  Columns2,
   GalleryVerticalEnd,
   MoonStar,
   Palette,
@@ -42,8 +41,9 @@ import {
 import { M, themes, type AppMessage, type AppModel, type H } from '../types';
 import {
   allAgents,
+  checkBusy,
+  closedLoop,
   getProbe,
-  harnessArmed,
   relative,
   taskAction,
   isIdle,
@@ -83,7 +83,6 @@ function score(text: string, q: string) {
   return 300 - cost;
 }
 const aliases = new Map([
-  ['Patch Arena', 'compare arena wizard duel'],
   ['Prompt rules', 'meta prompts context extras file tree git diff'],
   ['Run check', 'verify test terminal'],
   ['Task', 'workspace compose'],
@@ -183,9 +182,17 @@ export function paletteItems(m: AppModel) {
       true
     );
   if (!m.rootPath && !desktop)
-    add('Try sample comparison', Layers, M.LoadDemoWorkspace());
+    add('Try the sample project', Layers, M.LoadDemoWorkspace());
   if (m.rootPath) {
-    if (!isDemoPath(m.rootPath) && canRunTask(m)) {
+    if (
+      isDemoPath(m.rootPath)
+        ? m.view === 'workspace' &&
+          m.taskMode === 'single' &&
+          !m.review &&
+          isIdle(m) &&
+          !!m.instructions.trim()
+        : canRunTask(m)
+    ) {
       const run = taskAction(m);
       add(run.label, Play, run.message, 'Current task', modKey('↵'), true);
     }
@@ -196,14 +203,25 @@ export function paletteItems(m: AppModel) {
       (ready.kind === 'connect' || ready.kind === 'failed')
     )
       add(ready.label, Cpu, M.ConnectAgents(), 'Current task');
-    if (desktop && m.review && m.view === 'review' && !m.terminalBusy)
-      add('Run check', Play, M.RunReviewCheck(), 'Current task');
-    add('Auto-select files', SearchCode, M.AutoCastContext());
+    if (desktop && m.review && !m.checkRun && !checkBusy(m) && !m.reviewBusy)
+      add(
+        'Run check',
+        Play,
+        m.view === 'review' ? M.RunReviewCheck() : M.CheckAgain(),
+        'Current task'
+      );
+    if (!closedLoop(m))
+      add('Auto-select files', SearchCode, M.AutoCastContext());
     add('Dependencies', Network, M.SummonDeps());
-    add('Workbench', Layers, M.SetView({ view: 'workspace' }), 'View');
+    add('Task', Layers, M.SetView({ view: 'workspace' }), 'View');
+    add('Task history', BookOpen, M.Panel({ panel: 'history' }), 'View');
     if (m.activeThreadId) {
-      add('New thread', Plus, M.NewThread());
-      add('New worktree thread', GitFork, M.OpenModal({ modal: 'worktree' }));
+      add('New task', Plus, M.NewThread());
+      add(
+        'New task in a worktree',
+        GitFork,
+        M.OpenModal({ modal: 'worktree' })
+      );
       const current = activeThread(m);
       if (current)
         for (const { title, node, action } of threadActions(current))
@@ -211,7 +229,7 @@ export function paletteItems(m: AppModel) {
       for (const mode of threadFilters)
         if (mode !== m.threadFilterMode)
           add(
-            'Show ' + mode + ' threads',
+            'Show ' + mode + ' tasks',
             ListFilter,
             M.SetThreadFilterMode({ mode })
           );
@@ -231,28 +249,33 @@ export function paletteItems(m: AppModel) {
       M.SetView({ view: 'tarot' }),
       'View'
     );
-    if (m.submittedComparison || m.preparingComparison)
-      add('Patch Arena', Columns2, M.SetView({ view: 'arena' }), 'View');
-    if (m.review)
-      add('Review', FileCheck, M.SetView({ view: 'review' }), 'View');
-    if (desktop) add('Terminal', Terminal, M.OpenModal({ modal: 'terminal' }));
+    if (m.review) add('Diff', FileCheck, M.SetView({ view: 'review' }), 'View');
+    add(
+      m.terminalOpen ? 'Hide terminal' : 'Terminal',
+      Terminal,
+      M.ToggleTerminal(),
+      'Tools',
+      modKey('J'),
+      true
+    );
+    add('Files', FileCode, M.ToggleRightRail(), 'View');
     add('Prompt rules', BookOpen, M.OpenModal({ modal: 'meta' }));
-    if ((m.view === 'arena' && m.arenaComparePath) || m.view === 'review')
+    if (m.view === 'review')
       add(
         'File details',
         FileCode,
         M.SetDrawer({ drawer: 'file' }),
         'Current task'
       );
-    if (m.view === 'arena')
-      add(
-        'Run details',
-        BookOpen,
-        M.SetDrawer({ drawer: 'run' }),
-        'Current task'
-      );
     if (m.view === 'workspace') {
-      if (!harnessArmed(m))
+      if (closedLoop(m) && !isDemoPath(m.rootPath) && isIdle(m) && !m.review)
+        add(
+          'Ask a question (no edits)',
+          BookOpen,
+          M.AskQuestion(),
+          'Current task'
+        );
+      if (!closedLoop(m))
         add(
           m.taskMode === 'clipboard' ? 'Preview prompt' : 'Preview agent input',
           BookOpen,
@@ -389,8 +412,7 @@ export function paletteChoice(
   index: number,
   item = paletteItems(m)[index]
 ) {
-  const run =
-    item?.action._tag === 'RunAcpSingle' || item?.action._tag === 'RunAcpDuel';
+  const run = item?.action._tag === 'RunAcpSingle';
   const expected = JSON.stringify([
     item?.title,
     item?.action,
@@ -402,7 +424,6 @@ export function paletteChoice(
           m.maxTurns,
           m.selectedAgentId,
           m.selectedModelId,
-          m.contestants.map(c => [c.id, c.acpAgentId, c.acpModelId]),
         ]
       : null,
   ]);

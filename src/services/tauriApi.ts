@@ -10,7 +10,9 @@ import type {
   WorktreeInfo,
   Commit,
   GitDiffConfig,
-  CommandStreamEvent,
+  CheckEvent,
+  CheckOutcome,
+  PtyEvent,
   CliStatusResult,
   CliInstallResult,
   ArenaAnalysis,
@@ -260,42 +262,43 @@ export const removeWorktree = (
 ): Promise<void> =>
   invoke('remove_worktree', { repoPath, worktreePath, force });
 
-export const startPtySession = async (
-  rootPath: string,
-  command: string | null,
-  onEvent: Channel<CommandStreamEvent>
-) => {
-  try {
-    await invoke('start_pty_session', { rootPath, command, onEvent });
-  } catch (err) {
-    console.error('Failed to start PTY session:', err);
-    throw err;
-  }
-};
+/** Starts the login shell for one folder. Bytes arrive on `onEvent` untouched. */
+export const startPtySession = (
+  start: { sessionId: string; cwd: string; rows: number; cols: number },
+  onEvent: Channel<PtyEvent>
+): Promise<void> => invoke('start_pty_session', { start, onEvent });
 
-export const resizePty = async (rows: number, cols: number): Promise<void> => {
-  try {
-    await invoke('resize_pty', { rows, cols });
-  } catch (err) {
-    console.warn(`Failed to resize PTY:`, err);
-  }
-};
+export const resizePty = (
+  sessionId: string,
+  rows: number,
+  cols: number
+): Promise<void> => invoke('resize_pty', { sessionId, rows, cols });
 
-export const writeToPty = async (text: string): Promise<void> => {
-  try {
-    await invoke('write_to_pty', { text });
-  } catch (err) {
-    throw new AppError('Failed to write to PTY', err);
-  }
-};
+export const writeToPty = (sessionId: string, data: number[]): Promise<void> =>
+  invoke('write_to_pty', { sessionId, data });
 
-export const killPty = async (): Promise<void> => {
-  try {
-    await invoke('kill_pty');
-  } catch (err) {
-    console.warn('Failed to kill PTY:', err);
-  }
-};
+/** Flow control: tells the reader how many bytes the terminal has rendered. */
+export const ackPty = (sessionId: string, bytes: number): Promise<void> =>
+  invoke('ack_pty', { sessionId, bytes });
+
+export const killPty = (sessionId: string): Promise<void> =>
+  invoke('kill_pty', { sessionId });
+
+export const killAllPty = (): Promise<void> => invoke('kill_all_pty');
+
+/** Runs one check with no TTY and stdin closed, the same contract as the harness. */
+export const runCheck = (
+  req: {
+    runId: string;
+    rootPath: string;
+    command: string;
+    timeoutSecs: number | null;
+  },
+  onEvent: Channel<CheckEvent>
+): Promise<CheckOutcome> => invoke('run_check', { req, onEvent });
+
+export const cancelCheck = (runId: string): Promise<void> =>
+  invoke('cancel_check', { runId });
 
 export const getCliStatus = async (): Promise<CliStatusResult> => {
   try {

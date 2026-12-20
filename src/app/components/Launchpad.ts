@@ -3,7 +3,6 @@ import { ArrowRight, FolderOpen } from 'lucide';
 import { M, type AppModel, type H } from '../types';
 import { allAgents, basename } from '../state/domain';
 import { button } from './controls';
-import { SourceMark } from './SourceMark';
 
 export function Launchpad(h: H, m: AppModel) {
   const desktop = isTauri(),
@@ -17,15 +16,16 @@ export function Launchpad(h: H, m: AppModel) {
           .class('rw-launch-icon')
           .attrs({ src: '/wand.svg', alt: '', width: '84', height: '84' }),
         h.h1('Repo Wizard'),
+        h.p.class('rw-start-kind').children('A new kind of coding harness.'),
         h.p(
-          'Give a local coding agent a task in your repository. Compare its patches file by file, then review and apply each change.'
+          'Describe the change. It reads your code, makes the edit and runs your check. You accept or undo.'
         ),
         h.div
           .class('rw-actions')
           .children(
             button(
               h,
-              desktop ? 'Open repository' : 'Try sample comparison',
+              desktop ? 'Open repository' : 'Try the sample project',
               open,
               desktop ? FolderOpen : ArrowRight,
               'brand',
@@ -46,7 +46,7 @@ export function Launchpad(h: H, m: AppModel) {
           .attr('role', desktop ? 'status' : undefined)
           .children(
             !desktop
-              ? 'Runs in memory. No agent or account needed.'
+              ? 'A recorded run. Nothing executes in the browser.'
               : m.discovering
                 ? 'Looking for local ACP agents…'
                 : found.length
@@ -106,35 +106,17 @@ export function Launchpad(h: H, m: AppModel) {
         .attr('aria-label', 'How a task runs')
         .children(
           h.li(
-            h.strong('Write the task'),
-            h.span('Pick files as Full or Outline to fit the token budget.')
+            h.strong('Read'),
+            h.span('The harness picks the files your goal needs.')
+          ),
+          h.li(h.strong('Edit'), h.span('Your agent writes the change.')),
+          h.li(
+            h.strong('Check'),
+            h.span('Your own test or build command runs on this machine.')
           ),
           h.li(
-            h.strong('Run one agent, or compare 2 to 4'),
-            h.span('Pick the better version of each file.'),
-            h.div
-              .class('rw-flow-picks')
-              .children(
-                ['deliver.js', 'deliver.test.js', 'retry.js'].map((file, i) =>
-                  h.div(
-                    h.code(file),
-                    h.span
-                      .class('rw-marks')
-                      .children(
-                        i === 2
-                          ? '= Identical'
-                          : [
-                              SourceMark(h, 'A', !i),
-                              SourceMark(h, 'B', i === 1),
-                            ]
-                      )
-                  )
-                )
-              )
-          ),
-          h.li(
-            h.strong('Review, check, apply'),
-            h.span('Diff against a snapshot. Apply or revert file by file.')
+            h.strong('Result'),
+            h.span('You accept or undo. The diff is one key away.')
           )
         )
     )

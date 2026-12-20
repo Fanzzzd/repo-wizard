@@ -1,4 +1,4 @@
-import { isDemoPath } from '#lib/demo_sentinel';
+import { isDemoPath, SAMPLE_NAME } from '#lib/demo_sentinel';
 import type { TarotPosterCard, TarotPosterInput } from '#lib/poster_export';
 import type { RepoConstellation } from '../../types';
 import { M, Confirmation, type H, type AppModel } from '../types';
@@ -272,7 +272,9 @@ export function deal(m: AppModel, graph: RepoConstellation) {
     };
   });
   const poster: TarotPosterInput = {
-    repoName: isDemoPath(m.rootPath) ? 'outbox · Sample' : basename(m.rootPath),
+    repoName: isDemoPath(m.rootPath)
+      ? SAMPLE_NAME + ' · Sample'
+      : basename(m.rootPath),
     totalFiles: files.size,
     commitsScanned: git?.commitsScanned ?? 0,
     cards: cards.map(x => x.card),

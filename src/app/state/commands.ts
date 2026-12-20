@@ -7,7 +7,7 @@ import { downloadDir } from '@tauri-apps/api/path';
 import { Store } from '@tauri-apps/plugin-store';
 import { open } from '@tauri-apps/plugin-dialog';
 import { writeText } from '@tauri-apps/plugin-clipboard-manager';
-import type { CommandStreamEvent } from '../../types';
+import type { CheckEvent } from '../../types';
 import * as api from '../../services/tauriApi';
 import { getInitialWorkspacePath } from '../../services/projectService';
 import { estimateTokens } from '#lib/token_estimator';
@@ -27,7 +27,10 @@ import {
   type AppModel,
   type ContextFile,
 } from '../types';
-import { project, settings, wrapCheckCommand } from './domain';
+import { project, settings } from './domain';
+import { migrateProject } from './migrate';
+import * as sessions from '../terminal/sessions';
+import * as check from '../terminal/check';
 
 export type Job = Command.Command<AppMessage | Component.Noop>;
 export function task(
@@ -135,10 +138,7 @@ export const InitWorkspace = Command.make('InitWorkspace', {}, () =>
         const overrides = parseDemoUrlParams(window.location.search);
         return M.DemoWorkspaceLoaded({
           preferences,
-          patch: createDemoWorkspacePatch({
-            view: overrides.compare ? 'arena' : 'workspace',
-            ...overrides,
-          }),
+          patch: createDemoWorkspacePatch(overrides),
         });
       }
     }
@@ -231,7 +231,7 @@ export const OpenFolder = Command.make('OpenFolder', {}, () =>
   task('open', async () => {
     if (!isTauri())
       throw Error(
-        'Open Repo Wizard on desktop to choose a local folder, or try the sample comparison.'
+        'Open Repo Wizard on desktop to choose a local folder, or try the sample project.'
       );
     const rootPath = await open({
       directory: true,
@@ -255,6 +255,8 @@ export const CloseWindow = Command.make(
     task('window', async () => {
       if (!isTauri() || isDemoPath(rootPath)) throw Error(DESKTOP_ONLY);
       await persist(projectKey(rootPath), data);
+      // This window's shells end with it. Other windows keep theirs.
+      await sessions.killAll();
       await invoke('close_window');
       return Component.noop;
     })
@@ -320,7 +322,9 @@ export const RefreshFiles = Command.make(
           ...(Array.isArray(worktrees) ? { worktrees } : {}),
           project: restore
             ? Option.getOrElse(
-                S.decodeUnknownOption(Project)({ ...project, ...saved }),
+                S.decodeUnknownOption(Project)(
+                  migrateProject({ ...project, ...saved })
+                ),
                 () => project
               )
             : null,
@@ -352,6 +356,8 @@ export const RemoveWorktree = Command.make(
       if (isDemoPath(repoPath) || !api.hasTauriIpc()) throw Error(DESKTOP_ONLY);
       if (repoPath === worktreePath)
         throw Error('Cannot remove the project root.');
+      // A shell holding the folder would keep it busy, so it ends first.
+      await sessions.kill(sessions.shellId(worktreePath));
       await api.removeWorktree(repoPath, worktreePath, force);
       return M.WorktreeRemoved({ id });
     })
@@ -640,8 +646,9 @@ export const CopyText = Command.make(
       return M.Notice({ title: 'Copied to clipboard' });
     })
 );
+const stripAnsi = (text: string) => text.replace(/\x1b\[[0-9;?]*[a-z]/gi, '');
 function prepare(
-  action: 'single' | 'duel' | 'copy' | 'preview',
+  action: 'single' | 'copy' | 'preview',
   a: typeof PromptInput.Type
 ) {
   return task('prompt', async () => {
@@ -654,14 +661,27 @@ function prepare(
         enabled: a.enabledMetaPromptIds.includes(x.id),
       })),
     });
-    if (result.terminalCommandToRun && !a.terminalOutput)
-      throw Error('Run the terminal prompt first to capture its output.');
-    const prompt = result.terminalCommandToRun
-      ? result.fullPrompt.replace(
-          '{TERMINAL_COMMAND_OUTPUT}',
-          () => a.terminalOutput
-        )
-      : result.fullPrompt;
+    const command = result.terminalCommandToRun;
+    let prompt = result.fullPrompt;
+    if (command) {
+      // The rule's command runs like a check: no TTY, stdin closed. Its
+      // output fills the placeholder, so nothing is typed into a shell.
+      if (!api.hasTauriIpc()) throw Error(DESKTOP_ONLY);
+      const outcome = await api.runCheck(
+        {
+          runId: 'rule-' + Date.now(),
+          rootPath: a.rootPath,
+          command,
+          timeoutSecs: 120,
+        },
+        new Channel<CheckEvent>()
+      );
+      if (outcome.cancelled || outcome.timedOut)
+        throw Error('The command for this prompt did not finish: ' + command);
+      prompt = prompt.replace('{TERMINAL_COMMAND_OUTPUT}', () =>
+        stripAnsi(outcome.tail)
+      );
+    }
     return M.Prepared({ action, prompt, time: Date.now() });
   });
 }
@@ -670,9 +690,6 @@ export const RunAcpSingle = Command.make(
   'RunAcpSingle',
   promptArgs,
   ({ input }) => prepare('single', input)
-);
-export const RunAcpDuel = Command.make('RunAcpDuel', promptArgs, ({ input }) =>
-  prepare('duel', input)
 );
 export const CopyPrompt = Command.make('CopyPrompt', promptArgs, ({ input }) =>
   prepare('copy', input)
@@ -717,79 +734,81 @@ export const Cli = Command.make(
       return M.CliResult({ status: result.error || result.status });
     })
 );
-export const TerminalInput = Command.make(
-  'TerminalInput',
-  { args: { text: S.NullOr(str) } },
-  ({ text }) =>
-    task('terminal', async () => {
-      if (!api.hasTauriIpc()) throw Error(DESKTOP_ONLY);
-      if (text === null) await api.killPty();
-      else await api.writeToPty(text + '\r');
+/** Shows the recording made by the real binary. Nothing runs in the browser. */
+export const SampleRun = Command.make(
+  'SampleRun',
+  { args: { instructions: str } },
+  ({ instructions }) =>
+    task('review', async () => {
+      const { sampleRun } = await import('#lib/demo_workspace');
+      const review = sampleRun(instructions);
+      if (!review)
+        throw Error(
+          'Sample: only the first task has a recorded run. Nothing ran here.'
+        );
+      return M.ReviewReady({ review });
+    })
+);
+/** The manual check. Its verdict is the typed outcome, never parsed text. */
+export const RunCheck = Command.make(
+  'RunCheck',
+  { args: { runId: str, rootPath: str, command: str } },
+  ({ runId, rootPath, command }) =>
+    Effect.tryPromise({
+      try: async () => {
+        if (!api.hasTauriIpc()) throw Error(DESKTOP_ONLY);
+        return await check.runCheck(runId, rootPath, command);
+      },
+      catch: errorText,
+    }).pipe(
+      Effect.match({
+        onSuccess: outcome => M.CheckFinished({ runId, outcome, error: null }),
+        onFailure: error => M.CheckFinished({ runId, outcome: null, error }),
+      })
+    )
+);
+export const StopCheck = Command.make(
+  'StopCheck',
+  { args: { runId: str } },
+  ({ runId }) =>
+    task('check', async () => {
+      await check.cancelCheck(runId);
       return Component.noop;
     })
 );
-export const RunTerminal = Command.make(
-  'RunTerminal',
+export const TerminalAction = Command.make(
+  'TerminalAction',
   {
-    stream: true,
-    args: { rootPath: str, command: str, checkToken: S.optionalKey(str) },
+    args: {
+      action: S.Literals(['clear', 'restart', 'stop', 'evict']),
+      target: str,
+    },
   },
-  ({ rootPath, command, checkToken }) =>
-    Stream.callback<AppMessage>(
-      Effect.fnUntraced(function* (queue) {
-        if (!api.hasTauriIpc()) {
-          Queue.offerUnsafe(
-            queue,
-            M.Failed({ scope: 'terminal', error: DESKTOP_ONLY })
-          );
-          Queue.endUnsafe(queue);
-          return;
-        }
-        const channel = new Channel<CommandStreamEvent>(),
-          decoder = new TextDecoder();
-        let finished = false;
-        channel.onmessage = e => {
-          const done = e.type === 'error' || e.type === 'finish';
-          const text =
-            typeof e.data === 'string'
-              ? e.data
-              : decoder
-                  .decode(Uint8Array.from(e.data), { stream: true })
-                  .replace(/\x1b\[[0-9;?]*[a-z]/gi, '');
-          Queue.offerUnsafe(queue, M.TerminalChunk({ text, done }));
-          if (done) {
-            finished = true;
-            Queue.endUnsafe(queue);
-          }
-        };
-        yield* Effect.addFinalizer(() =>
-          finished ? Effect.void : Effect.promise(api.killPty)
-        );
-        yield* Effect.tryPromise(async () => {
-          // A Review check must end the shell so the run reports a result.
-          // cmd.exe cannot print a late exit code on the same line, so on
-          // Windows the check ends without one and stays unknown.
-          const line = !checkToken
-            ? command
-            : /Win/i.test(globalThis.navigator?.userAgent ?? '')
-              ? command + ' & exit'
-              : wrapCheckCommand(command, checkToken);
-          await api.startPtySession(rootPath, line, channel);
-          await api.resizePty(26, 90);
-        }).pipe(
-          Effect.catch(e =>
-            Effect.sync(() => {
-              finished = true;
-              Queue.offerUnsafe(
-                queue,
-                M.Failed({ scope: 'terminal', error: errorText(e.cause) })
-              );
-              Queue.endUnsafe(queue);
-            })
-          )
-        );
-      })
-    )
+  ({ action, target }) =>
+    task('terminal', async () => {
+      if (target === 'check') check.clear();
+      else if (action === 'clear') sessions.clear(target);
+      else if (action === 'restart') await sessions.restart(target);
+      else if (action === 'stop') await sessions.stop(target);
+      else await sessions.kill(target);
+      return Component.noop;
+    })
+);
+/** Shell states reach the model here, whether or not the panel is open. */
+export const shellEvents = Subscription.make(
+  'shell-events',
+  Stream.callback<AppMessage>(
+    Effect.fnUntraced(function* (q) {
+      sessions.setSink({
+        changed: shell => Queue.offerUnsafe(q, M.ShellChanged({ shell })),
+        closed: id => Queue.offerUnsafe(q, M.ShellClosed({ id })),
+        enter: cwd => Queue.offerUnsafe(q, M.ShellEnter({ cwd })),
+      });
+      yield* Effect.addFinalizer(() =>
+        Effect.sync(() => sessions.setSink(null))
+      );
+    })
+  )
 );
 
 export const watchProject = (m: AppModel) =>
@@ -801,8 +820,12 @@ export const watchProject = (m: AppModel) =>
         Effect.fnUntraced(function* (q) {
           const unlisten = yield* Effect.tryPromise(() =>
             listen<string>('file-change-event', e => {
+              // The time separates an external edit from our own write's echo.
               if (e.payload === rootPath)
-                Queue.offerUnsafe(q, M.FileChanged({ rootPath }));
+                Queue.offerUnsafe(
+                  q,
+                  M.FileChanged({ rootPath, time: Date.now() })
+                );
             })
           ).pipe(Effect.orElseSucceed(() => () => {}));
           yield* Effect.addFinalizer(() => Effect.sync(unlisten));

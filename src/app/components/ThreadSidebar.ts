@@ -19,7 +19,7 @@ import {
 } from 'lucide';
 import { Popover } from 'effect/ui/kit';
 import { PopoverPopup, PopoverPositioner } from '#ui/popover';
-import { isDemoPath } from '#lib/demo_sentinel';
+import { isDemoPath, SAMPLE_NAME } from '#lib/demo_sentinel';
 import {
   M,
   type H,
@@ -51,22 +51,22 @@ export function threadActions(s: ThreadSession) {
   const { id, pinned, settled, archived } = s;
   return [
     {
-      title: pinned ? 'Unpin thread' : 'Pin thread',
+      title: pinned ? 'Unpin task' : 'Pin task',
       node: pinned ? PinOff : Pin,
       action: M.PinThread({ id, pinned: !pinned }),
     },
     {
-      title: settled ? 'Unsettle thread' : 'Settle thread',
+      title: settled ? 'Unsettle task' : 'Settle task',
       node: settled ? Undo2 : Check,
       action: M.SettleThread({ id, settled: !settled }),
     },
     {
-      title: 'Mark thread unread',
+      title: 'Mark task unread',
       node: Mail,
       action: M.MarkThreadUnread({ id }),
     },
     {
-      title: archived ? 'Unarchive thread' : 'Archive thread',
+      title: archived ? 'Unarchive task' : 'Archive task',
       node: archived ? ArchiveRestore : Archive,
       action: M.ArchiveThread({ id, archived: !archived }),
     },
@@ -188,8 +188,8 @@ function filterMenu(
         p
           .trigger({
             element: h.button.class('rw-menu-trigger').attrs({
-              title: 'Search and filter threads',
-              'aria-label': 'Filter threads',
+              title: 'Search and filter tasks',
+              'aria-label': 'Filter tasks',
               'data-active': mode !== 'active' || query ? 'true' : undefined,
             }),
           })
@@ -199,12 +199,12 @@ function filterMenu(
             PopoverPopup(h, p, {
               class: 'p-1.5 gap-0.5 rw-popup rw-thread-filter-menu',
             }).children(
-              p.title(h.h2.class('sr-only')).children('Filter threads'),
+              p.title(h.h2.class('sr-only')).children('Filter tasks'),
               h.div
                 .class('rw-filter')
                 .children(
                   icon(h, Search, 13),
-                  input(h, m, 'threadFilter', 'Search threads…'),
+                  input(h, m, 'threadFilter', 'Search tasks…'),
                   query &&
                     iconButton(
                       h,
@@ -257,7 +257,7 @@ export function ThreadSidebar(h: H, m: AppModel) {
   const idleTrees = !query && mode === 'active' ? unused : [];
   return h.aside
     .class('rw-threads')
-    .attr('aria-label', 'Threads')
+    .attr('aria-label', 'Tasks')
     .style({ '--threads-size': m.leftRailWidth + 'px' })
     .children(
       h.div
@@ -269,25 +269,25 @@ export function ThreadSidebar(h: H, m: AppModel) {
             .class('truncate grow')
             .attr(
               'title',
-              sample ? 'outbox · Sample · In memory' : projectPath(m)
+              sample ? SAMPLE_NAME + ' · Sample · recorded' : projectPath(m)
             )
-            .children(sample ? 'outbox' : basename(projectPath(m))),
+            .children(sample ? SAMPLE_NAME : basename(projectPath(m))),
           filterMenu(h, m, lists),
           iconButton(
             h,
-            'New worktree thread',
+            'New task in a worktree',
             M.OpenModal({ modal: 'worktree' }),
             GitBranchPlus
           ).attr(
             'title',
-            'New worktree thread: its own branch and folder. ' +
+            'New task in a worktree: its own branch and folder. ' +
               m.worktrees.length +
               (m.worktrees.length === 1 ? ' worktree' : ' worktrees') +
               ' in this repository.'
           ),
-          iconButton(h, 'New thread', M.NewThread(), Plus).attr(
+          iconButton(h, 'New task', M.NewThread(), Plus).attr(
             'title',
-            'New thread on the current worktree' +
+            'New task in this folder' +
               (current?.branch ? ' (' + current.branch + ')' : '')
           )
         ),
@@ -307,19 +307,19 @@ export function ThreadSidebar(h: H, m: AppModel) {
                     .filter(Boolean)
                     .join(' · ')
               ),
-            iconButton(h, 'Clear thread filter', M.ResetThreadFilter(), X)
+            iconButton(h, 'Clear task filter', M.ResetThreadFilter(), X)
           ),
       h.div.class('rw-thread-list thin-scrollbar').children(
         !groups.length &&
           !disclosure &&
           h.p(
             query
-              ? 'No matching threads'
+              ? 'No matching tasks'
               : mode === 'active'
-                ? 'No active threads. Press + to start one on this worktree.'
+                ? 'No active tasks. Press + to start one in this folder.'
                 : mode === 'all'
-                  ? 'No threads.'
-                  : 'No ' + mode + ' threads.'
+                  ? 'No tasks.'
+                  : 'No ' + mode + ' tasks.'
           ),
         groups.map(({ title, items }) =>
           h.div.key(title || mode).children(
@@ -340,16 +340,16 @@ export function ThreadSidebar(h: H, m: AppModel) {
         idleTrees.length > 0 &&
           h.h3
             .class('rw-thread-label')
-            .attr('title', 'Git worktrees that have no thread yet')
-            .children('Worktrees without a thread'),
+            .attr('title', 'Git worktrees that have no task yet')
+            .children('Worktrees without a task'),
         idleTrees.map(w =>
           h.button
             .key(w.path)
             .class('rw-worktree-start')
             .attrs({
-              title: 'Start a thread in ' + w.path,
+              title: 'Start a task in ' + w.path,
               'aria-label':
-                'Start a thread on ' + (w.branch || w.head.slice(0, 8)),
+                'Start a task on ' + (w.branch || w.head.slice(0, 8)),
             })
             .on('click', M.NewThreadInWorktree({ worktreePath: w.path }))
             .children(

@@ -1,4 +1,3 @@
-import { isDemoPath } from '#lib/demo_sentinel';
 import { Channel, isTauri } from '@tauri-apps/api/core';
 import { Effect, Queue, Schema as S, Stream } from 'effect';
 import { Command, Component, Subscription } from 'effect/ui';
@@ -68,37 +67,6 @@ export const ProbeAcp = Command.make(
               error,
             },
           }),
-      })
-    )
-);
-export const AnalyzeArenaMarkdown = Command.make(
-  'AnalyzeArenaMarkdown',
-  {
-    args: {
-      rootPath: S.String,
-      markdown: S.String,
-      id: S.String,
-      revision: S.Number,
-    },
-  },
-  ({ id, rootPath, markdown, revision }) =>
-    Effect.tryPromise({
-      try: async () => {
-        if (isDemoPath(rootPath)) {
-          const { analyzeSampleResponse } = await import('#lib/demo_workspace');
-          return analyzeSampleResponse(markdown, id);
-        }
-        if (!api.hasTauriIpc())
-          throw Error(
-            'Open Repo Wizard on desktop to analyze patches against local files.'
-          );
-        return api.analyzeMarkdownResponse(markdown, rootPath);
-      },
-      catch: errorText,
-    }).pipe(
-      Effect.match({
-        onSuccess: analysis => M.Analyzed({ id, revision, analysis }),
-        onFailure: error => M.AnalysisFailed({ id, revision, error }),
       })
     )
 );
@@ -252,6 +220,7 @@ export const harnessIdle = (maxTurns: number): HarnessProgress => ({
   maxTurns,
   files: 0,
   skeletonFiles: 0,
+  packed: [],
   promptTokens: 0,
   skeletonTokensSaved: 0,
   command: '',
@@ -296,7 +265,7 @@ const harnessTurn = (run: Run) =>
           finished = true;
           if (result?.finalMarkdown) rawMarkdown = result.finalMarkdown;
           streamStatus =
-            error ?? (result?.verified ? 'Candidate passed' : 'Complete');
+            error ?? (result?.verified ? 'Check passed' : 'Complete');
           Queue.offerUnsafe(
             queue,
             M.HarnessDone({ id, error, result, frame: frame() })
@@ -320,14 +289,15 @@ const harnessTurn = (run: Run) =>
           dirty = true;
           switch (event.type) {
             case 'packing':
-              streamStatus = 'Packing context…';
+              streamStatus = 'Reading the repository…';
               advance({ stage: 'pack' });
               break;
             case 'packed': {
               const files = event.data.files ?? [];
-              streamStatus = 'Packed ' + files.length + ' files';
+              streamStatus = 'Read ' + files.length + ' files';
               advance({
                 files: files.length,
+                packed: files.map(f => ({ path: f.path, mode: f.mode })),
                 skeletonFiles: files.filter(f => f.mode === 'skeleton').length,
                 promptTokens: event.data.promptTokens,
                 skeletonTokensSaved: event.data.skeletonTokensSaved,
@@ -338,7 +308,7 @@ const harnessTurn = (run: Run) =>
               // Each turn streams a fresh candidate patch.
               rawMarkdown = '';
               thought = '';
-              streamStatus = `Turn ${event.data.turn}/${event.data.maxTurns} · prompting…`;
+              streamStatus = `Try ${event.data.turn} of ${event.data.maxTurns} · asking the agent…`;
               advance({
                 stage: 'patch',
                 turn: event.data.turn,
@@ -346,7 +316,7 @@ const harnessTurn = (run: Run) =>
               });
               break;
             case 'chunk':
-              streamStatus = 'Streaming patch…';
+              streamStatus = 'Writing the change…';
               rawMarkdown += event.data;
               break;
             case 'thought':
@@ -354,7 +324,7 @@ const harnessTurn = (run: Run) =>
               thought += event.data;
               break;
             case 'applying':
-              streamStatus = 'Applying patch in a guarded snapshot…';
+              streamStatus = 'Trying the change in your folder…';
               advance({ stage: 'patch', turn: event.data.turn });
               break;
             case 'verifying':
@@ -366,8 +336,7 @@ const harnessTurn = (run: Run) =>
               });
               break;
             case 'repairing':
-              streamStatus =
-                'Repairing after ' + event.data.stage + ' failure…';
+              streamStatus = 'Fixing what the check found…';
               advance({
                 turn: event.data.turn,
                 repairStage: event.data.stage,
@@ -375,9 +344,7 @@ const harnessTurn = (run: Run) =>
               });
               break;
             case 'done':
-              streamStatus = event.data.verified
-                ? 'Candidate passed'
-                : 'Verify failed';
+              streamStatus = event.data.verified ? 'Check passed' : 'Complete';
               advance({
                 stage: 'done',
                 turn: event.data.turns,
@@ -386,7 +353,7 @@ const harnessTurn = (run: Run) =>
               break;
             case 'failed':
               // The IPC result follows with the same error and any candidate.
-              failure = event.data || 'Run & Verify failed.';
+              failure = event.data || 'The run failed.';
               streamStatus = failure;
               advance({ stage: 'failed' });
               break;
@@ -414,9 +381,10 @@ const harnessTurn = (run: Run) =>
               maxFull: null,
               maxSkeleton: null,
               maxTurns: spec.maxTurns,
-              verifyCmd: spec.verifyCmd,
+              // With the switch off no command is sent, so nothing runs.
+              verifyCmd: spec.autoVerify ? spec.verifyCmd.trim() || null : null,
               verifyTimeoutSecs: null,
-              autoVerify: true,
+              autoVerify: spec.autoVerify,
               keepChanges: false,
               keepFailed: false,
             },

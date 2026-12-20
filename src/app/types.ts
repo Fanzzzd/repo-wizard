@@ -5,8 +5,8 @@ import type {
   AcpAgentConfig,
   AcpDiscoveredAgent,
   AcpProbeResult,
-  ArenaAnalysis,
   ChangeOperation,
+  CheckOutcome,
   EvoProjectSummary,
   FileNode,
   HarnessRunResult,
@@ -29,7 +29,6 @@ export const ViewMode = S.Literals([
   'workspace',
   'constellation',
   'tarot',
-  'arena',
   'review',
 ]);
 export type ViewMode = typeof ViewMode.Type;
@@ -51,21 +50,27 @@ const Modal = S.Literals([
   'deps',
   'answer',
   'meta',
-  'terminal',
   'preview',
   'worktree',
   'thread',
   'deleteThread',
   'context',
 ]);
-const TaskMode = S.Literals(['clipboard', 'compare', 'single', 'ask']);
-const EditTaskMode = S.Literals(['compare', 'single']);
+const TaskMode = S.Literals(['clipboard', 'single', 'ask']);
 const Mode = S.Literals(['edit', 'qa']);
 const Format = S.Literals(['whole', 'diff', 'unified']);
 const Lens = S.Literals(['gravity', 'hotspots', 'ghosts']);
-const Action = S.Literals(['single', 'duel', 'copy', 'preview', 'harness']);
+const Action = S.Literals(['single', 'copy', 'preview', 'harness']);
 const Panel = S.Literals(['compose', 'history']);
-const Menu = S.Literals(['studio', 'spells', 'recent', 'actions', 'threads']);
+const Menu = S.Literals([
+  'studio',
+  'spells',
+  'recent',
+  'actions',
+  'threads',
+  'change',
+  'run',
+]);
 const Fields = S.Literals([
   'instructions',
   'threadFilter',
@@ -83,8 +88,6 @@ const Fields = S.Literals([
   'systemDraft',
   'metaName',
   'metaContent',
-  'terminalInput',
-  'terminalCommand',
   'starSearch',
 ]);
 const Sound = S.Literals(['summon', 'cast', 'victory', 'combo', 'curse']);
@@ -121,7 +124,6 @@ const Agents = S.Array(
   dto<AcpDiscoveredAgent>('id', 'name', 'command', 'args', 'available')
 );
 const Probe = dto<AcpProbeResult>('ok', 'models', 'agentName');
-const Analysis = dto<ArenaAnalysis>('operations', 'errors', 'warnings');
 const Change = dto<ReviewChange>('id', 'status', 'operation');
 export const ReviewItems = S.Array(
   S.Struct({ operation: dto<ChangeOperation>('type'), sourceModel: str })
@@ -131,6 +133,26 @@ export const Poster = dto<TarotPosterInput>(
   'cards',
   'commitsScanned'
 );
+const Outcome = dto<CheckOutcome>('passed', 'elapsedMs', 'cancelled');
+const TerminalTab = S.Literals(['shell', 'check']);
+export type TerminalTab = typeof TerminalTab.Type;
+/** One interactive shell per folder. The terminal itself lives outside the model. */
+const Shell = S.Struct({
+  id: str,
+  cwd: str,
+  state: S.Literals(['starting', 'running', 'exited']),
+  exitCode: S.NullOr(num),
+});
+export type ShellState = typeof Shell.Type;
+/** The one non-TTY check in flight. `trial` applies the change, checks, then puts it back. */
+const CheckRun = S.Struct({
+  runId: str,
+  rootPath: str,
+  command: str,
+  kind: S.Literals(['review', 'trial']),
+  owner: str,
+});
+export type CheckRun = typeof CheckRun.Type;
 export const Ignore = S.Struct({
   respectGitignore: bool,
   customIgnorePatterns: str,
@@ -141,6 +163,8 @@ export const Preferences = S.Struct({
   dark: bool,
   letterShortcutsEnabled: bool,
   legacyClipboardEnabled: bool,
+  terminalOpen: bool,
+  terminalHeight: num,
   arcaneQuipsEnabled: bool,
   sfxEnabled: bool,
   customSystemPrompt: str,
@@ -158,7 +182,6 @@ export type Preferences = typeof Preferences.Type;
 const Draft = S.Struct({
   instructions: str,
   composerMode: Mode,
-  lastEditTaskMode: S.optionalKey(EditTaskMode),
   selectedFilePaths: paths,
   skeletonFilePaths: paths,
   enabledMetaPromptIds: paths,
@@ -192,11 +215,12 @@ export const PromptInput = S.Struct({
   uShapedOrdering: bool,
   metaPrompts: Preferences.fields.metaPrompts,
   enabledMetaPromptIds: paths,
-  terminalOutput: str,
 });
-// Closed-loop runs carry their verify settings; plain ACP runs omit them.
+const PackedFile = S.Struct({ path: str, mode: str });
+// Closed-loop runs carry their check settings; plain ACP runs omit them.
 const HarnessSpec = S.Struct({
   verifyCmd: str,
+  autoVerify: bool,
   maxTurns: num,
   settings: Ignore,
 });
@@ -205,6 +229,7 @@ const HarnessStage = S.Literals([
   'patch',
   'verify',
   'done',
+  'empty',
   'failed',
   'canceled',
 ]);
@@ -215,6 +240,8 @@ export const HarnessProgress = S.Struct({
   maxTurns: num,
   files: num,
   skeletonFiles: num,
+  /** Files the harness packed for the agent, as sent by `Packed`. */
+  packed: S.Array(PackedFile),
   promptTokens: num,
   skeletonTokensSaved: num,
   command: str,
@@ -231,6 +258,15 @@ export const HarnessVerification = S.Struct({
   promptTokens: num,
   skeletonTokensSaved: num,
   compactOutput: str,
+  /** True when the loop executed a check. False means the result is unchecked. */
+  checked: S.optionalKey(bool),
+  /** Files in the folder changed after this verdict. */
+  stale: S.optionalKey(bool),
+  /** When the verdict settled, to ignore the harness's own restore echo. */
+  settledAt: S.optionalKey(num),
+  /** Files the harness read for this run, kept with the change. */
+  packed: S.optionalKey(S.Array(PackedFile)),
+  maxTurns: S.optionalKey(num),
 });
 export type HarnessVerification = typeof HarnessVerification.Type;
 const HarnessResult = dto<HarnessRunResult>(
@@ -257,48 +293,18 @@ const Frame = S.Struct({
   elapsed: num,
   streamStatus: str,
 });
-export const slots = ['A', 'B', 'C', 'D'] as const;
-const Slot = S.Literals(slots);
-export type Slot = typeof Slot.Type;
-const ArenaContestant = S.Struct({
-  ...Frame.fields,
-  id: Slot,
-  slot: Slot,
-  name: str,
-  acpAgentId: str,
-  acpModelId: str,
-  error: maybe,
-  analysis: S.NullOr(Analysis),
-  isAnalyzing: bool,
-  isStreaming: bool,
-  revision: num,
-});
-export type ArenaContestantState = typeof ArenaContestant.Type;
-const SubmittedComparison = S.Struct({
-  generation: num,
-  taskText: str,
-  slots: S.Array(ArenaContestant),
-  selectedWinners: S.Array(S.Tuple([str, Slot])),
-});
-export type SubmittedComparison = typeof SubmittedComparison.Type;
 export const Confirmation = UiSchema.TaggedEnum({
   ReplaceInstructions: { path: str, instructions: str, mode: Mode },
-  ReplaceComparison: {},
-  ReplaceResponse: { id: Slot },
-  ClearComparison: {},
-  UseSource: { id: Slot },
-  SuggestChoices: {},
-  ReviewSelection: {},
-  ApplyRemaining: {},
-  RevertApplied: {},
-  Finish: {},
+  Discard: {},
 });
-/** A check the user ran from Review. `passed` requires a parsed exit code 0. */
+/** A check the user ran on the folder. `passed` requires a typed exit code 0. */
 export const ReviewCheck = S.Struct({
   command: str,
-  token: str,
+  runId: str,
   state: S.Literals(['running', 'passed', 'failed', 'unknown']),
   exitCode: S.NullOr(num),
+  elapsedMs: num,
+  timedOut: S.optionalKey(bool),
   /** Applied change ids when the check started, to detect a stale result. */
   appliedIds: S.Array(str),
   /** True once any file mutation or external disk change occurred after this check. */
@@ -306,8 +312,7 @@ export const ReviewCheck = S.Struct({
 });
 export type ReviewCheck = typeof ReviewCheck.Type;
 export const ReviewSession = S.Struct({
-  origin: S.Literals(['compare', 'task']),
-  comparisonGeneration: S.NullOr(num),
+  origin: S.Literals(['task']),
   errorChangeId: maybe,
   backupId: str,
   changes: S.Array(Change),
@@ -320,7 +325,6 @@ export const ReviewSession = S.Struct({
   check: S.optionalKey(S.NullOr(ReviewCheck)),
 });
 export type ReviewSessionState = typeof ReviewSession.Type;
-const Pair = S.Tuple([str, str]);
 export type { WorktreeInfo } from '../types';
 const Worktree = dto<WorktreeInfo>('path', 'branch', 'isManaged', 'isMain');
 const Status = dto<GitStatus>('hasStagedChanges', 'hasUnstagedChanges');
@@ -342,7 +346,6 @@ export const ThreadRound = S.Struct({
   status: S.Literals([
     'draft',
     'running',
-    'compared',
     'reviewing',
     'applied',
     'failed',
@@ -357,14 +360,9 @@ export type ThreadRound = typeof ThreadRound.Type;
 export const ThreadDraft = S.Struct({
   ...Draft.fields,
   taskMode: TaskMode,
-  lastEditTaskMode: EditTaskMode,
   editFormat: Format,
   selectedAgentId: str,
   selectedModelId: str,
-  contestants: S.Array(ArenaContestant),
-  submittedComparison: S.NullOr(SubmittedComparison),
-  arenaComparePath: maybe,
-  arenaCompareModels: S.NullOr(Pair),
   review: S.NullOr(ReviewSession),
   activeFilePath: maybe,
   view: ViewMode,
@@ -374,7 +372,6 @@ export const ThreadDraft = S.Struct({
   verifyCmd: str,
   autoVerify: bool,
   maxTurns: num,
-  specCollapsed: bool,
   filter: str,
   selectedOnly: bool,
   tokenSort: bool,
@@ -402,15 +399,11 @@ const SavedThread = S.Struct({
 export const ThreadSession = S.Struct({
   ...SavedThread.fields,
   preparing: S.NullOr(Action),
-  preparingComparison: S.NullOr(SubmittedComparison),
   runs: S.Array(Run),
   harness: S.NullOr(HarnessProgress),
   pendingVerification: S.NullOr(HarnessVerification),
   reviewBusy: bool,
   reviewError: str,
-  terminalCommand: str,
-  terminalOutput: str,
-  terminalInput: str,
   content: str,
   media: maybe,
   context: S.Array(ContextFile),
@@ -436,7 +429,6 @@ export const AppModel = S.Struct({
   leftRailWidth: num,
   rightRailWidth: num,
   workbenchFilesOpen: bool,
-  specCollapsed: bool,
   threadFilter: str,
   threadFilterMode: ThreadFilterMode,
   settledExpanded: bool,
@@ -500,10 +492,9 @@ export const AppModel = S.Struct({
   metaContent: str,
   legacy: str,
   preview: str,
-  terminalCommand: str,
-  terminalInput: str,
-  terminalOutput: str,
-  terminalBusy: bool,
+  terminalTab: TerminalTab,
+  shells: S.Array(Shell),
+  checkRun: S.NullOr(CheckRun),
   agents: Agents,
   probes: S.Array(S.Tuple([str, Probe])),
   probing: paths,
@@ -514,20 +505,14 @@ export const AppModel = S.Struct({
   preparing: S.NullOr(Action),
   single: Frame,
   singleLabel: str,
-  contestants: S.Array(ArenaContestant),
   taskMode: TaskMode,
-  lastEditTaskMode: EditTaskMode,
-  submittedComparison: S.NullOr(SubmittedComparison),
-  preparingComparison: S.NullOr(SubmittedComparison),
   drawer: S.NullOr(
-    S.Literals(['run', 'file', 'files', 'related', 'threads', 'inspector'])
+    S.Literals(['file', 'files', 'related', 'threads', 'inspector'])
   ),
   confirmation: S.NullOr(Confirmation),
   paneWidth: num,
   savedTheme: S.NullOr(ThemeName),
   savedDark: S.NullOr(bool),
-  arenaComparePath: maybe,
-  arenaCompareModels: S.NullOr(Pair),
   review: S.NullOr(ReviewSession),
   reviewBusy: bool,
   cliStatus: str,
@@ -538,6 +523,8 @@ export const AppModel = S.Struct({
   maxTurns: S.optionalKey(num),
   harness: S.optionalKey(S.NullOr(HarnessProgress)),
   pendingVerification: S.optionalKey(S.NullOr(HarnessVerification)),
+  /** Run again on a staged change: discard it first, then start the run. */
+  rerunAfterDiscard: S.optionalKey(bool),
   fileLoading: S.optionalKey(bool),
   evoLoading: S.optionalKey(bool),
   evoVersion: S.optionalKey(num),
@@ -546,14 +533,11 @@ export type AppModel = typeof AppModel.Type;
 const request = { version: num };
 const id = { id: str };
 const file = { path: str };
-const operation = { id: str, revision: num };
 export const AppMessage = UiSchema.TaggedEnum({
   Initialized: { rootPath: maybe, preferences: Preferences },
   ToggleLeftRail: {},
   ToggleRightRail: {},
   ResizeRail: { rail: Rail, width: num },
-  ToggleSpec: {},
-  StartNewRound: {},
   NewThread: {},
   NewThreadInWorktree: { worktreePath: str },
   SelectThread: id,
@@ -587,7 +571,7 @@ export const AppMessage = UiSchema.TaggedEnum({
   },
   RefreshFiles: {},
   ReloadThreadFiles: {},
-  FileChanged: { rootPath: str },
+  FileChanged: { rootPath: str, time: S.optionalKey(num) },
   ReadFile: file,
   FileLoaded: { ...request, content: str, media: maybe },
   EditorChanged: { content: str },
@@ -661,19 +645,25 @@ export const AppMessage = UiSchema.TaggedEnum({
       'gitType',
       'hash',
       'mode',
+      'command',
     ]),
     value: str,
   },
   AddMeta: { kind: str },
-  ToggleExtra: { kind: S.Literals(['tree', 'git', 'terminal']) },
   RemoveMeta: id,
   CopyPrompt: {},
   PreviewPrompt: {},
   CopyText: { text: str },
-  RunTerminal: {},
-  TerminalChunk: { text: str, done: bool },
-  TerminalSend: {},
-  TerminalStop: {},
+  CopyAnswer: {},
+  ToggleTerminal: {},
+  SetTerminalTab: { tab: TerminalTab },
+  SetTerminalHeight: { height: num },
+  ShellChanged: { shell: Shell },
+  ShellClosed: { id: str },
+  ShellEnter: { cwd: str },
+  TerminalAction: {
+    action: S.Literals(['clear', 'restart', 'stop', 'evict']),
+  },
   CheckCli: {},
   InstallCli: {},
   CliResult: { status: str },
@@ -690,10 +680,13 @@ export const AppMessage = UiSchema.TaggedEnum({
   AddAgent: {},
   RemoveAgent: id,
   RunAcpSingle: {},
-  RunAcpDuel: {},
+  AskQuestion: {},
+  RunAgain: {},
+  EditGoal: {},
   CancelAcpRun: id,
   VerifyDetected: { ...request, rootPath: str, command: maybe },
   SetVerifyCmd: { value: str },
+  ResetVerifyCmd: {},
   ToggleAutoVerify: {},
   SetMaxTurns: { value: num },
   HarnessProgressed: { ...id, progress: HarnessProgress },
@@ -706,28 +699,8 @@ export const AppMessage = UiSchema.TaggedEnum({
   Prepared: { action: Action, prompt: str, time: num },
   AcpChunk: { ...id, frame: Frame },
   AcpDone: { ...id, frame: Frame, error: maybe },
-  AddContestant: {},
-  RemoveContestant: id,
-  ResetArena: {},
-  SetContestant: {
-    ...id,
-    field: S.Literals(['name', 'rawMarkdown', 'acpAgentId', 'acpModelId']),
-    value: str,
-  },
-  AnalyzeArenaMarkdown: id,
-  Analyzed: { ...operation, analysis: Analysis },
-  AnalysisFailed: { ...operation, error: str },
-  PickWinner: { ...file, ...operation, generation: num },
-  IncludeIdentical: {},
-  OpenComparisonFile: file,
-  SetComparisonSide: { side: S.Literals(['left', 'right']), id: Slot },
-  PickAll: id,
-  AutoPick: {},
-  OpenArenaCompare: { ...file, models: Pair },
-  CloseArenaCompare: {},
   StartReviewFromMarkdown: { markdown: str, sourceModel: str },
   ReviewAgentResponse: {},
-  StartReviewFromOps: {},
   ReviewReady: { review: ReviewSession, owner: S.optionalKey(str) },
   SelectChange: id,
   StepReviewChange: { delta: num },
@@ -738,6 +711,19 @@ export const AppMessage = UiSchema.TaggedEnum({
   ResetAllChanges: {},
   FinishReview: {},
   RunReviewCheck: {},
+  CheckAgain: {},
+  StopCheck: {},
+  CheckFinished: {
+    runId: str,
+    outcome: S.NullOr(Outcome),
+    error: maybe,
+  },
+  TrialChecked: {
+    runId: str,
+    review: ReviewSession,
+    outcome: S.NullOr(Outcome),
+    error: maybe,
+  },
   ReviewUpdated: { review: ReviewSession },
   ReviewFinished: {},
   LoadDemoWorkspace: {},

@@ -189,7 +189,6 @@ textarea.rw-field {
 .rw-popup hr {
   margin: 7px 0;
 }
-
 .rw-map-side {
   border-right: 0;
   border-left: 1px solid var(--border);
@@ -221,65 +220,6 @@ textarea.rw-field {
   font-size: 13px;
   background: var(--background);
 }
-/* Live four-stage pipeline in the ACP drawer. */
-.rw-harness {
-  display: grid;
-  gap: 6px;
-}
-.rw-rail {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-.rw-rail-step {
-  flex: 1;
-  position: relative;
-  padding: 5px 0;
-  border-radius: 6px;
-  text-align: center;
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--muted-foreground);
-  background: var(--muted);
-  border: 1px solid transparent;
-}
-.rw-rail-step[data-state='active'] {
-  color: var(--foreground);
-  border-color: var(--brand);
-  background: var(--brand-wash);
-}
-.rw-rail-step[data-state='done'] {
-  color: var(--success);
-  background: color-mix(in oklab, var(--success) 12%, transparent);
-}
-.rw-rail-step[data-state='failed'] {
-  color: var(--warning);
-  background: color-mix(in oklab, var(--warning) 14%, transparent);
-}
-.rw-rail-repair {
-  flex: none;
-  padding: 3px 7px;
-  border-radius: 998px;
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--warning);
-  border: 1px solid color-mix(in oklab, var(--warning) 45%, transparent);
-}
-.rw-harness-metrics {
-  color: var(--muted-foreground);
-  font-variant-numeric: tabular-nums;
-}
-.rw-harness-diagnostic summary {
-  padding-block: 4px;
-  color: var(--warning);
-}
-.rw-harness-diagnostic .rw-output {
-  max-height: 160px;
-  padding: 10px;
-}
 .rw-editor {
   flex: 1;
   position: relative;
@@ -297,7 +237,6 @@ textarea.rw-field {
   max-height: calc(100% - 48px);
   object-fit: contain;
 }
-
 .rw-empty {
   height: 100%;
   display: flex;
@@ -433,7 +372,6 @@ textarea.rw-field {
   overflow-wrap: anywhere;
 }
 .rw-markdown,
-.rw-output,
 .rw-log {
   user-select: text;
   font: 12px/1.6 var(--font-mono);
@@ -451,10 +389,6 @@ textarea.rw-field {
 .rw-log {
   max-height: 180px;
 }
-.rw-output {
-  max-height: 60vh;
-}
-
 .rw-shell .rw-utility-head h2 {
   letter-spacing: 0;
   font-size: 18px;
@@ -592,8 +526,7 @@ textarea.rw-field {
   overflow-wrap: anywhere;
 }
 .rw-dialog .rw-line,
-.rw-provider,
-.rw-rail {
+.rw-provider {
   flex-wrap: wrap;
 }
 .rw-dialog-body {
@@ -641,20 +574,25 @@ textarea.rw-field {
   .rw-signals {
     overflow: auto;
   }
+
   .rw-map-body {
     display: block;
   }
+
   .rw-map-canvas {
     min-height: 380px;
   }
+
   .rw-map-side {
     border-left: none;
     border-top: 1px solid var(--border);
   }
+
   .rw-utility-head {
     height: auto;
     flex: none;
   }
+
   .rw-signal-list {
     overflow: visible;
   }
@@ -663,33 +601,41 @@ textarea.rw-field {
   .rw-provider > div {
     flex-basis: 100%;
   }
+
   .rw-records {
     display: flex;
     flex-direction: column;
   }
+
   .rw-record-list,
   .rw-markdown {
     min-height: 160px;
   }
+
   .rw-record-list {
     max-height: 30vh;
   }
+
   .rw-palette-footer {
     gap: 4px;
     padding: 8px;
   }
+
   .rw-result {
     gap: 4px;
     padding-inline: 4px;
   }
+
   .rw-dialog,
   .rw-drawer-body,
   .rw-details .rw-details-body {
     padding: 16px;
   }
+
   .rw-dialog-body .rw-line > .rw-field {
     flex-basis: 100%;
   }
+
   .rw-utility-head .rw-actions {
     gap: 0;
   }

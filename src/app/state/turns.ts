@@ -2,134 +2,87 @@ import { isDemoPath } from '#lib/demo_sentinel';
 import type { HarnessRunResult } from '../../types';
 import {
   M,
-  Confirmation,
-  slots,
-  type SubmittedComparison,
   type AppMessage,
   type AppModel,
-  type ArenaContestantState,
+  type HarnessProgress,
   type HarnessVerification,
   type Run,
 } from '../types';
 import {
   agentConfig,
   allAgents,
-  autoPick,
-  bindDuel,
-  contestant,
-  comparisonFiles,
+  checkBusy,
+  closedLoop,
   defaultAgentId,
-  duplicateTargets,
-  harnessArmed,
   isIdle,
-  resolvePair,
-  validChoices,
-  getOperationTargetPath,
   getProbe,
   idle,
   isNativeFastAgent,
   pickDefaultModelId,
+  reviewCounts,
 } from './domain';
 import * as acp from './acp';
 import * as cmd from './commands';
 import * as review from './review';
-import { siblingWorktreeContention } from './threads';
+import { nextRound, siblingWorktreeContention } from './threads';
 import type { Transition } from './AppStore';
 
 const DEFAULT_MAX_TURNS = 2;
 const verifyCommand = (m: AppModel) => (m.verifyCmd ?? '').trim();
 export const autoVerifyOn = (m: AppModel) => m.autoVerify ?? true;
 export const maxTurnsOf = (m: AppModel) => m.maxTurns ?? DEFAULT_MAX_TURNS;
-export { harnessArmed } from './domain';
 
 const COMPACT_LINES = 40,
   COMPACT_CHARS = 2400;
-/** Keep the tail of the verify log, where test runners print failures. */
-function compactVerifyOutput(raw: string | null | undefined) {
+/** Keep the tail of the check log, where test runners print failures. */
+export function compactVerifyOutput(raw: string | null | undefined) {
   const text = (raw ?? '').replace(/\x1b\[[0-9;]*m/g, '').trimEnd();
   const tail = text.split('\n').slice(-COMPACT_LINES).join('\n');
   return tail.length > COMPACT_CHARS ? '…' + tail.slice(-COMPACT_CHARS) : tail;
 }
+/**
+ * The run's facts as the card states them. `checked` is true only when the
+ * loop executed a check, so a run without a command stays unchecked.
+ */
 function verification(
   r: HarnessRunResult,
-  fallbackCmd: string,
-  diagnostic: string
+  progress: HarnessProgress,
+  time: number
 ): HarnessVerification {
+  const checked = r.verifyOutput !== null && r.verifyOutput !== undefined;
   return {
-    verified: r.verified,
-    verifyCmd: r.verifyCmd || fallbackCmd,
+    verified: checked && r.verified,
+    // The result wins over the command shown before the run.
+    verifyCmd: r.verifyCmd ?? '',
     verifyMs: r.verifyMs,
     turns: r.turns,
     promptTokens: r.promptTokens,
     skeletonTokensSaved: r.skeletonTokensSaved,
-    compactOutput: r.verified
-      ? ''
-      : compactVerifyOutput(r.verifyOutput) || diagnostic || r.error || '',
+    compactOutput:
+      checked && !r.verified
+        ? compactVerifyOutput(r.verifyOutput) ||
+          progress.diagnostic ||
+          r.error ||
+          ''
+        : '',
+    checked,
+    settledAt: time,
+    packed: progress.packed,
+    maxTurns: progress.maxTurns,
   };
 }
+/** The frozen loop reports a reply without edits as a failed apply. */
+const NO_EDIT = /No edits parsed|No operations in proposal/;
+const firstLine = (text: string) =>
+  text
+    .split('\n')
+    .map(line => line.trim())
+    .find(Boolean) ?? '';
 
-export function updateTurn(t: Transition, msg: AppMessage, confirmed = false) {
+export function updateTurn(t: Transition, msg: AppMessage) {
   const { model: m, patch, send, issue, notice, sound } = t;
-  const { rootPath, contestants, runs, serial } = m;
+  const { rootPath, runs, serial } = m;
   const busy = !isIdle(m);
-  const comparison = m.submittedComparison;
-  const updateDraft = (id: string, changes: Partial<ArenaContestantState>) =>
-    patch({
-      contestants: contestants.map(c =>
-        c.id === id ? { ...c, ...changes } : c
-      ),
-    });
-  function updateSlot(id: string, changes: Partial<ArenaContestantState>) {
-    const submitted = t.model.submittedComparison;
-    if (!submitted) return;
-    patch({
-      submittedComparison: {
-        ...submitted,
-        slots: submitted.slots.map(c =>
-          c.id === id ? { ...c, ...changes } : c
-        ),
-      },
-    });
-  }
-  function focus(
-    path: string | null,
-    requested: AppModel['arenaCompareModels'] = null
-  ) {
-    const files = comparisonFiles(t.model);
-    const file = files.find(f => f.path === path) ?? files[0];
-    patch({
-      arenaComparePath: file?.path ?? null,
-      arenaCompareModels: file ? resolvePair(file, requested) : null,
-    });
-  }
-  function settle() {
-    if (isIdle(t.model))
-      focus(t.model.arenaComparePath, t.model.arenaCompareModels);
-  }
-  function analyze(c: ArenaContestantState) {
-    updateSlot(c.id, {
-      isAnalyzing: true,
-      revision: serial,
-      error: null,
-      analysis: null,
-    });
-    issue(
-      acp.AnalyzeArenaMarkdown.make({
-        id: c.id,
-        markdown: c.rawMarkdown,
-        rootPath,
-        revision: serial,
-      })
-    );
-  }
-  function submitDraft(): SubmittedComparison {
-    return {
-      generation: serial,
-      taskText: m.instructions,
-      slots: contestants,
-      selectedWinners: [],
-    };
-  }
   const fail = (title: string) => notice(title, 'warning');
   switch (msg._tag) {
     case 'DiscoverAcp':
@@ -158,39 +111,20 @@ export function updateTurn(t: Transition, msg: AppMessage, confirmed = false) {
       break;
     }
     case 'ConnectAgents': {
-      // One explicit press starts every agent the current mode needs. In
-      // Compare it also gives each empty slot the default agent, so the
-      // probe result can bind a distinct model per slot.
+      // One explicit press starts the agent the task needs.
       if (isDemoPath(rootPath)) break;
-      if (busy) return fail('Wait for the current turn to finish.');
+      if (busy) return fail('Wait for the current run to finish.');
       const base = defaultAgentId(m);
       if (!base) {
         send(M.OpenModal({ modal: 'acp' }));
         break;
       }
-      if (m.taskMode !== 'compare') {
-        if (base !== m.selectedAgentId)
-          patch({
-            selectedAgentId: base,
-            selectedModelId: pickDefaultModelId(getProbe(m, base)),
-          });
-        if (!getProbe(m, base)?.ok) send(M.ProbeAcp({ id: base }));
-        break;
-      }
-      patch({
-        selectedAgentId: m.selectedAgentId || base,
-        contestants: contestants.map(c =>
-          agentConfig(m, c.acpAgentId)
-            ? c
-            : { ...c, acpAgentId: base, acpModelId: '' }
-        ),
-      });
-      for (const id of new Set(t.model.contestants.map(c => c.acpAgentId))) {
-        const probe = getProbe(m, id);
-        if (probe?.ok)
-          patch({ contestants: bindDuel(t.model.contestants, id, probe) });
-        else send(M.ProbeAcp({ id }));
-      }
+      if (base !== m.selectedAgentId)
+        patch({
+          selectedAgentId: base,
+          selectedModelId: pickDefaultModelId(getProbe(m, base)),
+        });
+      if (!getProbe(m, base)?.ok) send(M.ProbeAcp({ id: base }));
       break;
     }
     case 'Probed': {
@@ -202,20 +136,17 @@ export function updateTurn(t: Transition, msg: AppMessage, confirmed = false) {
         probing: m.probing.filter(k => k !== id),
       });
       if (m.preparing) break;
-      if (id === m.selectedAgentId) {
+      if (id === m.selectedAgentId)
         patch({
           selectedModelId: probe.models.some(x => x.id === m.selectedModelId)
             ? m.selectedModelId
             : pickDefaultModelId(probe),
-          contestants: bindDuel(contestants, id, probe),
         });
-      } else if (probe.ok)
-        patch({ contestants: bindDuel(contestants, id, probe, false) });
       if (!probe.ok) notice(probe.error || 'Agent did not respond', 'error');
       break;
     }
     case 'SelectAgent':
-      if (busy) return fail('Wait for the current turn to finish.');
+      if (busy) return fail('Wait for the current run to finish.');
       patch({
         selectedAgentId: msg.id,
         selectedModelId: pickDefaultModelId(getProbe(m, msg.id)),
@@ -246,73 +177,101 @@ export function updateTurn(t: Transition, msg: AppMessage, confirmed = false) {
       break;
     }
     case 'RemoveAgent': {
-      if (busy) return fail('Wait for the current turn to finish.');
+      if (busy) return fail('Wait for the current run to finish.');
       const id = msg.id;
       patch({
         customAcpAgents: m.customAcpAgents.filter(c => c.id !== id),
         probes: m.probes.filter(([k]) => k !== id),
         probing: m.probing.filter(k => k !== id),
-        contestants: contestants.map(c =>
-          c.acpAgentId === id ? { ...c, acpAgentId: '', acpModelId: '' } : c
-        ),
       });
       if (m.selectedAgentId === id)
         send(M.SelectAgent({ id: m.agents.find(isNativeFastAgent)?.id ?? '' }));
       break;
     }
+    case 'AskQuestion':
+      // The one way into Ask: it switches the task to a question and runs it.
+      if (busy || m.review || m.taskMode === 'clipboard') break;
+      patch({ composerMode: 'qa', taskMode: 'ask', menu: null });
+      send(M.RunAcpSingle());
+      break;
+    case 'EditGoal':
+      // Back to the draft after a run that made no change or stopped.
+      if (busy || m.review) break;
+      patch({
+        harness: null,
+        single: idle,
+        reviewError: '',
+      });
+      break;
+    case 'RunAgain': {
+      if (busy) return fail('A run is already in progress.');
+      const session = m.review;
+      if (!session) {
+        patch({ harness: null, single: idle });
+        send(M.RunAcpSingle());
+        break;
+      }
+      // A staged change is replaced, never stacked. Written files stay: the
+      // user settles those with Undo or Done first.
+      if (reviewCounts(session).applied)
+        return fail('Undo or finish the applied change first.');
+      if (checkBusy(m)) return fail('Wait for the check to finish.');
+      if (isDemoPath(rootPath))
+        return fail('Sample: recorded result. Nothing ran here.');
+      patch({ reviewBusy: true, reviewError: '', rerunAfterDiscard: true });
+      issue(review.FinishReview.make({ backupId: session.backupId }));
+      break;
+    }
     case 'RunAcpSingle':
-    case 'RunAcpDuel':
     case 'CopyPrompt':
     case 'PreviewPrompt': {
       if (msg._tag === 'CopyPrompt' && !m.legacyClipboardEnabled) break;
-      const duel = msg._tag === 'RunAcpDuel',
-        live = duel || msg._tag === 'RunAcpSingle';
-      if (live && isDemoPath(rootPath)) return fail('Sample runs in memory.');
-      if (busy) return fail('A turn is already in progress.');
+      const live = msg._tag === 'RunAcpSingle';
+      patch({ menu: null });
+      if (live && isDemoPath(rootPath)) {
+        // Nothing executes in the browser. Run shows the recording, at once.
+        if (busy || m.review)
+          return fail('Sample: recorded result. Nothing ran here.');
+        if (m.taskMode !== 'single')
+          return fail('Sample: questions run in the desktop app.');
+        patch({
+          reviewBusy: true,
+          reviewError: '',
+          view: 'workspace',
+          ...nextRound(m),
+        });
+        issue(cmd.SampleRun.make({ instructions: m.instructions }));
+        break;
+      }
+      if (busy) return fail('A run is already in progress.');
       if (m.loading) return fail('The repository is loading.');
-      const closedLoop = msg._tag === 'RunAcpSingle' && harnessArmed(m);
+      const loop = live && closedLoop(m);
       if (!rootPath) return send(M.OpenFolder());
       if (live && (m.reviewBusy || m.review)) {
-        patch({ view: 'review' });
-        return fail('Finish the current review first.');
+        patch({ view: 'workspace' });
+        return fail('Accept or discard the current change first.');
       }
       if (live && siblingWorktreeContention(m, rootPath))
-        return fail(
-          'Finish the active review or edit run on this worktree first.'
-        );
+        return fail('Another task is working in this folder.');
+      if (live && checkBusy(m)) return fail('Wait for the check to finish.');
       if (live && !m.instructions.trim()) {
         patch({ view: 'workspace', panel: 'compose' });
-        return fail('Add task instructions or choose a template first.');
+        return fail('Write a goal first.');
       }
       // The closed loop packs its own context, so selection state is irrelevant.
-      if (!closedLoop && (m.contextPending || m.contextBusy))
+      if (!loop && (m.contextPending || m.contextBusy))
         return fail('Wait for the file selection to finish loading.');
-      if (duel) {
-        if (
-          contestants.some(
-            c => !agentConfig(m, c.acpAgentId) || !getProbe(m, c.acpAgentId)?.ok
-          )
-        ) {
-          if (!allAgents(m).some(a => getProbe(m, a.id)?.ok))
-            send(M.OpenModal({ modal: 'acp' }));
-          return fail('Connect an agent for each slot first.');
-        }
-        if (
-          new Set(
-            contestants.map(c => JSON.stringify([c.acpAgentId, c.acpModelId]))
-          ).size < contestants.length
-        )
-          return fail('Choose a different model for each agent.');
-        if (comparison && !confirmed)
-          return patch({ confirmation: Confirmation.ReplaceComparison() });
-        patch({ preparingComparison: submitDraft(), view: 'workspace' });
-      } else if (
-        live &&
-        (!agentConfig(m, m.selectedAgentId) || !getProbe(m)?.ok)
-      )
+      if (live && (!agentConfig(m, m.selectedAgentId) || !getProbe(m)?.ok))
         return send(M.OpenModal({ modal: 'acp' }));
-      if (live) patch({ pendingVerification: null });
-      if (closedLoop) {
+      if (live)
+        patch({
+          pendingVerification: null,
+          harness: null,
+          single: idle,
+          reviewError: '',
+          ...nextRound(m),
+        });
+      if (loop) {
         patch({ preparing: 'harness' });
         issue(cmd.RunHarness.make({ prompt: m.instructions }));
         break;
@@ -322,25 +281,21 @@ export function updateTurn(t: Transition, msg: AppMessage, confirmed = false) {
         fileTree: m.fileTree,
         files: m.context,
         instructions: m.instructions,
-        composerMode: duel ? ('edit' as const) : m.composerMode,
+        composerMode: m.composerMode,
         customSystemPrompt: m.customSystemPrompt,
         editFormat: m.editFormat,
         uShapedOrdering: m.uShapedOrdering,
         metaPrompts: m.metaPrompts,
         enabledMetaPromptIds: m.enabledMetaPromptIds,
-        terminalOutput: m.terminalOutput,
       };
-      const action = duel
-        ? 'duel'
-        : live
-          ? 'single'
-          : msg._tag === 'CopyPrompt'
-            ? 'copy'
-            : 'preview';
+      const action = live
+        ? 'single'
+        : msg._tag === 'CopyPrompt'
+          ? 'copy'
+          : 'preview';
       patch({ preparing: action });
       issue(
         {
-          duel: cmd.RunAcpDuel,
           single: cmd.RunAcpSingle,
           copy: cmd.CopyPrompt,
           preview: cmd.PreviewPrompt,
@@ -370,50 +325,28 @@ export function updateTurn(t: Transition, msg: AppMessage, confirmed = false) {
           ].slice(0, m.promptHistoryLimit),
         });
       if (msg.action === 'copy') return send(M.CopyText({ text: msg.prompt }));
-      if (
-        (msg.action === 'single' ||
-          msg.action === 'duel' ||
-          msg.action === 'harness') &&
-        siblingWorktreeContention(m, rootPath)
-      ) {
-        patch({ preparingComparison: null });
-        return notice(
-          'Finish the active review or edit run on this worktree first.',
-          'warning'
-        );
-      }
+      if (siblingWorktreeContention(m, rootPath))
+        return fail('Another task is working in this folder.');
       sound('cast');
-      const duel = msg.action === 'duel',
-        closedLoop = msg.action === 'harness';
-      const submitted = m.preparingComparison;
-      if (duel && !submitted) break;
-      const specs = duel
-        ? submitted!.slots
-        : [
-            {
-              id: 'single',
-              acpAgentId: m.selectedAgentId,
-              acpModelId: m.selectedModelId,
-              name:
-                getProbe(m)?.models.find(x => x.id === m.selectedModelId)
-                  ?.name ||
-                getProbe(m)?.agentName ||
-                'ACP',
-            },
-          ];
-      const active: Run[] = specs.map(c => ({
-        id: 'rw-' + msg.time + '-' + serial + '-' + c.id,
+      const loop = msg.action === 'harness';
+      const label =
+        getProbe(m)?.models.find(x => x.id === m.selectedModelId)?.name ||
+        getProbe(m)?.agentName ||
+        'ACP';
+      const run: Run = {
+        id: 'rw-' + msg.time + '-' + serial + '-single',
         rootPath,
-        target: c.id,
-        label: c.name,
-        config: agentConfig(m, c.acpAgentId)!,
-        modelId: c.acpModelId,
+        target: 'single',
+        label,
+        config: agentConfig(m, m.selectedAgentId)!,
+        modelId: m.selectedModelId,
         prompt: msg.prompt,
-        mode: duel || closedLoop ? 'edit' : m.composerMode,
-        ...(closedLoop
+        mode: loop ? 'edit' : m.composerMode,
+        ...(loop
           ? {
               harness: {
                 verifyCmd: verifyCommand(m),
+                autoVerify: autoVerifyOn(m),
                 maxTurns: maxTurnsOf(m),
                 settings: {
                   respectGitignore: m.respectGitignore,
@@ -422,39 +355,17 @@ export function updateTurn(t: Transition, msg: AppMessage, confirmed = false) {
               },
             }
           : {}),
-      }));
+      };
       patch({
-        runs: active,
-        harness: closedLoop ? acp.harnessIdle(maxTurnsOf(m)) : null,
+        runs: [run],
+        harness: loop ? acp.harnessIdle(maxTurnsOf(m)) : null,
         pendingVerification: null,
+        view: 'workspace',
+        panel: 'compose',
+        modal: null,
+        singleLabel: label,
+        single: { ...idle, streamStatus: 'Connecting…' },
       });
-      if (duel)
-        patch({
-          arenaComparePath: null,
-          arenaCompareModels: null,
-          preparingComparison: null,
-          submittedComparison: {
-            ...submitted!,
-            slots: submitted!.slots.map(c => ({
-              ...c,
-              ...idle,
-              analysis: null,
-              error: null,
-              streamStatus: 'Connecting…',
-              isStreaming: true,
-              isAnalyzing: false,
-              revision: serial,
-            })),
-          },
-        });
-      else
-        patch({
-          view: 'workspace',
-          panel: 'compose',
-          modal: null,
-          singleLabel: active[0].label,
-          single: { ...idle, streamStatus: 'Connecting…' },
-        });
       break;
     }
     case 'AcpChunk':
@@ -468,43 +379,35 @@ export function updateTurn(t: Transition, msg: AppMessage, confirmed = false) {
       if (cancel) patch({ pendingVerification: null });
       if (cancel && run.harness && m.harness)
         patch({ harness: { ...m.harness, stage: 'canceled' } });
-      const remaining = runs.filter(r => r.id !== run.id);
-      if (done) patch({ runs: remaining });
-      if (run.target === 'single') {
-        patch({
-          single: cancel
-            ? { ...m.single, streamStatus: 'Canceled' }
-            : msg.frame,
-        });
-        if (msg._tag === 'AcpDone') {
-          if (msg.error) return notice(msg.error, 'error');
-          if (run.mode === 'edit') send(M.ReviewAgentResponse());
-          else {
-            patch({ modal: 'answer' });
-            notice('Answer ready');
-          }
+      if (done) patch({ runs: runs.filter(r => r.id !== run.id) });
+      patch({
+        single: cancel ? { ...idle, streamStatus: 'Canceled' } : msg.frame,
+      });
+      if (msg._tag === 'AcpDone') {
+        if (msg.error) {
+          // A stopped question shows the same Failed card as a stopped edit.
+          patch({
+            harness: {
+              ...acp.harnessIdle(1),
+              stage: 'failed',
+              diagnostic: msg.error,
+            },
+          });
+          return notice(firstLine(msg.error), 'error');
         }
-      } else {
-        updateSlot(run.target, {
-          ...(cancel ? { streamStatus: 'Canceled' } : msg.frame),
-          isStreaming: !done,
-          error: msg._tag === 'AcpDone' ? msg.error : null,
-        });
-        if (done) {
-          const row = t.model.submittedComparison?.slots.find(
-            c => c.id === run.target
-          );
-          if (msg._tag === 'AcpDone' && !msg.error && row) {
-            if (row.rawMarkdown.trim()) analyze(row);
-            else updateSlot(row.id, { error: 'No response to analyze.' });
-          }
-          settle();
-        }
+        if (run.mode === 'edit') send(M.ReviewAgentResponse());
+        else notice('Answer ready');
       }
       break;
     }
     case 'SetVerifyCmd':
       if (!busy) patch({ verifyCmd: msg.value });
+      break;
+    case 'ResetVerifyCmd':
+      // Back to what detection finds for this folder.
+      if (busy || !rootPath || isDemoPath(rootPath)) break;
+      patch({ verifyCmd: '', workspaceVersion: serial });
+      issue(cmd.DetectVerify.make({ rootPath, version: serial }));
       break;
     case 'ToggleAutoVerify':
       if (!busy) patch({ autoVerify: !autoVerifyOn(m) });
@@ -522,58 +425,55 @@ export function updateTurn(t: Transition, msg: AppMessage, confirmed = false) {
       const r = msg.result,
         progress = m.harness ?? acp.harnessIdle(run.harness!.maxTurns);
       patch({ runs: runs.filter(x => x.id !== run.id), single: msg.frame });
-      // A failed run is restored natively. Only reviewable operations survive.
+      // A failed run is restored natively. Only a change that can be staged
+      // survives: operations, or a finished reply that still needs parsing.
       const candidate =
         !!r &&
         (r.operations.length > 0 || (r.success && !!r.finalMarkdown.trim()));
       if (!r || !candidate) {
+        const error = msg.error || r?.error || '';
+        const empty = !!r && (!error || NO_EDIT.test(error));
         patch({
-          harness: { ...progress, stage: 'failed' },
+          harness: {
+            ...progress,
+            stage: empty ? 'empty' : 'failed',
+            diagnostic: empty ? '' : error || 'The run failed.',
+          },
           pendingVerification: null,
         });
-        return notice(msg.error || 'The agent returned no patch.', 'error');
+        return empty
+          ? notice('No change was made.', 'info')
+          : notice(firstLine(error) || 'The run failed.', 'error');
       }
-      const summary = verification(
-        r,
-        run.harness!.verifyCmd,
-        progress.diagnostic
-      );
+      const summary = verification(r, progress, Date.now());
+      patch({
+        harness: {
+          ...progress,
+          stage: 'done',
+          turn: r.turns,
+          verified: summary.verified,
+          command: summary.verifyCmd,
+        },
+        pendingVerification: summary,
+      });
+      // Another task took the folder during the run. The change cannot be
+      // staged there, so the run is reported as stopped, never as ready.
       if (
         siblingWorktreeContention(t.model, run.rootPath, t.model.activeThreadId)
       ) {
         patch({
           harness: {
             ...progress,
-            stage: 'done',
-            turn: r.turns,
-            verified: r.verified,
+            stage: 'failed',
+            diagnostic:
+              'Another task is working in this folder. The change was not kept.',
           },
-          pendingVerification: summary,
+          pendingVerification: null,
         });
-        return notice(
-          'Finish the active review on this worktree before staging this candidate.',
-          'warning'
-        );
+        return fail('Another task is working in this folder.');
       }
-      patch({
-        harness: {
-          ...progress,
-          stage: 'done',
-          turn: r.turns,
-          verified: r.verified,
-        },
-        pendingVerification: summary,
-        reviewBusy: true,
-      });
-      const turnsLabel = r.turns + (r.turns === 1 ? ' turn' : ' turns');
-      if (r.verified) {
-        sound('victory');
-        notice('Candidate passed ' + summary.verifyCmd + ' · ' + turnsLabel);
-      } else
-        notice(
-          'Verify failed · ' + turnsLabel + ' · review before applying',
-          'warning'
-        );
+      patch({ reviewBusy: true });
+      if (summary.verified) sound('victory');
       issue(
         r.operations.length
           ? review.StartReviewFromOps.make({
@@ -591,223 +491,5 @@ export function updateTurn(t: Transition, msg: AppMessage, confirmed = false) {
       );
       break;
     }
-    case 'ResetArena': {
-      if (m.runs.length || m.preparing || m.review || m.reviewBusy) break;
-      if (comparison && !confirmed)
-        return patch({ confirmation: Confirmation.ClearComparison() });
-      const rows = [contestant('A'), contestant('B')],
-        p = getProbe(m);
-      patch({
-        contestants: p ? bindDuel(rows, m.selectedAgentId, p) : rows,
-        submittedComparison: null,
-        arenaCompareModels: null,
-        arenaComparePath: null,
-        view: 'workspace',
-      });
-      break;
-    }
-    case 'AddContestant': {
-      const id = slots.find(slot => !contestants.some(c => c.id === slot));
-      if (!busy && id)
-        patch({
-          contestants: [...contestants, contestant(id)].sort(
-            (a, b) => slots.indexOf(a.id) - slots.indexOf(b.id)
-          ),
-        });
-      break;
-    }
-    case 'RemoveContestant':
-      if (!busy && contestants.length > 2)
-        patch({ contestants: contestants.filter(c => c.id !== msg.id) });
-      break;
-    case 'SetContestant': {
-      if (busy) break;
-      const { id, field, value } = msg;
-      if (
-        (field === 'name' || field === 'rawMarkdown') &&
-        !m.legacyClipboardEnabled
-      )
-        break;
-      const row = contestants.find(c => c.id === id);
-      if (!row) break;
-      if (field === 'name') {
-        updateDraft(id, { name: value });
-        break;
-      }
-
-      const clear = {
-        ...idle,
-        analysis: null,
-        error: null,
-        isAnalyzing: false,
-        revision: serial,
-      };
-      if (field === 'rawMarkdown') {
-        updateDraft(id, { ...clear, rawMarkdown: value });
-        break;
-      }
-      const agentId = field === 'acpAgentId' ? value : row.acpAgentId;
-      const p = getProbe(m, agentId);
-      const modelId = field === 'acpModelId' ? value : pickDefaultModelId(p);
-      updateDraft(id, {
-        ...clear,
-        acpAgentId: agentId,
-        acpModelId: modelId,
-        name:
-          p?.models.find(x => x.id === modelId)?.name ||
-          agentConfig(m, agentId)?.name ||
-          row.name,
-      });
-      if (agentId && !p?.ok) send(M.ProbeAcp({ id: agentId }));
-      break;
-    }
-    case 'AnalyzeArenaMarkdown': {
-      // Rechecking an already submitted reply in Arena is independent of
-      // editing an unsubmitted response in the legacy Workspace panel.
-      const submitted =
-        m.view === 'arena'
-          ? comparison?.slots.find(c => c.id === msg.id)
-          : undefined;
-      if (!submitted?.rawMarkdown && !m.legacyClipboardEnabled) break;
-      if (m.review || m.reviewBusy || m.preparing || m.loading || runs.length)
-        break;
-      if (!rootPath) return send(M.OpenFolder());
-      const draft = contestants.find(c => c.id === msg.id);
-      const old = comparison?.slots.find(c => c.id === msg.id);
-      // Reanalysis from Run details uses the original response, not a later Task draft.
-      const c = submitted?.rawMarkdown ? submitted : draft;
-      if (!c || old?.isAnalyzing || !c.rawMarkdown.trim())
-        return fail('No response to analyze.');
-      const replace =
-        m.view !== 'arena' &&
-        comparison &&
-        (comparison.taskText !== m.instructions ||
-          !old ||
-          comparison.slots.some(
-            row => !contestants.some(d => d.id === row.id)
-          ));
-      if (replace && busy) return fail('Wait for analysis to finish.');
-      if (!confirmed && (replace || old?.analysis || old?.error))
-        return patch({
-          confirmation: Confirmation.ReplaceResponse({ id: c.id }),
-        });
-      const base = !comparison || replace ? submitDraft() : comparison;
-      patch({
-        submittedComparison: {
-          ...base,
-          generation: serial,
-          slots: base.slots.map(row => (row.id === c.id ? c : row)),
-          selectedWinners: base.selectedWinners.filter(([, id]) => id !== c.id),
-        },
-        ...(replace
-          ? { arenaComparePath: null, arenaCompareModels: null }
-          : {}),
-        pendingVerification: null,
-        view: 'arena',
-        drawer: null,
-      });
-      analyze(c);
-      break;
-    }
-    case 'Analyzed':
-    case 'AnalysisFailed': {
-      const c = comparison?.slots.find(c => c.id === msg.id);
-      if (!c?.isAnalyzing || c.revision !== msg.revision) break;
-      if (msg._tag === 'AnalysisFailed') {
-        updateSlot(c.id, {
-          isAnalyzing: false,
-          error: msg.error,
-          analysis: null,
-        });
-      } else {
-        const { operations, errors } = msg.analysis;
-        const repeated = duplicateTargets(operations);
-        const analysis = repeated.size
-          ? {
-              ...msg.analysis,
-              operations: operations.filter(
-                op => !repeated.has(getOperationTargetPath(op))
-              ),
-              errors: [
-                ...errors,
-                ...[...repeated].map(
-                  p => 'Multiple operations target ' + p + '. Excluded.'
-                ),
-              ],
-            }
-          : msg.analysis;
-        updateSlot(c.id, {
-          analysis,
-          isAnalyzing: false,
-          error: analysis.errors.join('\n') || null,
-        });
-      }
-      settle();
-      break;
-    }
-    case 'AutoPick':
-    case 'IncludeIdentical':
-    case 'PickWinner':
-    case 'PickAll': {
-      if (busy || m.review || !comparison) break;
-      const winners = new Map(validChoices(m));
-      const files = comparisonFiles(m);
-      if (msg._tag === 'AutoPick') {
-        if (isDemoPath(rootPath)) break;
-        if (!confirmed)
-          return patch({ confirmation: Confirmation.SuggestChoices() });
-        for (const [path, id] of autoPick(comparison.slots))
-          winners.set(path, id);
-      } else if (msg._tag === 'PickWinner') {
-        const source = files
-          .find(f => f.path === msg.path)
-          ?.sources.find(s => s.slot.id === msg.id);
-        if (
-          !source ||
-          msg.generation !== comparison.generation ||
-          msg.revision !== source.slot.revision
-        )
-          break;
-        if (winners.get(msg.path) === source.slot.id) winners.delete(msg.path);
-        else winners.set(msg.path, source.slot.id);
-      } else if (msg._tag === 'PickAll') {
-        const row = comparison.slots.find(c => c.id === msg.id);
-        if (!row) break;
-        if (!confirmed)
-          return patch({
-            confirmation: Confirmation.UseSource({ id: row.id }),
-          });
-        for (const f of files)
-          if (f.sources.some(s => s.slot.id === row.id))
-            winners.set(f.path, row.id);
-      } else {
-        for (const f of files)
-          if (f.kind === 'identical' && !f.winner)
-            winners.set(f.path, f.sources[0].slot.id);
-      }
-      patch({
-        submittedComparison: { ...comparison, selectedWinners: [...winners] },
-      });
-      break;
-    }
-    case 'OpenComparisonFile':
-    case 'OpenArenaCompare':
-      patch({ drawer: null });
-      if (!busy)
-        focus(msg.path, msg._tag === 'OpenArenaCompare' ? msg.models : null);
-      break;
-    case 'SetComparisonSide': {
-      const pair = m.arenaCompareModels;
-      if (busy || !pair) break;
-      const next =
-        msg.side === 'left'
-          ? ([msg.id, pair[1]] as const)
-          : ([pair[0], msg.id] as const);
-      if (next[0] !== next[1]) focus(m.arenaComparePath, next);
-      break;
-    }
-    case 'CloseArenaCompare':
-      patch({ arenaComparePath: null, arenaCompareModels: null });
-      break;
   }
 }

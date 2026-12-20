@@ -17,7 +17,6 @@ import {
 import {
   BookOpen,
   Check,
-  CircleStop,
   Clipboard,
   FolderOpen,
   FolderTree,
@@ -30,24 +29,16 @@ import {
   Trash2,
   X,
 } from 'lucide';
-import { estimateTokens, formatTokenCount as fmt } from '#lib/token_estimator';
-import { M, type H, type AppModel } from '../types';
 import {
-  allAgents,
-  getProbe,
-  sumTokens,
-  unique,
-  comparisonFiles,
-  reviewCounts,
-  reviewCheckStatus,
-  checkVerdict,
-  autoPick,
-} from '../state/domain';
+  CONTEXT_BUDGET_PRESETS,
+  estimateTokens,
+  formatTokenCount as fmt,
+} from '#lib/token_estimator';
+import { M, type H, type AppModel } from '../types';
+import { allAgents, getProbe, sumTokens, unique } from '../state/domain';
 import { threadActions } from './ThreadSidebar';
 import { ChangeDetails } from './ChangeDetails';
 import { fileCountLabel } from './ChangeNavigator';
-import { issues } from './PatchArenaView';
-import { AgentOutput } from './AgentOutput';
 import { ContextOptions } from './WorkspaceInspector';
 import { PreferencesPanel } from './Header';
 import {
@@ -203,8 +194,37 @@ function settings(h: H, m: AppModel) {
       h.small
         .id('legacy-clipboard-note')
         .children(
-          'Show the legacy Copy & Paste prompt tab and manual response paste controls in the Workbench.'
-        )
+          'Adds Legacy copy and paste to the Run menu: copy the prompt, paste the reply by hand.'
+        ),
+      m.legacyClipboardEnabled && [
+        h.div.class('rw-line').children(
+          h.span('Edit format'),
+          picker(
+            h,
+            'Edit format',
+            m.editFormat,
+            [
+              { id: 'whole', name: 'Whole file' },
+              { id: 'unified', name: 'Unified diff' },
+              { id: 'diff', name: 'Search/replace' },
+            ],
+            value =>
+              M.SetFormat({
+                format:
+                  (['whole', 'unified', 'diff'] as const).find(
+                    id => id === value
+                  ) ?? 'whole',
+              })
+          )
+        ),
+        button(
+          h,
+          'Rules, file tree and Git diff',
+          M.OpenModal({ modal: 'meta' }),
+          FolderTree,
+          'outline'
+        ),
+      ]
     ),
     h.hr,
     toggleButton(
@@ -227,14 +247,37 @@ function settings(h: H, m: AppModel) {
         .on('input', valueField('systemDraft'))
     ),
     h.details(
+      h.summary('Advanced'),
+      h.div.class('rw-stack').children(
+        h.div.class('rw-line').children(
+          h.span('Token budget for questions and legacy copy'),
+          picker(
+            h,
+            'Token budget',
+            String(m.contextBudgetLimit),
+            CONTEXT_BUDGET_PRESETS.map(limit => ({
+              id: String(limit),
+              name: fmt(limit),
+            })),
+            v => M.SetBudget({ value: Number(v) })
+          )
+        ),
+        toggleButton(
+          h,
+          'Put focus files at prompt edges',
+          M.ToggleUOrder(),
+          m.uShapedOrdering
+        )
+      )
+    ),
+    h.details(
       h.summary('Diagnostics · ' + m.log.length),
       h.div.class('rw-log').children(
         h.p(
           'View ' +
             {
               workspace: 'Task',
-              arena: 'Patch Arena',
-              review: 'Review',
+              review: 'Diff',
               tarot: 'Repository signals',
               constellation: 'Dependency map',
             }[m.view] +
@@ -251,13 +294,11 @@ function settings(h: H, m: AppModel) {
             String(i + 1).padStart(2, '0') +
               '   ' +
               tag
-                .replace(/Arena|Duel/g, 'Comparison')
                 .replace('Tarot', 'Signals')
                 .replace('Spell', 'Template')
                 .replace('Constellation', 'DependencyMap')
                 .replace('AutoCast', 'FindFiles')
                 .replace('Summon', 'Find')
-                .replace('Contestant', 'Agent')
                 .replace('Skeleton', 'Outline')
                 .replace('Quips', 'Preferences')
           )
@@ -488,7 +529,16 @@ function meta(h: H, m: AppModel) {
                     ),
               ],
               p.terminalCommandConfig &&
-                h.p('Captured output · ' + p.terminalCommandConfig.command)
+                h.label(
+                  'Command (runs when the prompt is built)',
+                  h.input
+                    .class('rw-field')
+                    .attrs({ placeholder: 'git status --short' })
+                    .value(p.terminalCommandConfig.command)
+                    .on('input', ({ value }) =>
+                      M.EditMeta({ id: p.id, field: 'command', value })
+                    )
+                )
             )
           )
         )
@@ -503,14 +553,14 @@ function meta(h: H, m: AppModel) {
         !isDemoPath(m.rootPath) &&
           button(
             h,
-            'Terminal output',
-            M.OpenModal({ modal: 'terminal' }),
-            Terminal,
+            'Command output',
+            M.AddMeta({ kind: 'terminal' }),
+            Plus,
             'secondary'
           )
       ),
     isDemoPath(m.rootPath) &&
-      h.small('Git diff and terminal output need a repository on desktop.'),
+      h.small('Git diff and command output need a repository on desktop.'),
     h.hr,
     h.strong('Add a rule'),
     input(h, m, 'metaName', 'Rule name').on('keydown', e =>
@@ -534,62 +584,6 @@ function meta(h: H, m: AppModel) {
       Plus,
       'brand',
       !m.metaName.trim() || !m.metaContent.trim()
-    )
-  );
-}
-function terminal(h: H, m: AppModel) {
-  const check = m.review && reviewCheckStatus(m.review, m.terminalBusy);
-  return h.div.class('rw-stack').children(
-    h.p(
-      'Runs in your repository and can modify files. Output stays here until you attach it to a prompt.'
-    ),
-    check &&
-      check.state !== 'running' &&
-      h.p
-        .class('rw-hint')
-        .attr('role', 'status')
-        .children(
-          (check.state === 'unknown'
-            ? 'Check ended without an exit code'
-            : checkVerdict(check.exitCode, check.applied)) +
-            ' · ' +
-            check.command
-        ),
-    input(h, m, 'terminalCommand', 'Command')
-      .disabled(m.terminalBusy)
-      .on('keydown', e =>
-        e.key === 'Enter' &&
-        !m.terminalBusy &&
-        m.rootPath &&
-        m.terminalCommand.trim()
-          ? M.RunTerminal()
-          : undefined
-      ),
-    m.terminalBusy
-      ? button(h, 'Stop terminal', M.TerminalStop(), CircleStop, 'outline')
-      : button(
-          h,
-          'Run command',
-          M.RunTerminal(),
-          Terminal,
-          'secondary',
-          !m.rootPath || !m.terminalCommand.trim()
-        ),
-    h.pre.class('rw-output').children(m.terminalOutput),
-    m.terminalBusy &&
-      h.div.class('rw-line').children(
-        input(h, m, 'terminalInput', 'Shell input').on('keydown', e =>
-          e.key === 'Enter' ? M.TerminalSend() : undefined
-        ),
-        button(h, 'Send', M.TerminalSend())
-      ),
-    button(
-      h,
-      'Attach output to the prompt',
-      M.AddMeta({ kind: 'terminal' }),
-      Plus,
-      m.review ? 'outline' : 'brand',
-      !m.terminalOutput
     )
   );
 }
@@ -655,16 +649,15 @@ function recordsView(h: H, m: AppModel) {
   );
 }
 const titles = {
-  context: 'Context budget & prompt options',
-  worktree: 'New worktree thread',
-  thread: 'Manage thread',
-  deleteThread: 'Delete thread & remove worktree?',
+  context: 'Files for questions and legacy copy',
+  worktree: 'New task in a worktree',
+  thread: 'Manage task',
+  deleteThread: 'Delete task & remove worktree?',
   acp: 'Agent setup',
   settings: 'Settings',
   meta: 'Prompt rules & context extras',
   deps: 'Dependencies',
-  terminal: 'Terminal',
-  answer: 'Agent response',
+  answer: 'Agent reply',
   preview: 'Prompt preview',
   evo: 'EvoKit records',
 };
@@ -678,116 +671,26 @@ const dialogModals = [
   'settings',
   'meta',
   'deps',
-  'terminal',
   'preview',
 ] as const;
 
 function confirmationDialog(h: H, m: AppModel) {
-  const intent = m.confirmation;
-  const files = intent ? comparisonFiles(m) : [],
-    excluded = files.filter(f => !f.winner).length;
-  const finish = intent?._tag === 'Finish',
-    selection = intent?._tag === 'ReviewSelection';
-  const accept =
-    intent?._tag === 'ReplaceInstructions'
-      ? 'Replace instructions'
-      : finish && isDemoPath(m.rootPath)
-        ? 'End simulation'
-        : finish
-          ? m.review && reviewCounts(m.review).applied
-            ? 'Keep changes and finish'
-            : 'Close without applying'
-          : selection
-            ? 'Review ' + fileCountLabel(files.length - excluded)
-            : 'Confirm';
+  const intent = m.confirmation,
+    sample = isDemoPath(m.rootPath),
+    discard = intent?._tag === 'Discard';
+  const accept = discard
+    ? sample
+      ? 'End simulation'
+      : 'Discard'
+    : 'Replace goal';
   const title =
-    intent &&
-    {
-      ReplaceInstructions: 'Replace task instructions?',
-      ReplaceComparison: 'Replace current comparison?',
-      ReplaceResponse: 'Replace current comparison?',
-      ClearComparison: 'Clear comparison?',
-      UseSource: 'Use this source for its files?',
-      SuggestChoices: 'Use the suggested versions?',
-      ReviewSelection: excluded
-        ? 'Leave ' + fileCountLabel(excluded) + ' out of this review?'
-        : 'Review with warnings?',
-      ApplyRemaining: 'Apply remaining files?',
-      RevertApplied: 'Revert applied files?',
-      Finish: 'Finish review?',
-    }[intent._tag];
+    intent && (discard ? 'Discard this change?' : 'Replace the goal?');
   const details = () => {
     if (intent?._tag === 'ReplaceInstructions') return intent.instructions;
-    if (intent?._tag === 'Finish' && m.review) {
-      const counts = reviewCounts(m.review);
-      return isDemoPath(m.rootPath)
-        ? 'End the simulation and reset sample files.'
-        : [
-            counts.applied
-              ? 'Keep ' +
-                counts.applied +
-                ' applied ' +
-                (counts.applied === 1 ? 'file.' : 'files.')
-              : '',
-            counts.pending
-              ? 'Leave ' +
-                counts.pending +
-                ' pending ' +
-                (counts.pending === 1 ? 'file' : 'files') +
-                ' unchanged.'
-              : '',
-            counts.error ? fileCountLabel(counts.error) + ' with errors.' : '',
-            counts.identical
-              ? fileCountLabel(counts.identical) + ' already match.'
-              : '',
-            'This removes the temporary backup and ends Revert for this review.',
-          ]
-            .filter(Boolean)
-            .join(' ');
-    }
-    if (
-      intent?._tag === 'ReplaceComparison' ||
-      intent?._tag === 'ClearComparison'
-    )
-      return 'This clears the submitted responses and all file choices.';
-    if (intent?._tag === 'ReplaceResponse')
-      return (
-        'Reanalyzing ' +
-        intent.id +
-        ' clears its file choices. A different task or set of agents replaces all results.'
-      );
-    if (intent?._tag === 'ApplyRemaining' || intent?._tag === 'RevertApplied')
-      return 'Files are processed in order. If a file fails, earlier changes remain in place.';
-    if (intent?._tag === 'UseSource')
-      return files
-        .map(
-          f =>
-            f.path +
-            ' · ' +
-            (f.winner ?? 'Unchosen') +
-            ' → ' +
-            (f.sources.some(s => s.slot.id === intent.id)
-              ? intent.id
-              : 'unchanged')
-        )
-        .join('\n');
-    if (intent?._tag === 'SuggestChoices')
-      return [
-        'Match confidence starts at 95% when unavailable. Exact or unified matches add 8 points, adjusted indentation adds 3. Each parse error costs 15. Changed lines cost 1 point per 40, up to 20. These estimates describe patch matching. Run tests to check behavior.',
-        ...autoPick(m.submittedComparison?.slots ?? []).map(
-          ([p, id]) =>
-            p +
-            ' · ' +
-            (files.find(f => f.path === p)?.winner ?? 'Unchosen') +
-            ' → ' +
-            id
-        ),
-      ].join('\n');
-    if (intent?._tag === 'ReviewSelection')
-      return [
-        ...files.filter(f => !f.winner).map(f => 'Leave out ' + f.path),
-        ...(m.submittedComparison?.slots.flatMap(issues) ?? []),
-      ].join('\n');
+    if (discard)
+      return sample
+        ? 'The simulation ends and the sample files reset.'
+        : 'The staged change is deleted. Your files stay as they are.';
     return '';
   };
   return Dialog(h, {
@@ -816,11 +719,7 @@ function confirmationDialog(h: H, m: AppModel) {
                   d.initialFocus(
                     button(
                       h,
-                      finish
-                        ? 'Continue review'
-                        : selection
-                          ? 'Back'
-                          : 'Cancel',
+                      discard ? 'Keep the change' : 'Cancel',
                       M.CancelConfirmation()
                     )
                   ),
@@ -852,8 +751,8 @@ function threadDialog(
     return h.div.class('rw-stack').children(
       h.p(
         sample
-          ? 'A worktree thread edits its own checkout on a new branch, apart from your current files. Sample · In memory, so nothing is created on disk.'
-          : 'Creates a separate checkout on a new branch, so this thread cannot touch the files in your current worktree. Leave the base blank to start from the project HEAD.'
+          ? 'A worktree task edits its own checkout on a new branch, apart from your current files. Sample · recorded, so nothing is created on disk.'
+          : 'Creates a separate checkout on a new branch, so this task cannot touch the files in your current worktree. Leave the base blank to start from the project HEAD.'
       ),
       h.label(
         'Branch name',
@@ -903,8 +802,8 @@ function threadDialog(
               )
             ),
           h.label(
-            'Thread title',
-            input(h, m, 'threadTitle', 'Thread title').on('keydown', e =>
+            'Task title',
+            input(h, m, 'threadTitle', 'Task title').on('keydown', e =>
               e.key === 'Enter' ? rename : undefined
             )
           ),
@@ -913,7 +812,7 @@ function threadDialog(
             .children(
               button(
                 h,
-                'Delete thread',
+                'Delete task',
                 M.DeleteThread({ id }),
                 Trash2,
                 'outline'
@@ -925,7 +824,7 @@ function threadDialog(
           h.p(
             sample
               ? 'This removes the simulated checkout.'
-              : 'This is the last thread in this worktree. Removing it deletes its checkout and keeps the Git branch.'
+              : 'This is the last task in this worktree. Removing it deletes its checkout and keeps the Git branch.'
           ),
           error,
           m.forceRequired &&
@@ -975,30 +874,28 @@ export function Modals(h: H, m: AppModel) {
               ? meta(h, m)
               : kind === 'deps'
                 ? deps(h, m)
-                : kind === 'terminal'
-                  ? terminal(h, m)
-                  : h.div
-                      .class('rw-stack')
-                      .children(
-                        h.pre.class('rw-output').children(m.preview),
-                        h.div
-                          .class('rw-line')
-                          .children(
-                            h.small(
-                              '~' +
-                                fmt(estimateTokens(m.preview)) +
-                                ' tokens including rules'
-                            ),
-                            m.legacyClipboardEnabled &&
-                              button(
-                                h,
-                                'Copy preview',
-                                M.CopyText({ text: m.preview }),
-                                Clipboard,
-                                'brand'
-                              )
-                          )
-                      );
+                : h.div
+                    .class('rw-stack')
+                    .children(
+                      h.pre.class('rw-pre').children(m.preview),
+                      h.div
+                        .class('rw-line')
+                        .children(
+                          h.small(
+                            '~' +
+                              fmt(estimateTokens(m.preview)) +
+                              ' tokens including rules'
+                          ),
+                          m.legacyClipboardEnabled &&
+                            button(
+                              h,
+                              'Copy preview',
+                              M.CopyText({ text: m.preview }),
+                              Clipboard,
+                              'brand'
+                            )
+                        )
+                    );
   return h.div.class('contents').children(
     confirmationDialog(h, m),
     ChangeDetails(h, m),
@@ -1029,7 +926,24 @@ export function Modals(h: H, m: AppModel) {
                   d
                     .content(h.div.class('rw-drawer-body'))
                     .children(
-                      kind === 'evo' ? recordsView(h, m) : AgentOutput(h, m)
+                      kind === 'evo'
+                        ? recordsView(h, m)
+                        : h.div
+                            .class('rw-stack')
+                            .children(
+                              !!m.single.thought.trim() &&
+                                h.details(
+                                  h.summary('Agent notes'),
+                                  h.pre
+                                    .class('rw-pre')
+                                    .children(m.single.thought)
+                                ),
+                              h.pre
+                                .class('rw-pre')
+                                .children(
+                                  m.single.rawMarkdown || 'No reply yet.'
+                                )
+                            )
                     )
                 )
               )

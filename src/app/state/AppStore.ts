@@ -31,28 +31,22 @@ import {
   ignore,
   isIdle,
   reviewCounts,
-  comparisonFiles,
+  checkBusy,
   getOperationTargetPath,
-  validateReviewItems,
   initialModel,
   starterRules,
-  contestant,
-  getProbe,
-  agentConfig,
+  idle,
   listFiles,
-  mergedOperations,
   relative,
   telemetry,
   toggle,
   unique,
   appliedIds,
   checkVerdict,
-  cleanCheckOutput,
-  readCheckExit,
 } from './domain';
 import * as cmd from './commands';
 import * as review from './review';
-import { updateTurn } from './turns';
+import { compactVerifyOutput, updateTurn } from './turns';
 
 export interface Transition {
   readonly model: AppModel;
@@ -84,6 +78,17 @@ const prefKeys = Object.keys(Preferences.fields) as (keyof Preferences)[];
 const projectKeys = Object.keys(Project.fields) as (keyof Project)[];
 export const projectChanged = (a: AppModel, b: AppModel) =>
   projectKeys.some(k => a[k] !== b[k]);
+const noVerdict = (
+  o: { cancelled: boolean; timedOut: boolean } | null,
+  error: string | null
+) =>
+  o?.cancelled
+    ? 'Check stopped. No result.'
+    : o?.timedOut
+      ? 'Check timed out. No result.'
+      : error || 'The check did not finish. No result.';
+/** How long after our own write a watcher event still counts as its echo. */
+const OWN_WRITE_GRACE_MS = 2000;
 export function transition(previous: AppModel, message: AppMessage) {
   const jobs: cmd.Job[] = [];
   const toasts: ToastItem[] = [];
@@ -99,11 +104,7 @@ export function transition(previous: AppModel, message: AppMessage) {
       jobs.push(...commands);
     },
     send: msg => {
-      if (
-        msg._tag !== 'AcpChunk' &&
-        msg._tag !== 'TerminalChunk' &&
-        msg._tag !== 'ThreadClockTick'
-      )
+      if (msg._tag !== 'AcpChunk' && msg._tag !== 'ThreadClockTick')
         model = { ...model, log: [msg._tag, ...model.log.slice(0, 59)] };
       update(t, msg);
     },
@@ -251,9 +252,6 @@ function update(t: Transition, msg: AppMessage, confirmed = false): void {
     [
       'OpenFolder',
       'OpenProject',
-      'RunTerminal',
-      'TerminalSend',
-      'TerminalStop',
       'InstallCli',
       'CheckCli',
       'NewWindow',
@@ -262,39 +260,24 @@ function update(t: Transition, msg: AppMessage, confirmed = false): void {
   )
     return warn('Sample runs in memory.');
   function leaveLegacy() {
-    // Clear editable response drafts, never a running ACP turn, submitted
-    // comparison or active review (including its snapshot and provenance).
+    // Clear editable response drafts, never a running ACP turn or an active
+    // change (including its snapshot and provenance).
     patch({
       legacy: '',
       preview: '',
       ...(!m.review && m.taskMode === 'clipboard' ? { reviewError: '' } : {}),
       ...(m.preparing === 'copy' ? { preparing: null } : {}),
       ...(m.taskMode === 'clipboard'
-        ? { taskMode: m.lastEditTaskMode, composerMode: 'edit' as const }
+        ? { taskMode: 'single' as const, composerMode: 'edit' as const }
         : {}),
-      contestants: m.contestants.map(c => {
-        const name =
-          getProbe(m, c.acpAgentId)?.models.find(
-            model => model.id === c.acpModelId
-          )?.name ||
-          agentConfig(m, c.acpAgentId)?.name ||
-          'Agent ' + c.id;
-        return {
-          ...contestant(c.id, name),
-          acpAgentId: c.acpAgentId,
-          acpModelId: c.acpModelId,
-        };
-      }),
     });
   }
   function modePatch(mode: AppModel['composerMode']) {
     if (m.taskMode === 'clipboard')
       return { composerMode: mode, taskMode: 'clipboard' as const };
-    const edit = m.taskMode === 'ask' ? m.lastEditTaskMode : m.taskMode;
     return {
       composerMode: mode,
-      taskMode: mode === 'qa' ? ('ask' as const) : edit,
-      lastEditTaskMode: edit,
+      taskMode: mode === 'qa' ? ('ask' as const) : ('single' as const),
     };
   }
   if (
@@ -304,9 +287,9 @@ function update(t: Transition, msg: AppMessage, confirmed = false): void {
       'LoadDemoWorkspace',
       'CloseModal',
       'RefreshFiles',
-      'RunAcpDuel',
       'RunAcpSingle',
-      'StartReviewFromOps',
+      'AskQuestion',
+      'RunAgain',
       'StartReviewFromMarkdown',
       'CloseWindow',
     ].includes(msg._tag)
@@ -336,9 +319,6 @@ function update(t: Transition, msg: AppMessage, confirmed = false): void {
         patch({ leftRailWidth: Math.max(196, Math.min(300, msg.width)) });
       else patch({ rightRailWidth: Math.max(220, Math.min(360, msg.width)) });
       break;
-    case 'ToggleSpec':
-      patch({ specCollapsed: !m.specCollapsed, panel: 'compose' });
-      break;
     case 'ThreadClockTick':
       // Re-render relative activity without changing or persisting the sessions.
       break;
@@ -365,7 +345,6 @@ function update(t: Transition, msg: AppMessage, confirmed = false): void {
     case 'EditThread':
     case 'RenameThread':
     case 'DeleteThread':
-    case 'StartNewRound':
     case 'CreateWorktreeThread':
     case 'WorktreeCreated':
     case 'WorktreeRemoved':
@@ -406,23 +385,7 @@ function update(t: Transition, msg: AppMessage, confirmed = false): void {
               instructions: intent.instructions,
             })
           );
-        case 'ReplaceComparison':
-          return accept(M.RunAcpDuel());
-        case 'ReplaceResponse':
-          return accept(M.AnalyzeArenaMarkdown({ id: intent.id }));
-        case 'ClearComparison':
-          return accept(M.ResetArena());
-        case 'UseSource':
-          return accept(M.PickAll({ id: intent.id }));
-        case 'SuggestChoices':
-          return accept(M.AutoPick());
-        case 'ReviewSelection':
-          return accept(M.StartReviewFromOps());
-        case 'ApplyRemaining':
-          return accept(M.ApplyAllChanges());
-        case 'RevertApplied':
-          return accept(M.ResetAllChanges());
-        case 'Finish':
+        case 'Discard':
           return accept(M.FinishReview());
       }
       break;
@@ -433,24 +396,27 @@ function update(t: Transition, msg: AppMessage, confirmed = false): void {
       else send(M.DiscoverAcp());
       break;
     case 'LoadDemoWorkspace':
-      if (!isIdle(m) || session || m.terminalBusy || hasPendingSessions(m))
-        return warn('Finish the current turn or review first.');
+      if (!isIdle(m) || session || m.checkRun || hasPendingSessions(m))
+        return warn('Finish the run or settle the change first.');
       if (!m.loading) {
         patch({
           loading: true,
           menu: null,
           modal: null,
-          openingPath: 'outbox',
+          openingPath: 'shop-app',
           openError: '',
         });
         issue(cmd.LoadDemoWorkspace.make());
       }
       break;
     case 'DemoWorkspaceLoaded': {
-      if (!isIdle(m) || session || m.terminalBusy || hasPendingSessions(m))
+      // Nothing real runs in the sample, so it can always be reset.
+      if (
+        !isDemoPath(rootPath) &&
+        (!isIdle(m) || session || m.checkRun || hasPendingSessions(m))
+      )
         break;
       const prefs = msg.preferences ?? preferences(m);
-      const submitted = msg.patch.submittedComparison;
       patch({
         ...initialModel(),
         paneWidth: m.paneWidth,
@@ -458,8 +424,7 @@ function update(t: Transition, msg: AppMessage, confirmed = false): void {
         ...msg.patch,
         // The URL and sample fixtures can choose a view, never user settings.
         legacyClipboardEnabled: prefs.legacyClipboardEnabled,
-        taskMode: msg.patch.composerMode === 'qa' ? 'ask' : 'compare',
-        lastEditTaskMode: 'compare',
+        taskMode: msg.patch.composerMode === 'qa' ? 'ask' : 'single',
         legacy: '',
         metaPrompts: [
           ...prefs.metaPrompts,
@@ -469,16 +434,13 @@ function update(t: Transition, msg: AppMessage, confirmed = false): void {
         ],
         savedTheme: msg.patch.theme === undefined ? null : prefs.theme,
         savedDark: msg.patch.dark === undefined ? null : prefs.dark,
-        submittedComparison: submitted
-          ? { ...submitted, generation: serial }
-          : null,
-        review: msg.patch.review
-          ? { ...msg.patch.review, comparisonGeneration: serial }
-          : null,
+        review: msg.patch.review ?? null,
         pendingVerification: null,
-        harness: null,
-        verifyCmd: '',
-        autoVerify: false,
+        harness: msg.patch.harness ?? null,
+        // The sample shows the recorded check command. Nothing runs here.
+        verifyCmd: msg.patch.verifyCmd ?? '',
+        autoVerify: true,
+        terminalOpen: false,
         serial,
         log: m.log,
         workspaceVersion: serial,
@@ -500,9 +462,9 @@ function update(t: Transition, msg: AppMessage, confirmed = false): void {
         session ||
         m.threads.some(s => s.review || s.reviewBusy)
       )
-        return warn('Finish the current review before changing folders.');
-      if (!isIdle(m) || m.terminalBusy || hasPendingSessions(m))
-        return warn('Stop the active turn before changing folders.');
+        return warn('Accept or discard the change before changing folders.');
+      if (!isIdle(m) || m.checkRun || hasPendingSessions(m))
+        return warn('Stop the active run before changing folders.');
       if (rootPath && !isDemoPath(rootPath))
         issue(
           cmd.SaveProject.make({
@@ -528,26 +490,52 @@ function update(t: Transition, msg: AppMessage, confirmed = false): void {
       break;
     }
     case 'FileChanged': {
-      const invalidateCheck = (r: AppModel['review']) =>
-        r?.check && !r.check.invalidated
-          ? { ...r, check: { ...r.check, invalidated: true } }
-          : r;
+      // Our own writes echo back through the watcher. A change counts as
+      // external unless a mutation is in flight or just settled.
+      const own = (busy: boolean, settledAt?: number) =>
+        busy ||
+        (msg.time !== undefined &&
+          settledAt !== undefined &&
+          msg.time - settledAt < OWN_WRITE_GRACE_MS);
+      const touch = (
+        r: AppModel['review'],
+        busy: boolean
+      ): AppModel['review'] => {
+        if (!r) return r;
+        const check =
+          r.check && !r.check.invalidated
+            ? { ...r.check, invalidated: true }
+            : r.check;
+        const verdict = r.harnessVerification;
+        const stale =
+          !!verdict &&
+          !!verdict.checked &&
+          !verdict.stale &&
+          !own(busy, verdict.settledAt);
+        if (check === r.check && !stale) return r;
+        return {
+          ...r,
+          ...(check ? { check } : {}),
+          ...(stale && verdict
+            ? { harnessVerification: { ...verdict, stale: true } }
+            : {}),
+        };
+      };
       if (rootPath === msg.rootPath && session) {
-        const next = invalidateCheck(session);
+        const next = touch(session, m.reviewBusy);
         if (next !== session) patch({ review: next });
       }
       if (
         m.threads.some(
           s =>
             s.worktreePath === msg.rootPath &&
-            s.review?.check &&
-            !s.review.check.invalidated
+            touch(s.review, s.reviewBusy) !== s.review
         )
       )
         patch({
           threads: m.threads.map(s =>
             s.worktreePath === msg.rootPath
-              ? { ...s, review: invalidateCheck(s.review) }
+              ? { ...s, review: touch(s.review, s.reviewBusy) }
               : s
           ),
         });
@@ -601,11 +589,9 @@ function update(t: Transition, msg: AppMessage, confirmed = false): void {
           leftRailOpen: m.leftRailOpen,
           workbenchFilesOpen: m.workbenchFilesOpen,
           legacyClipboardEnabled: m.legacyClipboardEnabled,
-          lastEditTaskMode: msg.project.lastEditTaskMode ?? 'compare',
-          taskMode:
-            msg.project.composerMode === 'qa'
-              ? 'ask'
-              : (msg.project.lastEditTaskMode ?? 'compare'),
+          taskMode: msg.project.composerMode === 'qa' ? 'ask' : 'single',
+          terminalTab: m.terminalTab,
+          shells: m.shells,
           serial,
           log: m.log,
           rootPath: msg.rootPath,
@@ -663,21 +649,7 @@ function update(t: Transition, msg: AppMessage, confirmed = false): void {
         gitStatus: msg.gitStatus ?? null,
         loading: false,
       });
-      const focusDefault =
-        ((!msg.project && !m.fileTree) ||
-          (msg.project && !msg.project.threads?.length)) &&
-        !t.model.activeFilePath &&
-        t.model.view === 'workspace';
       send(M.ReloadThreadFiles());
-      if (focusDefault) {
-        const path =
-          t.model.selectedFilePaths[0] ??
-          files.find(f => /^readme\.md$/i.test(relative(t.model, f))) ??
-          files.find(f =>
-            /^src\/(main|index|lib|app)\.\w+$/i.test(relative(t.model, f))
-          );
-        if (path) send(M.ReadFile({ path }));
-      }
       send(M.LoadConstellation());
       break;
     }
@@ -877,7 +849,7 @@ function update(t: Transition, msg: AppMessage, confirmed = false): void {
       } else {
         if (!m.instructions.trim()) {
           patch({ view: 'workspace', panel: 'compose' });
-          return warn('Add task instructions to find relevant files.');
+          return warn('Write a goal to find relevant files.');
         }
         issue(cmd.AutoCastContext.make({ ...scan, prompt: m.instructions }));
       }
@@ -970,7 +942,11 @@ function update(t: Transition, msg: AppMessage, confirmed = false): void {
       patch({ menu: msg.menu });
       break;
     case 'Panel':
-      patch({ panel: msg.panel, specCollapsed: false });
+      patch({
+        panel: msg.panel,
+        menu: null,
+        view: 'workspace',
+      });
       break;
     case 'TogglePalette':
       send(
@@ -1018,12 +994,12 @@ function update(t: Transition, msg: AppMessage, confirmed = false): void {
       if (msg.field === 'legacy' && !m.legacyClipboardEnabled) break;
       if (msg.field === 'instructions') {
         const title = (value: string) =>
-          value.trim().split('\n')[0].slice(0, 64) || 'New thread';
+          value.trim().split('\n')[0].slice(0, 64) || 'New task';
         const active = m.threads.find(s => s.id === m.activeThreadId);
         if (
           active &&
           active.rounds.length === 1 &&
-          (active.title === 'New thread' ||
+          (active.title === 'New task' ||
             active.title === title(m.instructions))
         ) {
           patch({
@@ -1084,29 +1060,15 @@ function update(t: Transition, msg: AppMessage, confirmed = false): void {
             ...s,
             legacy: '',
             ...(s.taskMode === 'clipboard'
-              ? { taskMode: s.lastEditTaskMode, composerMode: 'edit' as const }
+              ? { taskMode: 'single' as const, composerMode: 'edit' as const }
               : {}),
-            contestants: s.contestants.map(c =>
-              c.rawMarkdown
-                ? {
-                    ...contestant(c.id),
-                    acpAgentId: c.acpAgentId,
-                    acpModelId: c.acpModelId,
-                  }
-                : c
-            ),
           })),
         });
       }
       patch({ legacyClipboardEnabled: !m.legacyClipboardEnabled });
       break;
     case 'SaveSettings':
-      if (
-        !m.legacyClipboardEnabled &&
-        (m.taskMode === 'clipboard' ||
-          m.legacy ||
-          m.contestants.some(c => c.rawMarkdown))
-      )
+      if (!m.legacyClipboardEnabled && (m.taskMode === 'clipboard' || m.legacy))
         leaveLegacy();
       patch({
         customIgnorePatterns: m.ignoreDraft,
@@ -1136,9 +1098,6 @@ function update(t: Transition, msg: AppMessage, confirmed = false): void {
               ? m.composerMode
               : 'edit',
         taskMode: msg.mode,
-        ...(msg.mode === 'ask' || msg.mode === 'clipboard'
-          ? {}
-          : { lastEditTaskMode: msg.mode }),
       });
       break;
     case 'SetMode':
@@ -1190,6 +1149,8 @@ function update(t: Transition, msg: AppMessage, confirmed = false): void {
             return { ...p, mode: value };
           if (field === 'name' || field === 'content')
             return { ...p, [field]: value };
+          if (field === 'command' && p.terminalCommandConfig)
+            return { ...p, terminalCommandConfig: { command: value } };
           const tree = p.fileTreeConfig,
             git = p.gitDiffConfig;
           if (tree) {
@@ -1273,11 +1234,11 @@ function update(t: Transition, msg: AppMessage, confirmed = false): void {
             : msg.kind === 'terminal'
               ? {
                   ...base,
-                  name: 'Terminal output',
+                  name: 'Command output',
                   content: '{TERMINAL_COMMAND_OUTPUT}',
                   magicType: 'terminal-command',
                   terminalCommandConfig: {
-                    command: m.terminalCommand || 'terminal',
+                    command: (m.verifyCmd ?? '').trim() || 'git status --short',
                   },
                 }
               : {
@@ -1297,142 +1258,239 @@ function update(t: Transition, msg: AppMessage, confirmed = false): void {
       });
       break;
     }
-    case 'ToggleExtra': {
-      // One press attaches or detaches a dynamic context block. The modal
-      // stays closed: configuring it is a separate, optional step.
-      const type = (
-        {
-          tree: 'file-tree',
-          git: 'git-diff',
-          terminal: 'terminal-command',
-        } as const
-      )[msg.kind];
-      if (isDemoPath(rootPath) && msg.kind !== 'tree')
-        return warn('Open a repository in the desktop app to attach this.');
-      const existing = m.metaPrompts.filter(p => p.magicType === type);
-      const on = existing.filter(p => m.enabledMetaPromptIds.includes(p.id));
-      if (on.length) {
+    case 'ToggleTerminal':
+      patch({ terminalOpen: !m.terminalOpen, menu: null });
+      break;
+    case 'SetTerminalTab':
+      patch({ terminalTab: msg.tab, terminalOpen: true });
+      break;
+    case 'SetTerminalHeight':
+      patch({
+        terminalHeight: Math.max(140, Math.min(900, Math.round(msg.height))),
+      });
+      break;
+    case 'ShellChanged':
+      patch({
+        shells: m.shells.some(x => x.id === msg.shell.id)
+          ? m.shells.map(x => (x.id === msg.shell.id ? msg.shell : x))
+          : [...m.shells, msg.shell],
+      });
+      break;
+    case 'ShellClosed':
+      patch({ shells: m.shells.filter(x => x.id !== msg.id) });
+      break;
+    case 'ShellEnter': {
+      // Conservative: a command typed in this folder may change the files a
+      // completed check vouched for. One more check run settles it.
+      const spoil = (r: AppModel['review']) =>
+        r?.check && r.check.state !== 'running' && !r.check.invalidated
+          ? { ...r, check: { ...r.check, invalidated: true } }
+          : r;
+      if (rootPath === msg.cwd && session && spoil(session) !== session)
+        patch({ review: spoil(session) });
+      if (
+        m.threads.some(
+          s => s.worktreePath === msg.cwd && spoil(s.review) !== s.review
+        )
+      )
         patch({
-          enabledMetaPromptIds: m.enabledMetaPromptIds.filter(
-            id => !on.some(p => p.id === id)
+          threads: m.threads.map(s =>
+            s.worktreePath === msg.cwd ? { ...s, review: spoil(s.review) } : s
           ),
         });
-        break;
-      }
-      if (msg.kind === 'terminal' && !m.terminalOutput) {
-        // Nothing captured yet: the terminal is where output comes from.
-        patch({ modal: 'terminal' });
-        break;
-      }
-      if (existing[0])
-        patch({
-          enabledMetaPromptIds: [...m.enabledMetaPromptIds, existing[0].id],
-        });
-      else {
-        send(M.AddMeta({ kind: msg.kind }));
-        patch({ modal: m.modal });
-      }
       break;
     }
-    case 'RunTerminal':
-      if (!m.terminalBusy && rootPath && m.terminalCommand.trim()) {
-        patch({
-          terminalBusy: true,
-          terminalOutput: '',
-          ...(session?.check && session.check.state !== 'running'
-            ? {
-                review: {
-                  ...session,
-                  check: { ...session.check, invalidated: true },
-                },
-              }
-            : {}),
-        });
-        issue(cmd.RunTerminal.make({ rootPath, command: m.terminalCommand }));
+    case 'TerminalAction': {
+      if (isDemoPath(rootPath)) break;
+      if (m.terminalTab === 'check' && msg.action !== 'evict') {
+        if (msg.action === 'stop') send(M.StopCheck());
+        else if (msg.action === 'clear')
+          issue(cmd.TerminalAction.make({ action: 'clear', target: 'check' }));
+        break;
       }
+      const target =
+        msg.action === 'evict'
+          ? (m.shells.find(x => x.cwd !== rootPath && x.state === 'exited') ??
+            m.shells.find(x => x.cwd !== rootPath))
+          : m.shells.find(x => x.cwd === rootPath);
+      if (target)
+        issue(
+          cmd.TerminalAction.make({ action: msg.action, target: target.id })
+        );
+      break;
+    }
+    case 'StopCheck':
+      if (m.checkRun) issue(cmd.StopCheck.make({ runId: m.checkRun.runId }));
       break;
     case 'RunReviewCheck': {
       if (!session) break;
       if (isDemoPath(rootPath))
         return warn('Checks run in the desktop app. Nothing ran here.');
-      if (m.terminalBusy || m.reviewBusy)
+      if (m.checkRun || m.reviewBusy)
         return warn('Wait for the current operation to finish.');
+      if (
+        m.runs.length ||
+        m.threads.some(
+          s => s.worktreePath === rootPath && s.runs.some(r => !!r.harness)
+        )
+      )
+        return warn('A task is editing this folder.');
       const command = (m.verifyCmd ?? '').trim();
       if (!command) {
-        // No detected check: the terminal lets the user run their own.
-        patch({ modal: 'terminal' });
-        break;
+        // No check command: the docked shell lets the user run their own.
+        patch({ terminalOpen: true, terminalTab: 'shell' });
+        return warn(
+          'No check command is set. Set one under Change…, or run your own in the terminal.'
+        );
       }
-      const token = 'c' + serial;
+      const runId = 'check-' + serial;
       patch({
-        terminalCommand: command,
-        terminalBusy: true,
-        terminalOutput: '',
+        checkRun: {
+          runId,
+          rootPath,
+          command,
+          kind: 'review',
+          owner: m.activeThreadId ?? '',
+        },
+        terminalTab: 'check',
         review: {
           ...session,
           check: {
             command,
-            token,
+            runId,
             state: 'running',
             exitCode: null,
+            elapsedMs: 0,
             appliedIds: appliedIds(session),
           },
         },
       });
-      issue(cmd.RunTerminal.make({ rootPath, command, checkToken: token }));
+      issue(cmd.RunCheck.make({ runId, rootPath, command }));
       break;
     }
-    case 'TerminalChunk': {
-      const output = m.terminalOutput + msg.text;
-      const check = session?.check;
-      if (session && check?.state === 'running') {
-        // Pass or fail is claimed only from the exit code the shell printed.
-        // A session that ends without it stays unknown.
-        const exit = readCheckExit(output, check.token);
-        if (exit !== null || msg.done) {
-          patch({
-            review: {
-              ...session,
-              check: {
-                ...check,
-                state:
-                  exit === null ? 'unknown' : exit === 0 ? 'passed' : 'failed',
-                exitCode: exit,
-              },
-            },
-          });
-          if (exit !== null)
-            notice(
-              checkVerdict(exit, check.appliedIds.length) +
-                (check.invalidated ? ' (files changed)' : '') +
-                ' · ' +
-                check.command,
-              exit !== 0
-                ? 'error'
-                : check.appliedIds.length && !check.invalidated
-                  ? 'success'
-                  : 'info'
-            );
-        }
-        patch({
-          terminalOutput: cleanCheckOutput(output, check),
-          terminalBusy: !msg.done,
-        });
-        break;
+    case 'CheckAgain': {
+      if (!session) break;
+      if (isDemoPath(rootPath))
+        return warn('Checks run in the desktop app. Nothing ran here.');
+      // Written files are checked where they are. A staged change is tried
+      // in the folder for the check, then put back.
+      if (reviewCounts(session).applied) return send(M.RunReviewCheck());
+      if (m.checkRun || m.reviewBusy)
+        return warn('Wait for the current operation to finish.');
+      const command = (
+        (m.verifyCmd ?? '').trim() ||
+        session.harnessVerification?.verifyCmd ||
+        ''
+      ).trim();
+      if (!command) {
+        patch({ menu: 'change', view: 'workspace' });
+        return warn('No check command is set. Set one under Change….');
       }
-      patch({ terminalOutput: output, terminalBusy: !msg.done });
+      const runId = 'check-' + serial;
+      patch({
+        checkRun: {
+          runId,
+          rootPath,
+          command,
+          kind: 'trial',
+          owner: m.activeThreadId ?? '',
+        },
+        terminalTab: 'check',
+        reviewBusy: true,
+        reviewError: '',
+      });
+      issue(review.TrialCheck.make({ rootPath, session, runId, command }));
       break;
     }
-    case 'TerminalSend':
-      issue(cmd.TerminalInput.make({ text: m.terminalInput }));
-      patch({ terminalInput: '' });
+    case 'CheckFinished': {
+      const run = m.checkRun;
+      if (!run || run.runId !== msg.runId) break;
+      patch({ checkRun: null });
+      const check = session?.check;
+      if (!session || check?.runId !== msg.runId || check.state !== 'running')
+        break;
+      // The verdict is the typed outcome. A stopped, timed-out or broken
+      // check has none and stays unknown.
+      const o = msg.outcome;
+      const exit = o && !o.cancelled && !o.timedOut ? o.exitCode : null;
+      patch({
+        review: {
+          ...session,
+          check: {
+            ...check,
+            state: exit === null ? 'unknown' : exit === 0 ? 'passed' : 'failed',
+            exitCode: exit,
+            elapsedMs: o?.elapsedMs ?? 0,
+            ...(o?.timedOut ? { timedOut: true } : {}),
+          },
+        },
+      });
+      if (exit !== null)
+        notice(
+          checkVerdict(exit, check.appliedIds.length) +
+            (check.invalidated ? ' (files changed)' : '') +
+            ' · ' +
+            check.command,
+          exit !== 0
+            ? 'error'
+            : check.appliedIds.length && !check.invalidated
+              ? 'success'
+              : 'info'
+        );
+      else notice(noVerdict(o, msg.error), 'warning');
       break;
-    case 'TerminalStop':
-      issue(cmd.TerminalInput.make({ text: null }));
+    }
+    case 'TrialChecked': {
+      const run = m.checkRun;
+      if (run?.runId === msg.runId) patch({ checkRun: null });
+      if (!session || !m.reviewBusy || msg.review.backupId !== session.backupId)
+        break;
+      const o = msg.outcome;
+      const exit = o && !o.cancelled && !o.timedOut ? o.exitCode : null;
+      // The verdict counts only when the folder is back as it was.
+      const restored =
+        !msg.review.error && reviewCounts(msg.review).applied === 0;
+      const old = session.harnessVerification;
+      const now = Date.now();
+      const verdict =
+        exit !== null && restored && run
+          ? {
+              turns: 0,
+              promptTokens: 0,
+              skeletonTokensSaved: 0,
+              ...old,
+              verified: exit === 0,
+              checked: true,
+              stale: false,
+              verifyCmd: run.command,
+              verifyMs: o!.elapsedMs,
+              compactOutput: exit === 0 ? '' : compactVerifyOutput(o!.tail),
+              settledAt: now,
+            }
+          : old && { ...old, settledAt: now };
+      patch({
+        review: {
+          ...msg.review,
+          ...(session.check
+            ? { check: { ...session.check, invalidated: true } }
+            : {}),
+          ...(verdict ? { harnessVerification: verdict } : {}),
+        },
+        reviewBusy: false,
+      });
+      if (msg.review.error) notice(msg.review.error, 'error');
+      else if (exit === null) notice(noVerdict(o, msg.error), 'warning');
+      else if (exit === 0) notice('The change passed your check.');
+      else notice('The check failed (exit ' + exit + ').', 'error');
       break;
+    }
     case 'CopyText':
       if (!m.legacyClipboardEnabled) break;
       issue(cmd.CopyText.make({ text: msg.text }));
+      break;
+    case 'CopyAnswer':
+      if (m.single.rawMarkdown.trim())
+        issue(cmd.CopyText.make({ text: m.single.rawMarkdown }));
       break;
     case 'CheckCli':
     case 'InstallCli':
@@ -1447,10 +1505,10 @@ function update(t: Transition, msg: AppMessage, confirmed = false): void {
         m.loading ||
         !isIdle(m) ||
         session ||
-        m.terminalBusy ||
+        m.checkRun ||
         hasPendingSessions(m)
       )
-        return warn('Finish the current task or review before closing.');
+        return warn('Finish the run or settle the change before closing.');
       patch({ menu: null });
       issue(
         cmd.CloseWindow.make({ rootPath: projectPath(m), data: projectData(m) })
@@ -1460,8 +1518,7 @@ function update(t: Transition, msg: AppMessage, confirmed = false): void {
       issue(cmd.NewWindow.make());
       break;
     case 'ReviewAgentResponse':
-    case 'StartReviewFromMarkdown':
-    case 'StartReviewFromOps': {
+    case 'StartReviewFromMarkdown': {
       if (msg._tag === 'StartReviewFromMarkdown' && !m.legacyClipboardEnabled)
         break;
       const response =
@@ -1474,73 +1531,50 @@ function update(t: Transition, msg: AppMessage, confirmed = false): void {
       if (m.loading && msg._tag !== 'ReviewAgentResponse')
         return warn('A repository is loading.');
       if (!isIdle(m) || session)
-        return warn('Finish the current turn or review first.');
+        return warn('Accept or discard the current change first.');
       if (siblingWorktreeContention(m, rootPath))
-        return warn(
-          'Finish the active review or edit run on this worktree first.'
-        );
-      const items = mergedOperations(m);
-      if (!response) {
-        if (!m.submittedComparison || !items.length)
-          return warn('Choose at least one file.');
-        try {
-          validateReviewItems(items);
-        } catch (e) {
-          return warn((e as Error).message);
-        }
-        if (
-          !confirmed &&
-          (items.length < comparisonFiles(m).length ||
-            m.submittedComparison.slots.some(
-              c =>
-                c.error ||
-                c.analysis?.warnings.length ||
-                c.analysis?.operations.some(
-                  op => telemetry(op)?.warnings.length
-                )
-            ))
-        )
-          return patch({ confirmation: Confirmation.ReviewSelection() });
-      } else if (!response.markdown.trim())
+        return warn('Another task is working in this folder.');
+      if (!response || !response.markdown.trim())
         return warn('No response to review.');
       patch({ reviewBusy: true, reviewError: '', pendingVerification: null });
       issue(
-        !response
-          ? review.StartReviewFromOps.make({
-              rootPath,
-              items,
-              comparisonGeneration: m.submittedComparison!.generation,
-            })
-          : review.StartReviewFromMarkdown.make({
-              rootPath,
-              markdown: response.markdown,
-              sourceModel: response.sourceModel,
-            })
+        review.StartReviewFromMarkdown.make({
+          rootPath,
+          markdown: response.markdown,
+          sourceModel: response.sourceModel,
+        })
       );
       break;
     }
-    case 'ReviewReady':
+    case 'ReviewReady': {
       if (!m.reviewBusy || session) break;
+      // Run facts come from the run that produced the change. The sample
+      // carries its recording, and a pasted reply has none.
+      const verdict =
+        m.pendingVerification ?? msg.review.harnessVerification ?? null;
+      const files = msg.review.changes.length;
       patch({
         review: {
           ...msg.review,
-          ...(m.pendingVerification && msg.review.origin === 'task'
-            ? { harnessVerification: m.pendingVerification }
-            : {}),
+          ...(verdict ? { harnessVerification: verdict } : {}),
         },
         pendingVerification: null,
         reviewBusy: false,
         modal: null,
-        view: 'review',
+        view: verdict ? 'workspace' : 'review',
         drawer: null,
         reviewError: '',
       });
-      notice(
-        'Review ready · ' +
-          msg.review.changes.length +
-          (msg.review.changes.length === 1 ? ' change' : ' changes')
-      );
+      if (isDemoPath(rootPath))
+        notice('Sample: recorded result. Nothing ran here.', 'info');
+      else if (!verdict)
+        notice('Change ready · ' + files + (files === 1 ? ' file' : ' files'));
+      else if (verdict.verified) notice('The change passed your check.');
+      else if (verdict.checked)
+        notice('The check still fails. The change is staged.', 'warning');
+      else notice('Ready, not checked.', 'info');
       break;
+    }
     case 'SelectChange': {
       patch({ drawer: null });
       const c = session?.changes.find(x => x.id === msg.id);
@@ -1575,14 +1609,18 @@ function update(t: Transition, msg: AppMessage, confirmed = false): void {
     case 'ResetAllChanges':
     case 'FinishReview': {
       if (!session || m.reviewBusy) break;
-      if (session.check?.state === 'running' && m.terminalBusy)
-        return warn('Wait for the check to finish, or stop it in Terminal.');
-      if (!confirmed && msg._tag === 'ApplyAllChanges')
-        return patch({ confirmation: Confirmation.ApplyRemaining() });
-      if (!confirmed && msg._tag === 'ResetAllChanges')
-        return patch({ confirmation: Confirmation.RevertApplied() });
-      if (!confirmed && msg._tag === 'FinishReview')
-        return patch({ confirmation: Confirmation.Finish() });
+      if (checkBusy(m))
+        return warn(
+          'Wait for the check to finish, or stop it in the terminal.'
+        );
+      // Accept and Undo are reversible while the undo copy exists. Only
+      // deleting a change that was never written asks first.
+      if (
+        !confirmed &&
+        msg._tag === 'FinishReview' &&
+        !reviewCounts(session).applied
+      )
+        return patch({ confirmation: Confirmation.Discard() });
       if (msg._tag === 'ApplyChange' || msg._tag === 'RevertChange') {
         const change = session.changes.find(c => c.id === msg.id);
         if (
@@ -1617,8 +1655,25 @@ function update(t: Transition, msg: AppMessage, confirmed = false): void {
           ? { ...session.check, invalidated: true }
           : session.check
         : undefined;
+      // Our own writes are not an external change: restamp the verdict so the
+      // watcher echo is ignored. A failed write with nothing written means
+      // the folder no longer matches what was staged.
+      const before = session.harnessVerification;
+      const verdict = before && {
+        ...before,
+        settledAt: Date.now(),
+        ...(msg.review.error &&
+        before.checked &&
+        !reviewCounts(msg.review).applied
+          ? { stale: true }
+          : {}),
+      };
       patch({
-        review: nextCheck ? { ...msg.review, check: nextCheck } : msg.review,
+        review: {
+          ...msg.review,
+          ...(nextCheck ? { check: nextCheck } : {}),
+          ...(verdict ? { harnessVerification: verdict } : {}),
+        },
         reviewBusy: false,
       });
       const delta =
@@ -1639,27 +1694,21 @@ function update(t: Transition, msg: AppMessage, confirmed = false): void {
     case 'ReviewFinished': {
       if (!session || !m.reviewBusy) break;
       const applied = reviewCounts(session).applied;
-      const resume =
-        !applied &&
-        session.origin === 'compare' &&
-        session.comparisonGeneration === m.submittedComparison?.generation;
+      const rerun = !!m.rerunAfterDiscard && !applied;
       patch({
         review: null,
         reviewBusy: false,
-        view: resume ? 'arena' : 'workspace',
+        view: 'workspace',
         legacy: '',
         pendingVerification: null,
+        harness: null,
+        single: idle,
         drawer: null,
         confirmation: null,
-        ...(applied
-          ? {
-              submittedComparison: null,
-              arenaComparePath: null,
-              arenaCompareModels: null,
-            }
-          : {}),
+        rerunAfterDiscard: false,
       });
       if (applied) send(M.RefreshFiles());
+      if (rerun) send(M.RunAcpSingle());
       break;
     }
     case 'Notice':
@@ -1699,22 +1748,19 @@ function update(t: Transition, msg: AppMessage, confirmed = false): void {
           reviewBusy: false,
           pendingVerification: null,
           reviewError: msg.error,
+          rerunAfterDiscard: false,
+          ...(m.checkRun?.kind === 'trial' ? { checkRun: null } : {}),
         });
       if (scope === 'context')
         patch({ contextBusy: false, contextPending: false });
       if (scope === 'prompt')
-        patch({
-          preparing: null,
-          preparingComparison: null,
-          pendingVerification: null,
-        });
-      if (scope === 'terminal') patch({ terminalBusy: false });
+        patch({ preparing: null, pendingVerification: null });
       if (scope === 'discover') patch({ discovering: false });
       if (scope === 'init') send(M.DiscoverAcp());
       notice(msg.error, 'error');
       break;
     }
     default:
-      updateTurn(t, msg, confirmed);
+      updateTurn(t, msg);
   }
 }

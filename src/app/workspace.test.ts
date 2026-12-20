@@ -2,26 +2,30 @@ import { readFileSync, existsSync } from 'node:fs';
 import { Effect, Schema } from 'effect';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
-  createDemoWorkspacePatch,
   DEMO_ROOT,
   DEMO_FILES,
+  SAMPLE_TASKS,
   sampleResponse,
 } from '#lib/demo_workspace';
 import { paletteItems } from './components/CommandPalette';
 import { iconName } from './components/FileIcon';
 import { projectData, transition } from './state/AppStore';
-import { canRunTask, initialModel, project, taskAction } from './state/domain';
+import {
+  canRunTask,
+  closedLoop,
+  initialModel,
+  project,
+  taskAction,
+} from './state/domain';
 import { InitWorkspace } from './state/commands';
+import { pickedSample, sampleModel } from './testing';
 import { M, type AppModel } from './types';
 import * as api from '../services/tauriApi';
 
-const sample = () =>
-  transition(
-    initialModel(),
-    M.DemoWorkspaceLoaded({
-      patch: createDemoWorkspacePatch({ view: 'workspace' }),
-    })
-  ).model;
+const FOCUS = 'src/cart.js';
+const sample = () => sampleModel();
+// Questions and legacy copy use files picked by hand.
+const picked = () => pickedSample();
 const next = (m: AppModel, msg: typeof M.Type) => transition(m, msg).model;
 function legacy(m: AppModel) {
   const opened = next(m, M.OpenModal({ modal: 'settings' }));
@@ -44,7 +48,7 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 describe('Workspace', () => {
-  it('keeps all 48 desktop commands in sync with their IPC calls', () => {
+  it('keeps all 52 desktop commands in sync with their IPC calls', () => {
     const handlers = readFileSync('src-tauri/src/lib.rs', 'utf8');
     const registered = Array.from(
       handlers.matchAll(/commands::(\w+)/g),
@@ -70,7 +74,7 @@ describe('Workspace', () => {
         )
       )
     );
-    expect(registered).toHaveLength(48);
+    expect(registered).toHaveLength(52);
     expect(declared.sort()).toEqual(registered);
     expect([...invoked].sort()).toEqual(registered);
   });
@@ -94,9 +98,9 @@ describe('Workspace', () => {
     ]);
   });
 
-  it('opens the selected file in Compare without probing an agent', () => {
+  it('opens on the task without opening a file or probing an agent', () => {
     const tree = sample().fileTree!;
-    const path = DEMO_ROOT + '/test/retry.test.js';
+    const path = DEMO_ROOT + '/test/cart.test.js';
     const { model, jobs } = transition(
       initialModel(),
       M.LoadedWorkspace({
@@ -106,10 +110,13 @@ describe('Workspace', () => {
         project: { ...project, selectedFilePaths: [path] },
       })
     );
-    expect(model.activeFilePath).toBe(path);
-    expect(taskAction(model).message).toEqual(M.RunAcpDuel());
+    // The task sheet is the center. A file opens only from Files.
+    expect(model.activeFilePath).toBeNull();
+    expect(model.selectedFilePaths).toEqual([path]);
+    expect(model.view).toBe('workspace');
+    expect(taskAction(model).message).toEqual(M.RunAcpSingle());
     expect(model.legacyClipboardEnabled).toBe(false);
-    expect(jobs.map(j => j.name)).toContain('ReadFile');
+    expect(jobs.map(j => j.name)).not.toContain('ReadFile');
     const discovery = transition(
       { ...model, rootPath: '/repo' },
       M.Discovered({
@@ -144,20 +151,21 @@ describe('Workspace', () => {
       preferences: { legacyClipboardEnabled: false },
       patch: {
         view: 'workspace',
-        taskMode: 'compare',
-        content: DEMO_FILES['src/deliver.js'],
+        taskMode: 'single',
+        instructions: SAMPLE_TASKS[0].goal,
+        selectedFilePaths: [],
       },
     });
   });
   it.each(['whole', 'diff', 'unified'] as const)(
     'copies %s format with the open file, enabled rules and history',
     async format => {
-      const m = next(legacy(sample()), M.SetFormat({ format }));
+      const m = next(legacy(picked()), M.SetFormat({ format }));
       const copy = await complete(m, M.CopyPrompt());
       const job = copy.jobs[0];
       if (job._tag !== 'Effect') throw Error('Expected clipboard');
       const args = job.args as { text: string };
-      expect(args.text).toContain(DEMO_FILES['src/deliver.js']);
+      expect(args.text).toContain(DEMO_FILES[FOCUS]);
       expect(args.text).toContain('Code reviewer');
       expect(args.text).toContain(
         { whole: 'REWRITE', diff: 'SEARCH', unified: 'Standard Unified Diff' }[
@@ -183,7 +191,7 @@ describe('Workspace', () => {
   );
   it('keeps Q&A local and omits editing rules and disabled pills', async () => {
     const m = next(
-      next(legacy(sample()), M.SetMode({ mode: 'qa' })),
+      next(legacy(picked()), M.SetMode({ mode: 'qa' })),
       M.ToggleMeta({ id: 'starter-reviewer' })
     );
     expect(m.taskMode).toBe('clipboard');
@@ -199,15 +207,15 @@ describe('Workspace', () => {
       value: string
     ) => next(m, M.EditMeta({ id: 'starter-tree', field, value }));
     const { model } = await complete(
-      tree(tree(sample(), 'scope', 'selected'), 'ignorePatterns', 'test/'),
+      tree(tree(picked(), 'scope', 'selected'), 'ignorePatterns', 'test/'),
       M.PreviewPrompt()
     );
     const preface = model.preview.split('--- END META PROMPT')[0];
-    expect(preface).toContain('deliver.js');
-    expect(preface).not.toMatch(/package.json|deliver.test.js/);
+    expect(preface).toContain('cart.js');
+    expect(preface).not.toMatch(/package.json|cart.test.js/);
   });
   it('sorts without changing prompt order, and restores outlines after viewing files', async () => {
-    const m = sample(),
+    const m = picked(),
       path = m.activeFilePath!;
     const sorted = next(m, M.SortContext());
     expect(m.tokenSort).toBe(true);
@@ -218,24 +226,24 @@ describe('Workspace', () => {
     const opened = (
       await complete(
         outlined,
-        M.ReadFile({ path: DEMO_ROOT + '/src/retry.js' })
+        M.ReadFile({ path: DEMO_ROOT + '/src/format.js' })
       )
     ).model;
-    expect(opened.content).toBe(DEMO_FILES['src/retry.js']);
+    expect(opened.content).toBe(DEMO_FILES['src/format.js']);
     expect(opened.skeletonFilePaths).toEqual([path]);
     expect(opened.instructions).toBe(m.instructions);
   });
-  it('preserves the file and unsubmitted draft across Arena and review', async () => {
-    const m = legacy(sample());
-    const draft = next(
-      m,
-      M.SetField({
-        field: 'legacy',
-        value: m.submittedComparison!.slots[0].rawMarkdown,
-      })
-    );
+  it('preserves the file and unsubmitted draft across a tool view and the diff', async () => {
+    const m = legacy(picked());
+    const reply =
+      'REWRITE ' +
+      FOCUS +
+      '\n```js\n' +
+      DEMO_FILES[FOCUS].replace('return subtotal;', 'return subtotal - 1;') +
+      '```';
+    const draft = next(m, M.SetField({ field: 'legacy', value: reply }));
     const back = next(
-      next(draft, M.SetView({ view: 'arena' })),
+      next(draft, M.SetView({ view: 'constellation' })),
       M.SetView({ view: 'workspace' })
     );
     expect(back.activeFilePath).toBe(m.activeFilePath);
@@ -252,11 +260,11 @@ describe('Workspace', () => {
       backupId: 'demo-backup',
       origin: 'task',
     });
-    expect(model.review?.changes).toHaveLength(3);
-    expect(model.review?.harnessVerification).toBeUndefined();
+    expect(model.review?.changes).toHaveLength(1);
+    expect(model.review?.harnessVerification ?? null).toBeNull();
     expect(ipc).not.toHaveBeenCalled();
   });
-  it.each(['../src/retry.js', 'missing.js', '/src/retry.js', '__proto__'])(
+  it.each(['../src/cart.js', 'missing.js', '/src/cart.js', '__proto__'])(
     'rejects an unknown sample path %s',
     path => {
       expect(() =>
@@ -264,7 +272,7 @@ describe('Workspace', () => {
       ).toThrow();
     }
   );
-  it('selects the correct task action with Monaco open and a ready agent', () => {
+  it('runs the closed loop for an edit, with or without the check', () => {
     const agent = {
       id: 'one',
       name: 'A',
@@ -275,7 +283,7 @@ describe('Workspace', () => {
       note: '',
     };
     const m: AppModel = {
-      ...sample(),
+      ...pickedSample(),
       rootPath: '/repo',
       selectedAgentId: 'one',
       agents: [agent],
@@ -285,25 +293,31 @@ describe('Workspace', () => {
       verifyCmd: 'pnpm test',
       autoVerify: true,
     };
-    expect(canRunTask(m)).toBe(false);
-    const active = next(m, M.SetTaskMode({ mode: 'single' }));
-    expect(canRunTask(active)).toBe(true);
-    expect(taskAction(active).label).toBe('Run & Verify');
-    expect(paletteItems(active).map(i => i.action._tag)).not.toContain(
+    expect(m.activeFilePath).not.toBeNull();
+    expect(m.taskMode).toBe('single');
+    expect(closedLoop(m)).toBe(true);
+    expect(canRunTask(m)).toBe(true);
+    expect(taskAction(m)).toEqual({ label: 'Run', message: M.RunAcpSingle() });
+    expect(paletteItems(m).map(i => i.action._tag)).not.toContain(
       'PreviewPrompt'
     );
-    expect(transition(active, M.RunAcpSingle()).jobs[0].name).toBe(
+    expect(transition(m, M.RunAcpSingle()).jobs[0].name).toBe('RunHarness');
+    // Turning the check off drops the check. The loop itself always runs.
+    const unchecked = next(m, M.ToggleAutoVerify());
+    expect(closedLoop(unchecked)).toBe(true);
+    expect(taskAction(unchecked).label).toBe('Run');
+    expect(transition(unchecked, M.RunAcpSingle()).jobs[0].name).toBe(
       'RunHarness'
     );
-    expect(taskAction(next(active, M.ToggleAutoVerify())).label).toBe(
-      'Generate patch'
+    // An edit needs no picked files: the harness reads the repo itself.
+    const bare = { ...m, selectedFilePaths: [], context: [] };
+    expect(canRunTask(bare)).toBe(true);
+    const ask = next(m, M.SetTaskMode({ mode: 'ask' }));
+    expect(closedLoop(ask)).toBe(false);
+    expect(taskAction(ask).label).toBe('Ask');
+    expect(transition(ask, M.RunAcpSingle()).jobs[0].name).not.toBe(
+      'RunHarness'
     );
-    expect(taskAction(next(active, M.SetTaskMode({ mode: 'ask' }))).label).toBe(
-      'Ask agent'
-    );
-    expect(
-      taskAction(next(active, M.SetTaskMode({ mode: 'compare' }))).label
-    ).toBe('Run 2 agents');
   });
   it('merges disk matches with instant file results without duplicates or stale navigation', async () => {
     const m = next(
@@ -345,7 +359,16 @@ describe('Workspace', () => {
       sample(),
       { ...desktop, reviewBusy: true },
       { ...desktop, loading: true },
-      { ...desktop, terminalBusy: true },
+      {
+        ...desktop,
+        checkRun: {
+          runId: 'check-1',
+          rootPath: '/repo',
+          command: 'pnpm test',
+          kind: 'review' as const,
+          owner: 'thread-1',
+        },
+      },
     ]) {
       expect(transition(m, M.CloseWindow()).jobs).toHaveLength(0);
     }
@@ -384,7 +407,7 @@ describe('Workspace', () => {
   it('keeps the copy command out of the palette and rejects direct or delayed legacy actions by default', () => {
     const m = sample();
     expect(m.legacyClipboardEnabled).toBe(false);
-    expect(m.taskMode).toBe('compare');
+    expect(m.taskMode).toBe('single');
     for (const event of [
       M.ToggleLegacyClipboard(),
       M.SetTaskMode({ mode: 'clipboard' }),
@@ -395,16 +418,14 @@ describe('Workspace', () => {
         markdown: 'reply',
         sourceModel: 'Clipboard',
       }),
-      M.SetContestant({ id: 'A', field: 'rawMarkdown', value: 'reply' }),
     ]) {
       const { model, jobs } = transition(m, event);
       expect(model).toMatchObject({
         legacyClipboardEnabled: false,
-        taskMode: 'compare',
+        taskMode: 'single',
         legacy: '',
         reviewBusy: false,
       });
-      expect(model.contestants[0].rawMarkdown).toBe('');
       expect(jobs).toEqual([]);
     }
     const actions = (model: AppModel) =>
@@ -425,17 +446,15 @@ describe('Workspace', () => {
     expect(late.model.promptHistory).toEqual([]);
   });
 
-  it.each(['compare', 'single'] as const)(
-    'disables legacy immediately, clears drafts and restores %s',
+  it.each(['single', 'ask'] as const)(
+    'disables legacy immediately, clears drafts and returns from %s to an edit task',
     mode => {
-      const base = next(sample(), M.SetTaskMode({ mode }));
+      const base = next(picked(), M.SetTaskMode({ mode }));
       const entered = legacy(base);
+      expect(entered.taskMode).toBe('clipboard');
       const draft = next(
-        next(
-          entered,
-          M.SetField({ field: 'legacy', value: 'clipboard response' })
-        ),
-        M.SetContestant({ id: 'B', field: 'rawMarkdown', value: 'paste' })
+        entered,
+        M.SetField({ field: 'legacy', value: 'clipboard response' })
       );
       const saving = next(
         {
@@ -449,7 +468,7 @@ describe('Workspace', () => {
       const disabled = next(saving, M.ToggleLegacyClipboard());
       expect(disabled).toMatchObject({
         legacyClipboardEnabled: false,
-        taskMode: mode,
+        taskMode: 'single',
         composerMode: 'edit',
         legacy: '',
         preview: '',
@@ -458,11 +477,9 @@ describe('Workspace', () => {
         activeFilePath: base.activeFilePath,
         instructions: base.instructions,
       });
-      expect(disabled.contestants[1].rawMarkdown).toBe('');
-      expect(disabled.submittedComparison).toBe(base.submittedComparison);
       expect(
         next({ ...saving, legacyClipboardEnabled: false }, M.SaveSettings())
-      ).toMatchObject({ taskMode: mode, legacy: '', preparing: null });
+      ).toMatchObject({ taskMode: 'single', legacy: '', preparing: null });
       expect(
         transition(
           disabled,
@@ -471,13 +488,12 @@ describe('Workspace', () => {
       ).toEqual([]);
     }
   );
-
-  it('remembers only the direct edit mode per project, and restores Q&A as Ask', () => {
-    const state = legacy(next(sample(), M.SetTaskMode({ mode: 'single' })));
+  it('never persists the task mode, and restores Q&A as Ask', () => {
+    const state = legacy(picked());
     const data = projectData(state);
-    expect(data.lastEditTaskMode).toBe('single');
     expect(data).not.toHaveProperty('legacyClipboardEnabled');
     expect(data).not.toHaveProperty('taskMode');
+    expect(data).not.toHaveProperty('lastEditTaskMode');
     for (const composerMode of ['qa', 'edit'] as const) {
       const loaded = next(
         { ...initialModel(), legacyClipboardEnabled: true },
@@ -489,10 +505,8 @@ describe('Workspace', () => {
         })
       );
       expect(loaded.taskMode).toBe(composerMode === 'qa' ? 'ask' : 'single');
-      expect(loaded.lastEditTaskMode).toBe('single');
     }
   });
-
   it('persists explicit Settings choices, without letting a URL or fixture grant clipboard access', async () => {
     const store = new Map<string, string>();
     vi.stubGlobal('window', {
@@ -519,7 +533,7 @@ describe('Workspace', () => {
     const orig = await load();
     expect(orig).toMatchObject({
       legacyClipboardEnabled: false,
-      taskMode: 'compare',
+      taskMode: 'single',
       theme: 'violet',
     });
     for (const enabled of [true, false]) {
@@ -535,7 +549,7 @@ describe('Workspace', () => {
       ).toBe(enabled);
       expect(await load()).toMatchObject({
         legacyClipboardEnabled: enabled,
-        taskMode: 'compare',
+        taskMode: 'single',
       });
     }
   });

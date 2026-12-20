@@ -18,23 +18,19 @@ import {
   validateReviewItems,
 } from './domain';
 import { task } from './commands';
+import { runCheck } from '../terminal/check';
+import type { CheckOutcome } from '../../types';
 
 const rootPath = S.String;
-async function stage(
-  root: string,
-  items: typeof ReviewItems.Type,
-  comparisonGeneration: number | null = null
-) {
+async function stage(root: string, items: typeof ReviewItems.Type) {
   validateReviewItems(items);
   if (isDemoPath(root)) {
     const { stageDemoReview } = await import('#lib/demo_workspace');
-    return M.ReviewReady({
-      review: stageDemoReview(items, comparisonGeneration),
-    });
+    return M.ReviewReady({ review: stageDemoReview(items) });
   }
   if (!api.hasTauriIpc())
     throw Error(
-      'Open Repo Wizard on desktop to stage patches against local files.'
+      'Open Repo Wizard on desktop to stage changes against local files.'
     );
   const { backupId, changes } = await review.startReviewFromOperations(
     [...items],
@@ -56,8 +52,7 @@ async function stage(
     return M.ReviewReady({
       review: {
         backupId,
-        origin: comparisonGeneration === null ? 'task' : 'compare',
-        comparisonGeneration,
+        origin: 'task',
         errorChangeId: null,
         changes,
         activeId: (changes.find(c => c.status === 'pending') ?? changes[0]).id,
@@ -95,15 +90,8 @@ export const StartReviewFromMarkdown = Command.make(
 );
 export const StartReviewFromOps = Command.make(
   'StartReviewFromOps',
-  {
-    args: {
-      rootPath,
-      items: ReviewItems,
-      comparisonGeneration: S.optionalKey(S.Number),
-    },
-  },
-  ({ rootPath, items, comparisonGeneration }) =>
-    task('review', () => stage(rootPath, items, comparisonGeneration))
+  { args: { rootPath, items: ReviewItems } },
+  ({ rootPath, items }) => task('review', () => stage(rootPath, items))
 );
 
 async function verify(root: string, path: string, expected: string | null) {
@@ -115,14 +103,15 @@ async function verify(root: string, path: string, expected: string | null) {
     current = null;
   }
   if (current !== expected)
-    throw Error(path + ' has changed since staging. Review a fresh patch.');
+    throw Error(path + ' has changed since the change was staged.');
 }
-async function mutate(
+/** Applies or reverts changes in order and stops at the first failure. */
+async function write(
   root: string,
   state: ReviewSessionState,
   revert: boolean,
-  id?: string
-) {
+  only?: ReadonlySet<string>
+): Promise<ReviewSessionState> {
   const isDemo = isDemoPath(root);
   if (isDemo !== (state.backupId === 'demo-backup'))
     throw Error('Review workspace mismatch.');
@@ -135,7 +124,7 @@ async function mutate(
     combo = state.combo;
   for (const [i, c] of changes.entries()) {
     if (
-      (id && c.id !== id) ||
+      (only && !only.has(c.id)) ||
       c.status === 'identical' ||
       (c.status === 'applied') !== revert
     )
@@ -173,9 +162,39 @@ async function mutate(
     !revert && !error
       ? (changes.find(c => c.status === 'pending')?.id ?? state.activeId)
       : (errorChangeId ?? state.activeId);
-  return M.ReviewUpdated({
-    review: { ...state, changes, activeId, error, errorChangeId, combo },
+  return { ...state, changes, activeId, error, errorChangeId, combo };
+}
+const mutate = async (
+  root: string,
+  state: ReviewSessionState,
+  revert: boolean,
+  id?: string
+) =>
+  M.ReviewUpdated({
+    review: await write(root, state, revert, id ? new Set([id]) : undefined),
   });
+const appliedSet = (s: ReviewSessionState) =>
+  new Set(s.changes.filter(c => c.status === 'applied').map(c => c.id));
+/**
+ * Writes every pending change. If one write fails, the files this batch
+ * already wrote are put back, so a failed Accept leaves the folder as it was.
+ * Files stay written only when that rollback fails too.
+ */
+async function writeAll(root: string, state: ReviewSessionState) {
+  const before = appliedSet(state);
+  const next = await write(root, state, false);
+  if (!next.error) return next;
+  const batch = new Set([...appliedSet(next)].filter(id => !before.has(id)));
+  if (!batch.size) return next;
+  const undone = await write(root, { ...next, error: null }, true, batch);
+  return undone.error
+    ? undone
+    : {
+        ...undone,
+        error: next.error + ' Nothing was written.',
+        errorChangeId: next.errorChangeId,
+        activeId: next.errorChangeId ?? undone.activeId,
+      };
 }
 const batch = { rootPath, session: ReviewSession },
   one = { ...batch, id: S.String };
@@ -195,7 +214,43 @@ export const ApplyAllChanges = Command.make(
   'ApplyAllChanges',
   { args: batch },
   ({ rootPath, session }) =>
-    task('review', () => mutate(rootPath, session, false))
+    task('review', async () =>
+      M.ReviewUpdated({ review: await writeAll(rootPath, session) })
+    )
+);
+/**
+ * Checks a staged change without accepting it: the change is tried in the
+ * folder, the check runs with no TTY, then the files are put back.
+ */
+export const TrialCheck = Command.make(
+  'TrialCheck',
+  {
+    args: { ...batch, runId: S.String, command: S.String },
+  },
+  ({ rootPath, session, runId, command }) =>
+    task('review', async () => {
+      const before = appliedSet(session);
+      const tried = await writeAll(rootPath, session);
+      if (tried.error)
+        return M.TrialChecked({
+          runId,
+          review: tried,
+          outcome: null,
+          error: tried.error,
+        });
+      let outcome: CheckOutcome | null = null,
+        error: string | null = null;
+      try {
+        outcome = await runCheck(runId, rootPath, command);
+      } catch (e) {
+        error = errorText(e);
+      }
+      const batch = new Set(
+        [...appliedSet(tried)].filter(id => !before.has(id))
+      );
+      const review = await write(rootPath, tried, true, batch);
+      return M.TrialChecked({ runId, review, outcome, error });
+    })
 );
 export const ResetAllChanges = Command.make(
   'ResetAllChanges',

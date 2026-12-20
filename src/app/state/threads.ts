@@ -11,15 +11,11 @@ import {
   type Project,
 } from '../types';
 import {
-  comparisonFiles,
-  contestant,
+  checkBusy,
   getOperationTargetPath,
-  idle,
   initialModel,
-  isIdle,
-  lineCounts,
   reviewCounts,
-  telemetry,
+  reviewDelta,
 } from './domain';
 import type { Transition } from './AppStore';
 import * as cmd from './commands';
@@ -31,15 +27,9 @@ export const activeRound = (s: ThreadSession) =>
 export const leftDrawer = (m: AppModel) => !!m.paneWidth && m.paneWidth < 960;
 export const rightDrawer = (m: AppModel) => !!m.paneWidth && m.paneWidth < 1120;
 export const wideDiff = (m: AppModel) =>
-  m.view === 'arena' || (m.view === 'review' && !!m.review?.sideBySide);
+  m.view === 'review' && !!m.review?.sideBySide;
 export const hasPendingSessions = (m: AppModel) =>
-  m.threads.some(
-    s =>
-      s.review ||
-      s.reviewBusy ||
-      s.runs.length ||
-      s.submittedComparison?.slots.some(c => c.isAnalyzing)
-  );
+  m.threads.some(s => s.review || s.reviewBusy || s.runs.length);
 export const siblingWorktreeContention = (
   m: AppModel,
   worktreePath: string,
@@ -86,15 +76,11 @@ function workingState(m: AppModel | ThreadSession) {
     maxTurns: m.maxTurns ?? 2,
     autoVerify: m.autoVerify ?? true,
     preparing: m.preparing,
-    preparingComparison: m.preparingComparison,
     runs: m.runs,
     harness: m.harness ?? null,
     pendingVerification: m.pendingVerification ?? null,
     reviewBusy: m.reviewBusy,
     reviewError: m.reviewError ?? '',
-    terminalCommand: m.terminalCommand,
-    terminalOutput: m.terminalOutput,
-    terminalInput: m.terminalInput,
     content: m.content,
     media: m.media,
     context: m.context,
@@ -114,10 +100,26 @@ function newRound(number: number, mode: AppModel['taskMode']): ThreadRound {
     removedLines: 0,
   };
 }
+/** A run after a settled change starts the next round. Its history stays. */
+export function nextRound(m: AppModel): Partial<AppModel> {
+  const active = m.threads.find(s => s.id === m.activeThreadId);
+  if (!active) return {};
+  const current =
+    active.rounds.find(r => r.id === active.activeRoundId) ?? active.rounds[0];
+  if (current?.status !== 'applied' && current?.status !== 'done') return {};
+  const round = newRound(active.rounds.length + 1, m.taskMode);
+  return {
+    threads: m.threads.map(s =>
+      s === active
+        ? { ...s, rounds: [...s.rounds, round], activeRoundId: round.id }
+        : s
+    ),
+  };
+}
 export function makeThread(
   m: AppModel,
   tree: WorktreeInfo,
-  title = 'New thread',
+  title = 'New task',
   id: string = crypto.randomUUID()
 ): ThreadSession {
   const now = Date.now(),
@@ -141,55 +143,28 @@ export function makeThread(
   };
 }
 function working(s: ThreadSession | AppModel) {
-  return !!(
-    s.runs.length ||
-    s.preparing ||
-    s.preparingComparison ||
-    (s.reviewBusy && !s.review) ||
-    s.submittedComparison?.slots.some(c => c.isAnalyzing)
-  );
+  return !!(s.runs.length || s.preparing || (s.reviewBusy && !s.review));
 }
 export function threadStatus(s: ThreadSession): ThreadStatus {
   if (working(s)) return 'working';
   if (s.review) return 'review';
   const { status } = activeRound(s);
-  if (status === 'failed') return 'failed';
+  if (status === 'failed' || s.harness?.stage === 'failed') return 'failed';
   if (status === 'applied' || status === 'done') return 'done';
-  const slots = s.submittedComparison?.slots;
-  if (slots?.some(c => c.analysis?.operations.length)) return 'review';
-  if (slots?.some(c => c.error) || s.harness?.stage === 'failed')
-    return 'failed';
-  return slots?.some(c => c.analysis) ? 'done' : 'idle';
+  return 'idle';
 }
+/** The one status word a task shows in the rail. */
 export function threadBadge(s: ThreadSession) {
   switch (threadStatus(s)) {
-    case 'working': {
-      const slots = s.submittedComparison?.slots;
-      if (
-        !slots ||
-        slots.length < 2 ||
-        !slots.some(c => c.isStreaming || c.isAnalyzing)
-      )
-        return 'Working';
-      return (
-        'Working · ' +
-        slots.filter(c => !c.isStreaming && !c.isAnalyzing).length +
-        '/' +
-        slots.length
-      );
-    }
+    case 'working':
+      return 'Working';
     case 'review': {
-      if (s.review) {
-        const n = reviewCounts(s.review);
-        return n.pending + n.error
-          ? n.pending + n.error + ' pending'
-          : 'Review';
-      }
-      const files = comparisonFiles(s);
-      const n = files.filter(f => f.kind === 'different').length;
-      return n
-        ? n + ' diff'
-        : files.length + (files.length === 1 ? ' file' : ' files');
+      const review = s.review!;
+      if (reviewCounts(review).applied) return 'Applied';
+      const verdict = review.harnessVerification;
+      return verdict?.checked && !verdict.verified && !verdict.stale
+        ? 'Failed'
+        : 'Ready';
     }
     case 'failed':
       return 'Failed';
@@ -237,7 +212,7 @@ export function threadGroups(m: AppModel) {
   return { lists, groups: groups.filter(g => g.items.length) };
 }
 
-type Result = 'failed' | 'done';
+type Result = 'failed' | 'done' | 'draft';
 function runResult(
   s: ThreadSession,
   m: AppModel,
@@ -253,7 +228,16 @@ function runResult(
       break;
     case 'HarnessDone':
       if (s.runs.some(r => r.id === msg.id && r.harness))
-        return m.harness?.stage === 'failed' ? 'failed' : 'done';
+        return m.harness?.stage === 'failed'
+          ? 'failed'
+          : m.harness?.stage === 'empty'
+            ? undefined
+            : 'done';
+      break;
+    case 'EditGoal':
+      // Editing the goal after a stopped run puts the task back in Draft.
+      if (activeRound(s).status === 'failed' && !m.harness && !m.review)
+        return 'draft';
       break;
   }
 }
@@ -265,82 +249,43 @@ function outcome(
 ): ThreadRound {
   const applied = completed && reviewCounts(completed).applied;
   const review = applied ? completed : m.review;
-  const comparison =
-    result || review?.origin === 'task' ? null : m.submittedComparison;
   let status: ThreadRound['status'];
   if (applied) status = 'applied';
   else if (review) status = 'reviewing';
   else if (result) status = result;
-  else if (m.runs.length || comparison?.slots.some(c => c.isAnalyzing))
-    status = 'running';
+  else if (m.runs.length) status = 'running';
   else if (
     round.status === 'applied' ||
     round.status === 'done' ||
     round.status === 'failed'
   )
     return round;
-  else if (comparison) {
-    const slots = comparison.slots;
-    status =
-      !slots.some(c => c.analysis?.operations.length) &&
-      slots.some(c => c.error)
-        ? 'failed'
-        : 'compared';
-  } else status = completed ? 'done' : 'draft';
+  // A discarded change and a run with no edit both leave the goal as a draft.
+  else status = 'draft';
   const changes = review?.changes.filter(
     c => !applied || c.status === 'applied'
   );
   const touchedFiles =
-    changes?.map(c => getOperationTargetPath(c.operation)) ??
-    comparisonFiles({ submittedComparison: comparison }).map(f => f.path);
-  // Before review the counts describe the first proposal, never a sum of
-  // overlapping alternatives. Once staged, count only the selected operations.
-  const baseline = comparison?.slots.find(c => c.analysis);
-  const analysis = baseline?.analysis;
-  let addedLines = analysis?.totalAddedLines ?? 0,
-    removedLines = analysis?.totalRemovedLines ?? 0;
-  if (changes && review) {
-    const originals = new Map(review.originals);
-    addedLines = removedLines = 0;
-    for (const c of changes) {
-      const op = c.operation,
-        info = telemetry(op);
-      if (info) {
-        addedLines += info.addedLines;
-        removedLines += info.removedLines;
-        continue;
-      }
-      if (op.type === 'move') continue;
-      const delta = lineCounts(
-        originals.get(c.id) ?? '',
-        op.type === 'delete' ? '' : op.content
-      );
-      addedLines += delta.addedLines;
-      removedLines += delta.removedLines;
-    }
-  }
+    changes?.map(c => getOperationTargetPath(c.operation)) ?? [];
+  const delta =
+    review && changes
+      ? reviewDelta(review, changes)
+      : { addedLines: 0, removedLines: 0 };
   const summary =
-    status === 'compared'
-      ? comparison!.slots.length +
-        ' proposals · ' +
+    status === 'applied'
+      ? 'Applied ' +
         touchedFiles.length +
-        ' files' +
-        (baseline ? ' · ' + baseline.name : '')
-      : status === 'applied'
-        ? 'Applied ' +
-          touchedFiles.length +
-          ' file' +
-          (touchedFiles.length === 1 ? '' : 's')
-        : status;
+        ' file' +
+        (touchedFiles.length === 1 ? '' : 's')
+      : status;
   return {
     ...round,
-    instructions: comparison?.taskText ?? m.instructions,
-    mode: comparison ? 'compare' : m.taskMode,
+    instructions: m.instructions,
+    mode: m.taskMode,
     status,
     summary,
     touchedFiles,
-    addedLines,
-    removedLines,
+    ...delta,
   };
 }
 export function snapshot(
@@ -357,8 +302,7 @@ export function snapshot(
     !result &&
     keys.every(k => state[k] === s[k]) &&
     (['applied', 'done', 'failed'].includes(before.status) ||
-      before.instructions ===
-        (m.submittedComparison?.taskText ?? m.instructions))
+      before.instructions === m.instructions)
   )
     return s;
   const round =
@@ -388,18 +332,13 @@ export function syncThread(t: Transition, previous: AppModel, msg: AppMessage) {
     if (next !== s) {
       const background = s.id !== previous.activeThreadId;
       const finished =
-        !!result ||
+        (!!result && result !== 'draft') ||
         msg._tag === 'AcpDone' ||
-        msg._tag === 'ReviewReady' ||
-        msg._tag === 'AnalysisFailed' ||
-        (msg._tag === 'Analyzed' && !working(next));
+        msg._tag === 'ReviewReady';
       const resume =
         working(next) ||
         (!s.reviewBusy && m.reviewBusy) ||
         (!s.review && m.review) ||
-        (m.submittedComparison &&
-          s.submittedComparison?.generation !==
-            m.submittedComparison.generation) ||
         (finished && threadStatus(next) === 'failed');
       if (resume && (s.archived || s.settled)) {
         next = { ...next, archived: false, settled: false };
@@ -449,13 +388,9 @@ export function restoreThreads(
       context: [],
       media: null,
       preparing: null,
-      preparingComparison: null,
       runs: [],
       reviewBusy: false,
       reviewError: '',
-      terminalInput: '',
-      terminalCommand: '',
-      terminalOutput: '',
       harness: null,
       pendingVerification: null,
       rounds: s.rounds.map(r =>
@@ -463,19 +398,18 @@ export function restoreThreads(
           ? { ...r, status: 'draft', summary: 'Interrupted' }
           : r
       ),
-      submittedComparison: s.submittedComparison && {
-        ...s.submittedComparison,
-        slots: s.submittedComparison.slots.map(c =>
-          c.isStreaming || c.isAnalyzing
-            ? {
-                ...c,
-                isStreaming: false,
-                isAnalyzing: false,
-                error: 'Interrupted',
-              }
-            : c
-        ),
-      },
+      // The folder was not watched while the app was closed, so a saved
+      // verdict can no longer vouch for the files on disk.
+      review:
+        s.review?.harnessVerification && s.review.harnessVerification.checked
+          ? {
+              ...s.review,
+              harnessVerification: {
+                ...s.review.harnessVerification,
+                stale: true,
+              },
+            }
+          : s.review,
     };
     return [session];
   });
@@ -507,7 +441,7 @@ export function hydrate(m: AppModel, s: ThreadSession) {
     rootPath: sample ? s.projectRoot : s.worktreePath,
     ...(!m.legacyClipboardEnabled && s.taskMode === 'clipboard'
       ? {
-          taskMode: s.lastEditTaskMode,
+          taskMode: 'single' as const,
           legacy: '',
           composerMode: 'edit' as const,
         }
@@ -608,6 +542,7 @@ function removeSession(t: Transition, s: ThreadSession, removed: boolean) {
     worktrees: removed
       ? m.worktrees.filter(w => w.path !== s.worktreePath)
       : m.worktrees,
+    shells: removed ? m.shells.filter(x => x.cwd !== s.worktreePath) : m.shells,
   });
   if (s.id === m.activeThreadId)
     activate(
@@ -630,7 +565,7 @@ export function updateThreads(t: Transition, msg: AppMessage) {
         ))
     ) {
       warn(
-        'Finish or revert the active review on this worktree before switching worktrees.'
+        'Accept or discard the change in this folder before switching folders.'
       );
       return false;
     }
@@ -656,7 +591,7 @@ export function updateThreads(t: Transition, msg: AppMessage) {
   if (msg._tag === 'WorktreeCreated' && m.worktreeBusy) {
     patch({ worktreeBusy: false, worktrees: [...m.worktrees, msg.worktree] });
     if (!switching(msg.worktree.path)) return patch({ modal: null });
-    return add(msg.worktree, msg.worktree.branch ?? 'New thread');
+    return add(msg.worktree, msg.worktree.branch ?? 'New task');
   }
   if (
     msg._tag === 'WorktreeRemoved' &&
@@ -680,7 +615,7 @@ export function updateThreads(t: Transition, msg: AppMessage) {
         msg.archived &&
         (state.review || state.reviewBusy || working(state))
       )
-        return warn('Finish the active turn or review before archiving.');
+        return warn('Finish the run or settle the change before archiving.');
       if (msg._tag === 'SettleThread' && msg.settled && working(state))
         return warn('Wait for the active run to finish before settling.');
       const changes =
@@ -701,7 +636,7 @@ export function updateThreads(t: Transition, msg: AppMessage) {
   if (
     m.worktreeBusy ||
     m.loading ||
-    m.terminalBusy ||
+    checkBusy(m) ||
     m.preparing ||
     m.reviewBusy
   )
@@ -711,7 +646,7 @@ export function updateThreads(t: Transition, msg: AppMessage) {
       const s = m.threads.find(x => x.id === msg.id);
       if (!s || !switching(s.worktreePath)) break;
       if (!m.worktrees.some(w => w.path === s.worktreePath))
-        return warn('This worktree is no longer available.');
+        return warn('This folder is no longer available.');
       if (s.unread)
         patch({
           threads: m.threads.map(x => (x === s ? { ...x, unread: false } : x)),
@@ -781,13 +716,10 @@ export function updateThreads(t: Transition, msg: AppMessage) {
           });
         break;
       }
-      if (
-        s.review ||
-        s.reviewBusy ||
-        s.runs.length ||
-        s.submittedComparison?.slots.some(c => c.isAnalyzing)
-      )
-        return warn('Finish the run or review before deleting this thread.');
+      if (s.review || s.reviewBusy || s.runs.length)
+        return warn(
+          'Finish the run or settle the change before deleting this task.'
+        );
       const canRemove = removable(m, s);
       if (msg.removeWorktree && !canRemove)
         return warn(
@@ -828,50 +760,11 @@ export function updateThreads(t: Transition, msg: AppMessage) {
       } else removeSession(t, s, !!msg.removeWorktree);
       break;
     }
-    case 'StartNewRound': {
-      if (m.review || !isIdle(m))
-        return warn('Finish the run or review first.');
-      const round = newRound(active.rounds.length + 1, m.taskMode);
-      patch({
-        threads: m.threads.map(s =>
-          s === active
-            ? {
-                ...s,
-                updatedAt: Date.now(),
-                settled: false,
-                archived: false,
-                rounds: [...s.rounds, round],
-                activeRoundId: round.id,
-              }
-            : s
-        ),
-        threadFilterMode: 'active',
-        view: 'workspace',
-        panel: 'compose',
-        specCollapsed: false,
-        instructions: '',
-        legacy: '',
-        submittedComparison: null,
-        arenaComparePath: null,
-        arenaCompareModels: null,
-        single: idle,
-        singleLabel: '',
-        harness: null,
-        pendingVerification: null,
-        reviewError: '',
-        contestants: m.contestants.map(c => ({
-          ...contestant(c.id, c.name),
-          acpAgentId: c.acpAgentId,
-          acpModelId: c.acpModelId,
-        })),
-      });
-      break;
-    }
   }
 }
 
-// ACP runs are keyed by run id, analysis by submission revision. Neither is
-// tied to the foreground root. Staging a background result also carries its owner.
+// ACP runs are keyed by run id and are not tied to the foreground root.
+// Staging a background result also carries its owner.
 export function eventOwner(m: AppModel, msg: AppMessage) {
   switch (msg._tag) {
     case 'AcpChunk':
@@ -879,13 +772,6 @@ export function eventOwner(m: AppModel, msg: AppMessage) {
     case 'HarnessProgressed':
     case 'HarnessDone':
       return m.threads.find(s => s.runs.some(r => r.id === msg.id))?.id;
-    case 'Analyzed':
-    case 'AnalysisFailed':
-      return m.threads.find(s =>
-        s.submittedComparison?.slots.some(
-          c => c.id === msg.id && c.isAnalyzing && c.revision === msg.revision
-        )
-      )?.id;
     case 'ReviewReady':
     case 'Failed':
       return msg.owner;

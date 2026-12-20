@@ -376,6 +376,25 @@ export type CommandStreamEvent =
   | { type: 'error'; data: string }
   | { type: 'finish'; data: string };
 
+/** `PtyEvent` in `pty_service.rs`. Shell bytes pass through without decoding. */
+export type PtyEvent =
+  | { type: 'data'; data: number[] }
+  | { type: 'exit'; data: { code: number | null } }
+  | { type: 'error'; data: string };
+
+/** `CheckEvent` in `check_service.rs`. */
+export type CheckEvent = { type: 'output'; data: number[] };
+
+/** `CheckOutcome` in `check_service.rs`. The verdict is typed, never parsed from text. */
+export interface CheckOutcome {
+  passed: boolean;
+  exitCode: number | null;
+  elapsedMs: number;
+  timedOut: boolean;
+  cancelled: boolean;
+  tail: string;
+}
+
 export interface CliStatusResult {
   status: 'installed' | 'not_installed' | 'error' | 'checking';
   error?: string;

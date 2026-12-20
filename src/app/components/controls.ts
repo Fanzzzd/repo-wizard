@@ -145,15 +145,16 @@ export function popover(
   m: AppModel,
   menu: NonNullable<AppModel['menu']>,
   label: string,
-  node: IconNode,
-  body: () => View.Input<AppMessage>
+  node: IconNode | null,
+  body: () => View.Input<AppMessage>,
+  options: { text?: string; align?: 'start' | 'end'; disabled?: boolean } = {}
 ) {
   return Popover(h, {
     key: menu,
     props: {
       open: m.menu === menu,
       side: 'bottom',
-      align: 'end',
+      align: options.align ?? 'end',
       sideOffset: 8,
     },
     onEmit: {
@@ -168,22 +169,20 @@ export function popover(
           .trigger({
             element: h.button
               .class('rw-menu-trigger')
-              .attrs({ title: label, 'aria-label': label }),
+              .attrs({ title: label, 'aria-label': label })
+              .disabled(!!options.disabled),
           })
           .children(
-            icon(h, node),
-            (menu === 'spells' || menu === 'actions') && label
+            node && icon(h, node),
+            options.text ?? ((menu === 'spells' || menu === 'actions') && label)
           ),
-        p
-          .portal(h.div)
-          ?.children(
-            PopoverPositioner(h, p).children(
-              PopoverPopup(h, p, { class: 'p-2 gap-1 rw-popup' }).children(
-                p.title(h.h2.class('sr-only')).children(label),
-                body()
-              )
-            )
+        p.portal(h.div)?.children(
+          PopoverPositioner(h, p).children(
+            PopoverPopup(h, p, {
+              class: 'p-2 gap-1 rw-popup rw-popup-' + menu,
+            }).children(p.title(h.h2.class('sr-only')).children(label), body())
           )
+        )
       ),
   });
 }
