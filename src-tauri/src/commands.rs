@@ -182,6 +182,31 @@ pub async fn get_git_diff(repo_path: String, option: DiffOption) -> Result<Strin
 }
 
 #[tauri::command]
+pub async fn list_worktrees(repo_path: String) -> Result<Vec<git_service::WorktreeInfo>> {
+    Ok(git_service::list_worktrees(Path::new(&repo_path)).await?)
+}
+
+#[tauri::command]
+pub async fn create_worktree(
+    repo_path: String,
+    branch_name: String,
+    base_ref: Option<String>,
+) -> Result<git_service::WorktreeInfo> {
+    Ok(
+        git_service::create_worktree(Path::new(&repo_path), &branch_name, base_ref.as_deref())
+            .await?,
+    )
+}
+
+#[tauri::command]
+pub async fn remove_worktree(repo_path: String, worktree_path: String, force: bool) -> Result<()> {
+    Ok(
+        git_service::remove_worktree(Path::new(&repo_path), Path::new(&worktree_path), force)
+            .await?,
+    )
+}
+
+#[tauri::command]
 pub async fn resolve_path(path: String, cwd: Option<String>) -> Result<String> {
     Ok(path_utils::resolve_path(&path, cwd)?)
 }

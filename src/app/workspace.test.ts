@@ -44,6 +44,56 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 describe('Workspace', () => {
+  it('keeps all 48 desktop commands in sync with their IPC calls', () => {
+    const handlers = readFileSync('src-tauri/src/lib.rs', 'utf8');
+    const registered = Array.from(
+      handlers.matchAll(/commands::(\w+)/g),
+      m => m[1]
+    ).sort();
+    const declared = Array.from(
+      readFileSync('src-tauri/src/commands.rs', 'utf8').matchAll(
+        /#\[tauri::command\]\s+pub (?:async )?fn (\w+)/g
+      ),
+      m => m[1]
+    );
+    const invoked = new Set(
+      [
+        'src/services/tauriApi.ts',
+        'src/services/projectService.ts',
+        'src/app/state/commands.ts',
+      ].flatMap(file =>
+        Array.from(
+          readFileSync(file, 'utf8').matchAll(
+            /\binvoke(?:<[^>]+>)?\(\s*'(\w+)'/g
+          ),
+          m => m[1]
+        )
+      )
+    );
+    expect(registered).toHaveLength(48);
+    expect(declared.sort()).toEqual(registered);
+    expect([...invoked].sort()).toEqual(registered);
+  });
+
+  it('passes worktree paths, optional bases and explicit force choices through IPC', async () => {
+    const invoke = vi.fn();
+    vi.stubGlobal('window', { __TAURI_INTERNALS__: { invoke } });
+    const repoPath = '/example repo';
+    const worktreePath = '/managed worktrees/topic';
+    await api.listWorktrees(repoPath);
+    await api.createWorktree(repoPath, 'topic');
+    await api.createWorktree(repoPath, 'other', 'HEAD~1');
+    await api.removeWorktree(repoPath, worktreePath, false);
+    await api.removeWorktree(repoPath, worktreePath, true);
+    expect(invoke.mock.calls.map(([cmd, args]) => [cmd, args])).toEqual([
+      ['list_worktrees', { repoPath }],
+      ['create_worktree', { repoPath, branchName: 'topic', baseRef: null }],
+      ['create_worktree', { repoPath, branchName: 'other', baseRef: 'HEAD~1' }],
+      ['remove_worktree', { repoPath, worktreePath, force: false }],
+      ['remove_worktree', { repoPath, worktreePath, force: true }],
+    ]);
+  });
+
   it('opens the selected file in Compare without probing an agent', () => {
     const tree = sample().fileTree!;
     const path = DEMO_ROOT + '/test/retry.test.js';

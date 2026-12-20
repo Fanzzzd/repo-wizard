@@ -371,6 +371,18 @@ export interface GitStatus {
   hasUnstagedChanges: boolean;
 }
 
+export interface WorktreeInfo {
+  path: string;
+  head: string;
+  branch: string | null;
+  isMain: boolean;
+  isBare: boolean;
+  isDetached: boolean;
+  isLocked: boolean;
+  prunable: boolean;
+  isManaged: boolean;
+}
+
 export interface Commit {
   hash: string;
   message: string;

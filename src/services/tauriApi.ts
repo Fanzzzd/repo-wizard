@@ -7,6 +7,7 @@ import type {
   FileNode,
   ChangeOperation,
   GitStatus,
+  WorktreeInfo,
   Commit,
   GitDiffConfig,
   CommandStreamEvent,
@@ -241,6 +242,23 @@ export const getGitDiff = async (
     throw new AppError(`Failed to get git diff for: ${repoPath}`, err);
   }
 };
+
+export const listWorktrees = (repoPath: string): Promise<WorktreeInfo[]> =>
+  invoke('list_worktrees', { repoPath });
+
+export const createWorktree = (
+  repoPath: string,
+  branchName: string,
+  baseRef?: string | null
+): Promise<WorktreeInfo> =>
+  invoke('create_worktree', { repoPath, branchName, baseRef: baseRef ?? null });
+
+export const removeWorktree = (
+  repoPath: string,
+  worktreePath: string,
+  force: boolean
+): Promise<void> =>
+  invoke('remove_worktree', { repoPath, worktreePath, force });
 
 export const startPtySession = async (
   rootPath: string,
