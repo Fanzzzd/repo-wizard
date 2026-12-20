@@ -1,64 +1,74 @@
-use crate::types::CommandStreamEvent;
-use anyhow::{anyhow, Result};
-use once_cell::sync::Lazy;
-use portable_pty::{ChildKiller, CommandBuilder, NativePtySystem, PtyPair, PtySize, PtySystem};
-use std::io::{Read, Write};
-use std::path::Path;
-use std::sync::Mutex;
+//! Interactive login shells, one independently cancellable slot per session id.
+use anyhow::{anyhow, bail, ensure, Context, Result};
+use portable_pty::{
+    ChildKiller, CommandBuilder, MasterPty, NativePtySystem, PtyPair, PtySize, PtySystem,
+};
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::HashMap,
+    env,
+    io::{Read, Write},
+    path::PathBuf,
+    sync::{Arc, Condvar, LazyLock, Mutex},
+    thread,
+};
 use tauri::ipc::Channel;
-use tokio::sync::{mpsc, oneshot};
-use tokio::time::{sleep, Duration};
 
-const PTY_WRITE_QUEUE_CAPACITY: usize = 64;
+const MAX_SESSIONS: usize = 6;
+const HIGH_WATER: u64 = 512 * 1024;
 
-struct WriteRequest {
-    bytes: Vec<u8>,
-    reply: oneshot::Sender<Result<()>>,
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PtyStart {
+    pub session_id: String,
+    pub cwd: PathBuf,
+    pub rows: u16,
+    pub cols: u16,
 }
 
-struct PtySession {
-    master: Box<dyn portable_pty::MasterPty + Send>,
-    write_tx: mpsc::Sender<WriteRequest>,
-    killer: Box<dyn ChildKiller + Send + Sync>,
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(tag = "type", content = "data", rename_all = "camelCase")]
+pub enum PtyEvent {
+    Data(Vec<u8>),
+    Exit { code: Option<i32> },
+    Error(String),
 }
 
+// A missing key is an empty slot. An old worker may finish after its key
+// has been killed and reused, so it can only clear its own generation.
 enum SlotState<T> {
-    Empty,
     Starting { generation: u64 },
     Active { generation: u64, session: T },
 }
-
-struct PtyRegistry<T> {
-    next_gen: u64,
-    slot: SlotState<T>,
+struct Registry<T> {
+    next: u64,
+    slots: HashMap<String, SlotState<T>>,
 }
-
-impl<T> PtyRegistry<T> {
-    const fn new() -> Self {
+impl<T> Registry<T> {
+    fn new() -> Self {
         Self {
-            next_gen: 0,
-            slot: SlotState::Empty,
+            next: 0,
+            slots: HashMap::new(),
         }
     }
-
-    fn reserve(&mut self) -> Result<u64> {
-        match self.slot {
-            SlotState::Empty => {
-                self.next_gen = self.next_gen.wrapping_add(1);
-                let generation = self.next_gen;
-                self.slot = SlotState::Starting { generation };
-                Ok(generation)
-            }
-            SlotState::Starting { .. } | SlotState::Active { .. } => {
-                Err(anyhow!("A PTY session is already running."))
-            }
-        }
+    fn reserve(&mut self, id: &str) -> Result<u64> {
+        ensure!(!id.is_empty(), "Missing PTY session id");
+        ensure!(!self.slots.contains_key(id), "PTY session already running");
+        ensure!(self.slots.len() < MAX_SESSIONS, "PTY session limit reached");
+        self.next = self.next.wrapping_add(1);
+        self.slots.insert(
+            id.into(),
+            SlotState::Starting {
+                generation: self.next,
+            },
+        );
+        Ok(self.next)
     }
-
-    fn activate(&mut self, generation: u64, session: T) -> std::result::Result<(), T> {
-        match self.slot {
-            SlotState::Starting { generation: g } if g == generation => {
-                self.slot = SlotState::Active {
+    fn activate(&mut self, id: &str, generation: u64, session: T) -> Result<(), T> {
+        match self.slots.get_mut(id) {
+            Some(slot) if matches!(&*slot, SlotState::Starting { generation: g } if *g == generation) =>
+            {
+                *slot = SlotState::Active {
                     generation,
                     session,
                 };
@@ -67,300 +77,465 @@ impl<T> PtyRegistry<T> {
             _ => Err(session),
         }
     }
-
-    fn clear_if_generation(&mut self, generation: u64) -> Option<T> {
-        let matches = match &self.slot {
-            SlotState::Starting { generation: g } | SlotState::Active { generation: g, .. } => {
-                *g == generation
+    fn active(&self, id: &str) -> Option<&T> {
+        match self.slots.get(id) {
+            Some(SlotState::Active { session, .. }) => Some(session),
+            _ => None,
+        }
+    }
+    fn remove(&mut self, id: &str, expected: Option<u64>) -> Option<T> {
+        let generation = match self.slots.get(id)? {
+            SlotState::Starting { generation } | SlotState::Active { generation, .. } => {
+                *generation
             }
-            SlotState::Empty => false,
         };
-        if !matches {
+        if expected.is_some_and(|g| g != generation) {
             return None;
         }
-        match std::mem::replace(&mut self.slot, SlotState::Empty) {
+        match self.slots.remove(id)? {
             SlotState::Active { session, .. } => Some(session),
-            SlotState::Starting { .. } | SlotState::Empty => None,
-        }
-    }
-
-    fn clear_any(&mut self) -> Option<T> {
-        match std::mem::replace(&mut self.slot, SlotState::Empty) {
-            SlotState::Active { session, .. } => Some(session),
-            SlotState::Starting { .. } | SlotState::Empty => None,
-        }
-    }
-
-    fn active(&self) -> Option<&T> {
-        match &self.slot {
-            SlotState::Active { session, .. } => Some(session),
-            SlotState::Starting { .. } | SlotState::Empty => None,
+            SlotState::Starting { .. } => None,
         }
     }
 }
 
-static PTY_REGISTRY: Lazy<Mutex<PtyRegistry<PtySession>>> =
-    Lazy::new(|| Mutex::new(PtyRegistry::new()));
-
-fn spawn_writer_worker<W: Write + Send + 'static>(mut writer: W) -> mpsc::Sender<WriteRequest> {
-    let (tx, mut rx) = mpsc::channel::<WriteRequest>(PTY_WRITE_QUEUE_CAPACITY);
-    tokio::task::spawn_blocking(move || {
-        while let Some(req) = rx.blocking_recv() {
-            let res = writer
-                .write_all(&req.bytes)
-                .map_err(|e| anyhow!("Failed to write to PTY: {}", e))
-                .and_then(|()| {
-                    writer
-                        .flush()
-                        .map_err(|e| anyhow!("Failed to flush PTY: {}", e))
-                });
-            let _ = req.reply.send(res);
+#[derive(Default)]
+struct FlowState {
+    unacked: u64,
+    stopped: bool,
+}
+#[derive(Default)]
+struct Flow {
+    state: Mutex<FlowState>,
+    ready: Condvar,
+}
+impl Flow {
+    fn wait(&self) -> bool {
+        let state = self.state.lock().unwrap();
+        let state = self
+            .ready
+            .wait_while(state, |s| !s.stopped && s.unacked > HIGH_WATER)
+            .unwrap();
+        !state.stopped
+    }
+    fn charge(&self, n: usize) -> bool {
+        let mut state = self.state.lock().unwrap();
+        state.unacked += n as u64;
+        !state.stopped
+    }
+    fn ack(&self, n: u64) {
+        let mut state = self.state.lock().unwrap();
+        state.unacked = state.unacked.saturating_sub(n);
+        if state.unacked <= HIGH_WATER {
+            self.ready.notify_one();
         }
-    });
-    tx
-}
-
-async fn send_bytes_to_writer(tx: &mpsc::Sender<WriteRequest>, bytes: Vec<u8>) -> Result<()> {
-    let (reply_tx, reply_rx) = oneshot::channel();
-    tx.send(WriteRequest {
-        bytes,
-        reply: reply_tx,
-    })
-    .await
-    .map_err(|_| anyhow!("PTY writer closed"))?;
-    reply_rx
-        .await
-        .map_err(|_| anyhow!("PTY writer terminated before acknowledging write"))?
-}
-
-fn teardown_session(mut session: PtySession) {
-    let _ = session.killer.kill();
-    drop(session);
-}
-
-fn clear_pty_if_generation(generation: u64) {
-    let removed = PTY_REGISTRY.lock().unwrap().clear_if_generation(generation);
-    if let Some(session) = removed {
-        drop(session);
+    }
+    fn stop(&self) {
+        self.state.lock().unwrap().stopped = true;
+        self.ready.notify_all();
     }
 }
 
-pub async fn write_to_pty(text: String) -> Result<()> {
-    let write_tx = {
-        let registry = PTY_REGISTRY.lock().unwrap();
-        registry.active().map(|session| session.write_tx.clone())
-    };
-    if let Some(tx) = write_tx {
-        send_bytes_to_writer(&tx, text.into_bytes()).await?;
-    }
-    Ok(())
+struct Session {
+    master: Box<dyn MasterPty + Send>,
+    writer: Arc<Mutex<Box<dyn Write + Send>>>,
+    killer: Box<dyn ChildKiller + Send + Sync>,
+    flow: Arc<Flow>,
 }
-
-pub fn kill_pty() -> Result<()> {
-    let removed = PTY_REGISTRY.lock().unwrap().clear_any();
-    if let Some(session) = removed {
-        teardown_session(session);
-    }
-    Ok(())
-}
-
-pub fn resize_pty(rows: u16, cols: u16) -> Result<()> {
-    let registry = PTY_REGISTRY.lock().unwrap();
-    if let Some(session) = registry.active() {
-        session
-            .master
-            .resize(PtySize {
-                rows,
-                cols,
-                pixel_width: 0,
-                pixel_height: 0,
-            })
-            .map_err(|e| anyhow!("Failed to resize PTY: {}", e))
-    } else {
+impl Session {
+    fn stop(mut self) -> Result<()> {
+        self.flow.stop();
+        self.killer.kill()?;
         Ok(())
     }
 }
+static SESSIONS: LazyLock<Mutex<Registry<Session>>> = LazyLock::new(|| Mutex::new(Registry::new()));
 
-pub async fn start_pty_session(
-    cwd: &Path,
-    command: Option<String>,
-    on_event: Channel<CommandStreamEvent>,
-) -> Result<()> {
-    let generation = PTY_REGISTRY.lock().unwrap().reserve()?;
-    let cwd_owned = cwd.to_path_buf();
-
-    let spawn_result = tokio::task::spawn_blocking(move || {
-        let pty_system = NativePtySystem::default();
-        let pair = pty_system.openpty(PtySize::default())?;
-
-        let mut cmd = if cfg!(target_os = "windows") {
-            CommandBuilder::new("cmd.exe")
-        } else {
-            let shell = std::env::var("SHELL").unwrap_or_else(|_| "sh".to_string());
-            CommandBuilder::new(shell)
-        };
-        cmd.cwd(cwd_owned);
-        cmd.env("TERM", "xterm-256color");
-
-        let PtyPair { master, slave } = pair;
-        let child = slave.spawn_command(cmd)?;
-        let killer = child.clone_killer();
-        let reader = master.try_clone_reader()?;
-        let writer = master.take_writer()?;
-        drop(slave);
-        Ok::<_, anyhow::Error>((master, writer, reader, child, killer))
+fn size(rows: u16, cols: u16) -> Result<PtySize> {
+    ensure!(rows > 0 && cols > 0, "PTY size must be positive");
+    Ok(PtySize {
+        rows,
+        cols,
+        pixel_width: 0,
+        pixel_height: 0,
     })
-    .await;
+}
 
-    let (master, writer, mut reader, mut child, killer) = match spawn_result {
-        Ok(Ok(parts)) => parts,
-        Ok(Err(err)) => {
-            clear_pty_if_generation(generation);
-            return Err(err);
-        }
-        Err(join_err) => {
-            clear_pty_if_generation(generation);
-            return Err(anyhow!("Failed to spawn PTY session task: {}", join_err));
-        }
+fn login_shell(start: &PtyStart) -> CommandBuilder {
+    #[cfg(unix)]
+    let mut cmd = {
+        let default = if cfg!(target_os = "macos") {
+            "/bin/zsh"
+        } else {
+            "/bin/bash"
+        };
+        let shell = env::var_os("SHELL")
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| default.into());
+        let mut cmd = CommandBuilder::new(shell);
+        cmd.arg("-l");
+        cmd
     };
+    #[cfg(not(unix))]
+    let mut cmd = CommandBuilder::new("cmd.exe");
+    cmd.cwd(&start.cwd);
+    cmd.env("TERM", "xterm-256color");
+    cmd.env("COLORTERM", "truecolor");
+    cmd.env("TERM_PROGRAM", "RepoWizard");
+    if env::var_os("LANG").is_none() && env::var_os("LC_ALL").is_none() {
+        cmd.env("LANG", "en_US.UTF-8");
+    }
+    cmd
+}
 
-    let write_tx = spawn_writer_worker(writer);
-    let initial_write_tx = write_tx.clone();
-    let session = PtySession {
+pub async fn start_pty_session(start: PtyStart, on_event: Channel<PtyEvent>) -> Result<()> {
+    let command = login_shell(&start);
+    start_shell(start, command, on_event).await
+}
+
+async fn start_shell(
+    start: PtyStart,
+    command: CommandBuilder,
+    on_event: Channel<PtyEvent>,
+) -> Result<()> {
+    let dimensions = size(start.rows, start.cols)?;
+    ensure!(start.cwd.is_dir(), "Expected a working directory");
+    let id = start.session_id;
+    let generation = SESSIONS.lock().unwrap().reserve(&id)?;
+    // The blocking task owns the reservation through activation, even when
+    // the caller stops awaiting its response during startup.
+    tokio::task::spawn_blocking(move || {
+        let result = spawn(&id, generation, dimensions, command, on_event);
+        if result.is_err() {
+            SESSIONS.lock().unwrap().remove(&id, Some(generation));
+        }
+        result
+    })
+    .await?
+}
+
+fn spawn(
+    id: &str,
+    generation: u64,
+    dimensions: PtySize,
+    command: CommandBuilder,
+    on_event: Channel<PtyEvent>,
+) -> Result<()> {
+    let PtyPair { master, slave } = NativePtySystem::default().openpty(dimensions)?;
+    let mut reader = master.try_clone_reader()?;
+    let writer = master.take_writer()?;
+    let mut child = slave.spawn_command(command)?;
+    drop(slave);
+    let flow = Arc::new(Flow::default());
+    let session = Session {
         master,
-        write_tx,
-        killer,
+        writer: Arc::new(Mutex::new(writer)),
+        killer: child.clone_killer(),
+        flow: flow.clone(),
     };
-
-    let activation = PTY_REGISTRY.lock().unwrap().activate(generation, session);
-    if let Err(stale_session) = activation {
-        teardown_session(stale_session);
-        tokio::task::spawn_blocking(move || {
-            let _ = child.wait();
-        });
-        return Err(anyhow!("PTY session was cancelled during startup."));
+    let activated = SESSIONS.lock().unwrap().activate(id, generation, session);
+    if let Err(stale) = activated {
+        drop(stale);
+        let _ = child.kill();
+        let _ = child.wait();
+        bail!("PTY session cancelled during startup");
     }
 
-    let reader_channel = on_event.clone();
-    tokio::task::spawn_blocking(move || {
-        let mut buffer = [0; 2048];
-        loop {
-            match reader.read(&mut buffer) {
+    let key = id.to_owned();
+    let channel = on_event.clone();
+    let read_flow = flow.clone();
+    let (finished, drained) = std::sync::mpsc::channel();
+    thread::spawn(move || {
+        let mut buf = [0; 16 * 1024];
+        while read_flow.wait() {
+            match reader.read(&mut buf) {
                 Ok(0) => break,
                 Ok(n) => {
-                    if reader_channel
-                        .send(CommandStreamEvent::Stdout(buffer[..n].to_vec()))
-                        .is_err()
-                    {
+                    // Charge before dispatch, as a synchronous receiver can
+                    // acknowledge bytes before send returns.
+                    if !read_flow.charge(n) {
+                        break;
+                    }
+                    if channel.send(PtyEvent::Data(buf[..n].to_vec())).is_err() {
+                        let session = SESSIONS.lock().unwrap().remove(&key, Some(generation));
+                        if let Some(session) = session {
+                            let _ = session.stop();
+                        }
                         break;
                     }
                 }
-                Err(_) => break,
+                Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(err) => {
+                    let _ = channel.send(PtyEvent::Error(err.to_string()));
+                    break;
+                }
             }
         }
+        let _ = finished.send(());
     });
-
-    let finish_channel = on_event;
-    tokio::task::spawn_blocking(move || {
-        let _ = child.wait();
-        clear_pty_if_generation(generation);
-        let _ = finish_channel.send(CommandStreamEvent::Finish(
-            "Shell session ended.".to_string(),
-        ));
-    });
-
-    if let Some(command_to_run) = command {
-        sleep(Duration::from_millis(100)).await;
-        let still_active = {
-            let registry = PTY_REGISTRY.lock().unwrap();
-            matches!(
-                registry.slot,
-                SlotState::Active { generation: g, .. } if g == generation
-            )
-        };
-        if still_active {
-            if let Err(err) = send_bytes_to_writer(
-                &initial_write_tx,
-                format!("{command_to_run}\n").into_bytes(),
-            )
-            .await
-            {
-                clear_pty_if_generation(generation);
-                return Err(err);
+    let key = id.to_owned();
+    thread::spawn(move || {
+        let code = match child.wait() {
+            Ok(status) if status.signal().is_none() => i32::try_from(status.exit_code()).ok(),
+            Ok(_) => None,
+            Err(err) => {
+                let _ = on_event.send(PtyEvent::Error(err.to_string()));
+                None
             }
+        };
+        // Deliver the last output before Exit. A descendant may still have
+        // the slave open or the webview may have gone away without an ack.
+        let _ = drained.recv_timeout(std::time::Duration::from_millis(500));
+        flow.stop();
+        SESSIONS.lock().unwrap().remove(&key, Some(generation));
+        let _ = on_event.send(PtyEvent::Exit { code });
+    });
+    Ok(())
+}
+
+pub fn write_to_pty(session_id: &str, data: &[u8]) -> Result<()> {
+    // Never hold the global registry while a shell is blocked on input.
+    let writer = SESSIONS
+        .lock()
+        .unwrap()
+        .active(session_id)
+        .context("No running PTY session")?
+        .writer
+        .clone();
+    let mut writer = writer.lock().map_err(|_| anyhow!("PTY writer stopped"))?;
+    writer.write_all(data)?;
+    writer.flush()?;
+    Ok(())
+}
+pub fn resize_pty(session_id: &str, rows: u16, cols: u16) -> Result<()> {
+    SESSIONS
+        .lock()
+        .unwrap()
+        .active(session_id)
+        .context("No running PTY session")?
+        .master
+        .resize(size(rows, cols)?)
+}
+pub fn ack_pty(session_id: &str, bytes: u64) {
+    if let Some(session) = SESSIONS.lock().unwrap().active(session_id) {
+        session.flow.ack(bytes);
+    }
+}
+pub fn kill_pty(session_id: &str) -> Result<()> {
+    let session = SESSIONS.lock().unwrap().remove(session_id, None);
+    if let Some(session) = session {
+        session.stop()?;
+    }
+    Ok(())
+}
+pub fn kill_all_pty() {
+    let slots = std::mem::take(&mut SESSIONS.lock().unwrap().slots);
+    for slot in slots.into_values() {
+        if let SlotState::Active { session, .. } = slot {
+            let _ = session.stop();
         }
     }
-
-    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::Arc;
 
     #[test]
     fn generation_guard_prevents_stale_exit_from_clearing_replacement_session() -> Result<()> {
-        let mut reg: PtyRegistry<&'static str> = PtyRegistry::new();
-
-        let gen1 = reg.reserve()?;
-        assert!(reg.activate(gen1, "session-1").is_ok());
-        assert_eq!(reg.active(), Some(&"session-1"));
-
-        // Kill session 1 and immediately start session 2.
-        let killed = reg.clear_any();
-        assert_eq!(killed, Some("session-1"));
-
-        let gen2 = reg.reserve()?;
-        assert_ne!(gen1, gen2);
-        assert!(reg.activate(gen2, "session-2").is_ok());
-
-        // Late waiter from session 1 must NOT clear session 2.
-        assert_eq!(reg.clear_if_generation(gen1), None);
-        assert_eq!(reg.active(), Some(&"session-2"));
-
-        // Matching generation 2 clears cleanly.
-        assert_eq!(reg.clear_if_generation(gen2), Some("session-2"));
-        assert_eq!(reg.active(), None);
+        let mut reg = Registry::new();
+        let first = reg.reserve("key")?;
+        reg.activate("key", first, 1).unwrap();
+        assert!(reg.reserve("key").is_err());
+        assert_eq!(reg.remove("key", None), Some(1));
+        let second = reg.reserve("key")?;
+        reg.activate("key", second, 2).unwrap();
+        assert_eq!(reg.remove("key", Some(first)), None);
+        assert_eq!(reg.active("key"), Some(&2));
+        assert_eq!(reg.remove("key", Some(second)), Some(2));
         Ok(())
     }
 
     #[test]
     fn concurrent_reserve_is_rejected_and_startup_failure_frees_slot() -> Result<()> {
-        let mut reg: PtyRegistry<u32> = PtyRegistry::new();
-        let gen1 = reg.reserve()?;
-        assert!(reg.reserve().is_err());
-
-        // Cleanup after launch failure frees the slot.
-        assert_eq!(reg.clear_if_generation(gen1), None);
-        let gen2 = reg.reserve()?;
-        assert!(gen2 > gen1);
-
-        // Kill during startup causes stale activation to fail and return the session.
-        assert_eq!(reg.clear_any(), None);
-        assert_eq!(reg.activate(gen2, 42), Err(42));
-        assert_eq!(reg.active(), None);
+        let mut reg = Registry::new();
+        let first = reg.reserve("key")?;
+        assert!(reg.reserve("key").is_err());
+        reg.remove("key", Some(first));
+        let cancelled = reg.reserve("key")?;
+        reg.remove("key", None);
+        let next = reg.reserve("key")?;
+        assert_eq!(reg.activate("key", cancelled, 10), Err(10));
+        reg.activate("key", next, 11).unwrap();
+        for id in 1..MAX_SESSIONS {
+            reg.reserve(&id.to_string())?;
+        }
+        assert!(reg.reserve("extra").is_err());
+        reg.remove("key", None);
+        reg.reserve("extra")?;
         Ok(())
     }
 
-    #[tokio::test]
-    async fn offloaded_writer_writes_and_flushes_asynchronously() -> Result<()> {
-        struct RecordingWriter(Arc<Mutex<Vec<u8>>>);
-        impl Write for RecordingWriter {
-            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-                self.0.lock().unwrap().extend_from_slice(buf);
-                Ok(buf.len())
-            }
-            fn flush(&mut self) -> std::io::Result<()> {
-                Ok(())
+    #[cfg(unix)]
+    mod unix {
+        use super::*;
+        use std::{
+            ffi::OsStr,
+            sync::mpsc::{self, Receiver},
+            time::Duration,
+        };
+        use tauri::ipc::InvokeResponseBody;
+
+        // kill_all_pty operates on every real shell in this process.
+        static REAL_SHELLS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+        struct Cleanup;
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                kill_all_pty();
             }
         }
 
-        let buf = Arc::new(Mutex::new(Vec::new()));
-        let tx = spawn_writer_worker(RecordingWriter(Arc::clone(&buf)));
-        send_bytes_to_writer(&tx, b"echo hi\n".to_vec()).await?;
-        assert_eq!(&*buf.lock().unwrap(), b"echo hi\n");
-        drop(tx);
-        Ok(())
+        fn start(id: &str) -> PtyStart {
+            PtyStart {
+                session_id: id.into(),
+                cwd: std::env::temp_dir(),
+                rows: 29,
+                cols: 101,
+            }
+        }
+        #[test]
+        fn login_shell_sets_terminal_environment() {
+            let cmd = login_shell(&start("key"));
+            assert_eq!(cmd.get_argv()[1], "-l");
+            for (key, value) in [
+                ("TERM", "xterm-256color"),
+                ("COLORTERM", "truecolor"),
+                ("TERM_PROGRAM", "RepoWizard"),
+            ] {
+                assert_eq!(cmd.get_env(key), Some(OsStr::new(value)));
+            }
+        }
+
+        async fn shell(id: &str) -> Result<Receiver<PtyEvent>> {
+            let (tx, rx) = mpsc::channel();
+            let channel = Channel::new(move |body| {
+                let InvokeResponseBody::Json(text) = body else {
+                    panic!("Expected JSON event")
+                };
+                let _ = tx.send(serde_json::from_str(&text).unwrap());
+                Ok(())
+            });
+            // Keep interactive tests independent of user login scripts.
+            let spec = start(id);
+            let mut cmd = CommandBuilder::new("/bin/sh");
+            cmd.env_remove("ENV");
+            cmd.cwd(&spec.cwd);
+            cmd.arg("-i");
+            start_shell(spec, cmd, channel).await?;
+            Ok(rx)
+        }
+
+        fn next(rx: &Receiver<PtyEvent>) -> PtyEvent {
+            rx.recv_timeout(Duration::from_secs(5))
+                .expect("missing PTY event")
+        }
+        fn until_exit(rx: &Receiver<PtyEvent>) -> (Option<i32>, Vec<u8>) {
+            let mut output = Vec::new();
+            loop {
+                match next(rx) {
+                    PtyEvent::Data(bytes) => output.extend(bytes),
+                    PtyEvent::Exit { code } => return (code, output),
+                    PtyEvent::Error(err) => panic!("{err}"),
+                }
+            }
+        }
+
+        #[tokio::test]
+        async fn two_keyed_sessions_killing_one_leaves_other_alive() -> Result<()> {
+            let _lock = REAL_SHELLS.lock().await;
+            let _cleanup = Cleanup;
+            let a = shell("a").await?;
+            let b = shell("b").await?;
+            assert!(shell("b").await.is_err());
+            kill_pty("a")?;
+            assert!(write_to_pty("a", b"x").is_err());
+            write_to_pty("b", b"printf 'still-%s\\n' alive; exit 0\n")?;
+            let (code, output) = until_exit(&b);
+            assert_eq!(code, Some(0));
+            assert!(String::from_utf8_lossy(&output).contains("still-alive"));
+            until_exit(&a);
+            Ok(())
+        }
+
+        #[tokio::test]
+        async fn initial_size_resize_binary_output_and_exit_code() -> Result<()> {
+            let _lock = REAL_SHELLS.lock().await;
+            let _cleanup = Cleanup;
+            let rx = shell("size").await?;
+            write_to_pty("size", b"stty size\n")?;
+            let mut output = vec![];
+            while !String::from_utf8_lossy(&output).contains("29 101") {
+                let PtyEvent::Data(bytes) = next(&rx) else {
+                    panic!("shell stopped")
+                };
+                output.extend(bytes);
+            }
+            resize_pty("size", 35, 111)?;
+            write_to_pty("size", b"stty size; printf '\\377'; exit 7\n")?;
+            let (code, output) = until_exit(&rx);
+            assert_eq!(code, Some(7));
+            assert!(output.contains(&255));
+            assert!(String::from_utf8_lossy(&output).contains("35 111"));
+            assert!(write_to_pty("size", b"x").is_err());
+            Ok(())
+        }
+
+        #[tokio::test]
+        async fn flow_control_pauses_and_resumes_on_byte_ack() -> Result<()> {
+            let _lock = REAL_SHELLS.lock().await;
+            let _cleanup = Cleanup;
+            let rx = shell("flow").await?;
+            write_to_pty("flow", b"head -c 800000 /dev/zero\n")?;
+            let mut total = 0;
+            let mut zeros = 0;
+            while total <= HIGH_WATER {
+                let PtyEvent::Data(bytes) = next(&rx) else {
+                    panic!("shell stopped")
+                };
+                total += bytes.len() as u64;
+                zeros += bytes.iter().filter(|b| **b == 0).count();
+            }
+            ack_pty("other", total);
+            assert!(matches!(
+                rx.recv_timeout(Duration::from_millis(150)),
+                Err(mpsc::RecvTimeoutError::Timeout)
+            ));
+            ack_pty("flow", total);
+            while zeros < 800000 {
+                let PtyEvent::Data(bytes) = next(&rx) else {
+                    panic!("shell stopped")
+                };
+                zeros += bytes.iter().filter(|b| **b == 0).count();
+                ack_pty("flow", bytes.len() as u64);
+            }
+            assert_eq!(zeros, 800000);
+            write_to_pty("flow", b"exit\n")?;
+            until_exit(&rx);
+            Ok(())
+        }
+
+        #[tokio::test]
+        async fn kill_all_pty_clears_starting_and_active_slots() -> Result<()> {
+            let _lock = REAL_SHELLS.lock().await;
+            let _cleanup = Cleanup;
+            let a = shell("a").await?;
+            let b = shell("b").await?;
+            SESSIONS.lock().unwrap().reserve("pending")?;
+            kill_all_pty();
+            assert!(SESSIONS.lock().unwrap().slots.is_empty());
+            until_exit(&a);
+            until_exit(&b);
+            Ok(())
+        }
     }
 }

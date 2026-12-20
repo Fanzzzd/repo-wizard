@@ -76,7 +76,11 @@ pub fn run() {
             commands::start_pty_session,
             commands::resize_pty,
             commands::write_to_pty,
+            commands::ack_pty,
             commands::kill_pty,
+            commands::kill_all_pty,
+            commands::run_check,
+            commands::cancel_check,
             commands::get_cli_status,
             commands::install_cli_shim,
             commands::start_watching,
@@ -96,6 +100,11 @@ pub fn run() {
             commands::cancel_acp_run,
             commands::analyze_repo_archaeology
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while building tauri application")
+        .run(|_, event| {
+            if matches!(event, tauri::RunEvent::Exit) {
+                services::pty_service::kill_all_pty();
+            }
+        });
 }

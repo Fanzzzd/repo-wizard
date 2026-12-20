@@ -1,16 +1,16 @@
 use crate::core::{fs_utils, path_utils};
 use crate::error::Result;
 use crate::services::{
-    acp_service, archaeology_service, cli_service, context_graph_service, evokit_service,
-    file_search_service, git_service, harness_service, project_service, pty_service,
-    review_service, watcher_service,
+    acp_service, archaeology_service, check_service, cli_service, context_graph_service,
+    evokit_service, file_search_service, git_service, harness_service, project_service,
+    pty_service, review_service, watcher_service,
 };
 use crate::types::{
     AcpAgentConfig, AcpDiscoveredAgent, AcpProbeResult, AcpStreamEvent, ArenaAnalysis,
-    ChangeOperation, CliInstallResult, CliStatusResult, CommandStreamEvent, Commit, DiffOption,
-    EvoProjectSummary, FileNode, GitStatus, HarnessRunRequest, HarnessRunResult,
-    HarnessStreamEvent, IgnoreSettings, IncantationResult, RepoArchaeology, RepoConstellation,
-    SearchResult, SkeletonResult, SummonedFile,
+    ChangeOperation, CliInstallResult, CliStatusResult, Commit, DiffOption, EvoProjectSummary,
+    FileNode, GitStatus, HarnessRunRequest, HarnessRunResult, HarnessStreamEvent, IgnoreSettings,
+    IncantationResult, RepoArchaeology, RepoConstellation, SearchResult, SkeletonResult,
+    SummonedFile,
 };
 use base64::{engine::general_purpose, Engine as _};
 use std::path::{Path, PathBuf};
@@ -213,30 +213,54 @@ pub async fn resolve_path(path: String, cwd: Option<String>) -> Result<String> {
 
 #[tauri::command]
 pub async fn start_pty_session(
-    root_path: String,
-    command: Option<String>,
-    on_event: Channel<CommandStreamEvent>,
+    start: pty_service::PtyStart,
+    on_event: Channel<pty_service::PtyEvent>,
 ) -> Result<()> {
-    pty_service::start_pty_session(&PathBuf::from(root_path), command, on_event).await?;
+    Ok(pty_service::start_pty_session(start, on_event).await?)
+}
+
+#[tauri::command]
+pub fn resize_pty(session_id: String, rows: u16, cols: u16) -> Result<()> {
+    Ok(pty_service::resize_pty(&session_id, rows, cols)?)
+}
+
+#[tauri::command]
+pub async fn write_to_pty(session_id: String, data: Vec<u8>) -> Result<()> {
+    tokio::task::spawn_blocking(move || pty_service::write_to_pty(&session_id, &data))
+        .await
+        .map_err(anyhow::Error::from)??;
     Ok(())
 }
 
 #[tauri::command]
-pub async fn resize_pty(rows: u16, cols: u16) -> Result<()> {
-    pty_service::resize_pty(rows, cols)?;
-    Ok(())
+pub fn ack_pty(session_id: String, bytes: u64) {
+    pty_service::ack_pty(&session_id, bytes);
 }
 
 #[tauri::command]
-pub async fn write_to_pty(text: String) -> Result<()> {
-    pty_service::write_to_pty(text).await?;
-    Ok(())
+pub fn kill_pty(session_id: String) -> Result<()> {
+    Ok(pty_service::kill_pty(&session_id)?)
 }
 
 #[tauri::command]
-pub async fn kill_pty() -> Result<()> {
-    pty_service::kill_pty()?;
-    Ok(())
+pub fn kill_all_pty() {
+    pty_service::kill_all_pty();
+}
+
+#[tauri::command]
+pub async fn run_check(
+    req: check_service::CheckRequest,
+    on_event: Channel<check_service::CheckEvent>,
+) -> Result<check_service::CheckOutcome> {
+    Ok(check_service::run_check(req, move |event| {
+        let _ = on_event.send(event);
+    })
+    .await?)
+}
+
+#[tauri::command]
+pub fn cancel_check(run_id: String) {
+    check_service::cancel_check(&run_id);
 }
 
 #[tauri::command]
