@@ -47,6 +47,7 @@ import {
   taskAction,
   isIdle,
   canRunTask,
+  runReadiness,
 } from '../state/domain';
 import { activeThread } from '../state/threads';
 import { threadActions } from './ThreadSidebar';
@@ -81,11 +82,13 @@ function score(text: string, q: string) {
   return 300 - cost;
 }
 const aliases = new Map([
-  ['Compare', 'arena patch arena wizard duel'],
+  ['Patch Arena', 'compare arena wizard duel'],
+  ['Prompt rules', 'meta prompts context extras file tree git diff'],
+  ['Run check', 'verify test terminal'],
   ['Task', 'workspace compose'],
   ['Dependency map', 'repo constellation gravity ghosts'],
   ['Repository signals', 'repo tarot reading arcana'],
-  ['Find relevant files', 'auto-cast context auto-summon'],
+  ['Auto-select files', 'find relevant files auto-cast context auto-summon'],
   ['Dependencies', 'summon deps'],
   ['EvoKit records', 'evokit grimoire'],
   ['Set up agents', 'acp providers'],
@@ -185,7 +188,16 @@ export function paletteItems(m: AppModel) {
       const run = taskAction(m);
       add(run.label, Play, run.message, 'Current task', modKey('↵'), true);
     }
-    add('Find relevant files', SearchCode, M.AutoCastContext());
+    const ready = runReadiness(m);
+    if (
+      desktop &&
+      m.view === 'workspace' &&
+      (ready.kind === 'connect' || ready.kind === 'failed')
+    )
+      add(ready.label, Cpu, M.ConnectAgents(), 'Current task');
+    if (desktop && m.review && m.view === 'review' && !m.terminalBusy)
+      add('Run check', Play, M.RunReviewCheck(), 'Current task');
+    add('Auto-select files', SearchCode, M.AutoCastContext());
     add('Dependencies', Network, M.SummonDeps());
     add('Workbench', Layers, M.SetView({ view: 'workspace' }), 'View');
     if (m.activeThreadId) {
@@ -213,7 +225,7 @@ export function paletteItems(m: AppModel) {
       'View'
     );
     if (m.submittedComparison || m.preparingComparison)
-      add('Compare', Columns2, M.SetView({ view: 'arena' }), 'View');
+      add('Patch Arena', Columns2, M.SetView({ view: 'arena' }), 'View');
     if (m.review)
       add('Review', FileCheck, M.SetView({ view: 'review' }), 'View');
     if (desktop) add('Terminal', Terminal, M.OpenModal({ modal: 'terminal' }));
@@ -291,7 +303,8 @@ export function paletteItems(m: AppModel) {
       add(spell.title, BookOpen, M.ApplySpell({ id: spell.id }), 'Templates');
   if (desktop)
     for (const agent of allAgents(m).filter(a => a.available)) {
-      add('Probe ' + agent.name, Cpu, M.ProbeAcp({ id: agent.id }), 'ACP');
+      if (!getProbe(m, agent.id)?.ok)
+        add('Connect ' + agent.name, Cpu, M.ProbeAcp({ id: agent.id }), 'ACP');
       add('Use ' + agent.name, Cpu, M.SelectAgent({ id: agent.id }), 'ACP');
     }
   if (desktop)

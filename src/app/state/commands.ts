@@ -27,7 +27,7 @@ import {
   type AppModel,
   type ContextFile,
 } from '../types';
-import { project, settings } from './domain';
+import { project, settings, wrapCheckCommand } from './domain';
 
 export type Job = Command.Command<AppMessage | Component.Noop>;
 export function task(
@@ -730,8 +730,11 @@ export const TerminalInput = Command.make(
 );
 export const RunTerminal = Command.make(
   'RunTerminal',
-  { stream: true, args: { rootPath: str, command: str } },
-  ({ rootPath, command }) =>
+  {
+    stream: true,
+    args: { rootPath: str, command: str, checkToken: S.optionalKey(str) },
+  },
+  ({ rootPath, command, checkToken }) =>
     Stream.callback<AppMessage>(
       Effect.fnUntraced(function* (queue) {
         if (!api.hasTauriIpc()) {
@@ -763,7 +766,15 @@ export const RunTerminal = Command.make(
           finished ? Effect.void : Effect.promise(api.killPty)
         );
         yield* Effect.tryPromise(async () => {
-          await api.startPtySession(rootPath, command, channel);
+          // A Review check must end the shell so the run reports a result.
+          // cmd.exe cannot print a late exit code on the same line, so on
+          // Windows the check ends without one and stays unknown.
+          const line = !checkToken
+            ? command
+            : /Win/i.test(globalThis.navigator?.userAgent ?? '')
+              ? command + ' & exit'
+              : wrapCheckCommand(command, checkToken);
+          await api.startPtySession(rootPath, line, channel);
           await api.resizePty(26, 90);
         }).pipe(
           Effect.catch(e =>

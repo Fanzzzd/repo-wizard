@@ -282,7 +282,7 @@ export const buildPrompt = async ({
               !/^[0-9a-f]{4,64}$/i.test(metaPrompt.gitDiffConfig.hash ?? '')
             )
               throw Error(
-                'Enter a commit hash in Meta prompts before including a commit diff.'
+                'Enter a commit hash under Rules, Git diff before including a commit diff.'
               );
             try {
               const diff = await getGitDiff(rootPath, metaPrompt.gitDiffConfig);

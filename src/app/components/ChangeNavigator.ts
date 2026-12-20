@@ -2,9 +2,11 @@ import { ChevronDown, ListChecks, RotateCcw, WandSparkles } from 'lucide';
 import { Effect } from 'effect';
 import { Mount } from 'effect/ui';
 import { M, type H, type AppModel, type Slot } from '../types';
+import type { ChangeOperation } from '../../types';
 import {
   basename,
   comparisonFiles,
+  fileDelta,
   getOperationTargetPath,
   relative,
   reviewCounts,
@@ -158,6 +160,42 @@ export function ReviewNavigator(h: H, m: AppModel) {
     );
 }
 
+/** Line delta of one proposal for one file, when it is known. */
+export function lineDelta(
+  h: H,
+  m: AppModel,
+  operation: ChangeOperation | undefined
+) {
+  return deltaMark(h, operation && fileDelta(m, operation));
+}
+export const deltaMark = (
+  h: H,
+  delta: { addedLines: number; removedLines: number } | undefined
+) =>
+  delta &&
+  h.span
+    .class('rw-delta')
+    .attr(
+      'title',
+      delta.addedLines + ' added, ' + delta.removedLines + ' removed lines'
+    )
+    .children(
+      h.span.class('rw-insertions').children('+' + delta.addedLines),
+      h.span.class('rw-deletions').children('−' + delta.removedLines)
+    );
+function pickState(h: H, m: AppModel, f: ComparisonFile) {
+  const picked = f.sources.find(s => s.slot.id === f.winner);
+  return h.span
+    .class('rw-pick')
+    .attr('data-picked', picked ? 'true' : 'false')
+    .children(
+      picked
+        ? lineDelta(h, m, picked.operation) || 'Picked'
+        : f.kind === 'identical'
+          ? 'Include?'
+          : 'Pick'
+    );
+}
 export function ChangeNavigator(h: H, m: AppModel, files = comparisonFiles(m)) {
   const slots = m.submittedComparison?.slots ?? [];
   const render = (f: ComparisonFile) => {
@@ -198,9 +236,25 @@ export function ChangeNavigator(h: H, m: AppModel, files = comparisonFiles(m)) {
                     ? SourceMark(h, c.id, c.id === f.winner)
                     : h.span.class('rw-absent').children('—')
                 )
-          )
+          ),
+        // The tab states the decision: what the picked version changes, or
+        // that a pick is still owed.
+        pickState(h, m, f)
       );
   };
+  // Files arrive sorted by kind, so one caption per kind reads as a group.
+  const strip = files.flatMap((f, i) => [
+    f.kind !== files[i - 1]?.kind &&
+      h.span
+        .key('kind-' + f.kind)
+        .class('rw-tab-group')
+        .attr('data-kind', f.kind)
+        .children(
+          groupLabels[f.kind],
+          h.small(String(files.filter(x => x.kind === f.kind).length))
+        ),
+    render(f),
+  ]);
   return h.aside
     .class('rw-change-nav')
     .attr('aria-label', 'Comparison files')
@@ -211,7 +265,7 @@ export function ChangeNavigator(h: H, m: AppModel, files = comparisonFiles(m)) {
       ),
       h.div.class('rw-change-list').children(
         m.drawer !== 'files'
-          ? files.map(render)
+          ? strip
           : (Object.keys(groupLabels) as ComparisonFile['kind'][]).map(kind => {
               const rows = files.filter(f => f.kind === kind),
                 remaining = rows.filter(f => !f.winner).length;

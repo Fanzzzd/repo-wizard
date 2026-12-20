@@ -3,7 +3,7 @@ import { M, type H, type AppModel } from '../types';
 import type { ConstellationNode, FileHotspot } from '../../types';
 import { basename, relative } from '../state/domain';
 import { fileIcon } from './FileIcon';
-import { button, input, iconButton } from './controls';
+import { button, input, iconButton, sendMode } from './controls';
 import { EmptyWorkspace } from './Launchpad';
 const slots = [
   [0, -1],
@@ -332,9 +332,9 @@ function inspector(
           h.strong('Selected file'),
           h.code(active.relativePath),
           h.p(
-            'Fan-in ' +
+            'Imported by ' +
               active.fanIn +
-              ' · Fan-out ' +
+              ' · Imports ' +
               active.fanOut +
               ' · ~' +
               active.tokens +
@@ -356,16 +356,12 @@ function inspector(
               button(h, 'Open', M.ReadFile({ path: active.path })),
               button(
                 h,
-                current.selected ? 'Remove' : 'Select',
+                current.selected ? 'Remove from context' : 'Add to context',
                 M.ToggleFile({ path: active.path }),
                 undefined,
                 'outline'
               ),
-              button(
-                h,
-                current.skeleton ? 'Full' : 'Outline',
-                M.ToggleSkeleton({ path: active.path })
-              )
+              current.selected && sendMode(h, active.path, current.skeleton)
             ),
           !!paths.length &&
             button(

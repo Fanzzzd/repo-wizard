@@ -19,8 +19,10 @@ import {
   Check,
   CircleStop,
   Clipboard,
-  Cpu,
   FolderOpen,
+  FolderTree,
+  GitBranch,
+  Plug,
   Plus,
   RefreshCw,
   ShieldCheck,
@@ -37,6 +39,8 @@ import {
   unique,
   comparisonFiles,
   reviewCounts,
+  reviewCheckStatus,
+  checkVerdict,
   autoPick,
 } from '../state/domain';
 import { threadActions } from './ThreadSidebar';
@@ -57,33 +61,54 @@ import {
 } from './controls';
 
 function providers(h: H, m: AppModel) {
+  const agents = allAgents(m);
   return h.div.class('rw-stack').children(
     h.div
       .class('rw-banner')
       .children(
         icon(h, ShieldCheck, 17),
         h.span(
-          'Probing starts a local executable. Use trusted agents only. ACP write and terminal requests are disabled. Providers can receive code and charge for runs.'
+          'Connecting starts a local executable. Use trusted agents only. ACP write and terminal requests are disabled. Providers can receive code and charge for runs.'
         )
       ),
     h.div
       .class('rw-line')
       .children(
-        h.strong('Available commands'),
+        h.strong('Agents on this machine'),
         button(
           h,
-          m.discovering ? 'Discovering…' : 'Discover',
+          m.discovering ? 'Scanning…' : 'Rescan',
           M.DiscoverAcp(),
           RefreshCw,
           'secondary',
           m.discovering
-        )
+        ).attr('title', 'Look for ACP agents on your PATH again')
       ),
-    allAgents(m).map(a => {
+    !agents.length &&
+      h.p
+        .class('rw-hint')
+        .children(
+          m.discovering
+            ? 'Looking for ACP agents on your PATH…'
+            : 'None found. Install an ACP agent such as Claude Code, Codex or OpenCode, then Rescan. Or add any ACP command below.'
+        ),
+    agents.map(a => {
       const probe = getProbe(m, a.id),
-        pending = m.probing.includes(a.id);
+        pending = m.probing.includes(a.id),
+        active = m.selectedAgentId === a.id;
+      // One action per row: connect first, then choose it as the default.
       return h.div
         .class('rw-provider')
+        .attr(
+          'data-state',
+          !a.available
+            ? 'missing'
+            : probe?.ok
+              ? 'connected'
+              : probe
+                ? 'failed'
+                : 'idle'
+        )
         .children(
           h.div
             .class('grow min-w-0')
@@ -92,9 +117,14 @@ function providers(h: H, m: AppModel) {
               h.small
                 .class('block break-words')
                 .children(
-                  probe?.ok
-                    ? probe.agentName + ' · ' + probe.models.length + ' models'
-                    : probe?.error || a.note
+                  pending
+                    ? 'Connecting…'
+                    : probe?.ok
+                      ? 'Connected · ' +
+                        probe.models.length +
+                        (probe.models.length === 1 ? ' model' : ' models')
+                      : probe?.error ||
+                        (a.available ? 'Not connected · ' : '') + a.note
                 )
             ),
           a.source === 'custom' &&
@@ -104,22 +134,30 @@ function providers(h: H, m: AppModel) {
               M.RemoveAgent({ id: a.id }),
               Trash2
             ),
-          button(
-            h,
-            pending ? 'Probing…' : 'Probe',
-            M.ProbeAcp({ id: a.id }),
-            Cpu,
-            'secondary',
-            pending || !a.available
-          ),
-          button(
-            h,
-            m.selectedAgentId === a.id ? 'Active' : 'Use',
-            M.SelectAgent({ id: a.id }),
-            m.selectedAgentId === a.id ? Check : undefined,
-            'ghost',
-            !a.available || pending || m.selectedAgentId === a.id
-          )
+          !a.available
+            ? h.small('Not installed')
+            : !probe?.ok
+              ? button(
+                  h,
+                  pending ? 'Connecting…' : probe ? 'Retry' : 'Connect',
+                  M.ProbeAcp({ id: a.id }),
+                  Plug,
+                  'secondary',
+                  pending
+                ).attr('aria-label', 'Connect ' + a.name)
+              : button(
+                  h,
+                  active ? 'Default' : 'Use by default',
+                  M.SelectAgent({ id: a.id }),
+                  active ? Check : undefined,
+                  'ghost',
+                  active
+                ).attr(
+                  'title',
+                  active
+                    ? 'New Agent tasks run on ' + a.name
+                    : 'Run new Agent tasks on ' + a.name
+                )
         );
     }),
     h.hr,
@@ -195,7 +233,7 @@ function settings(h: H, m: AppModel) {
           'View ' +
             {
               workspace: 'Task',
-              arena: 'Compare',
+              arena: 'Patch Arena',
               review: 'Review',
               tarot: 'Repository signals',
               constellation: 'Dependency map',
@@ -323,6 +361,11 @@ function deps(h: H, m: AppModel) {
 }
 function meta(h: H, m: AppModel) {
   return h.div.class('rw-stack').children(
+    h.p
+      .class('rw-hint')
+      .children(
+        'Everything switched on here is added to each prompt. Rules are your own instructions. Context extras are generated from the repository when the prompt is built.'
+      ),
     m.metaPrompts.map(p =>
       h.div
         .key(p.id)
@@ -336,8 +379,17 @@ function meta(h: H, m: AppModel) {
                 p.name || 'Untitled',
                 M.ToggleMeta({ id: p.id }),
                 m.enabledMetaPromptIds.includes(p.id),
-                BookOpen
+                p.magicType === 'file-tree'
+                  ? FolderTree
+                  : p.magicType === 'git-diff'
+                    ? GitBranch
+                    : p.magicType === 'terminal-command'
+                      ? Terminal
+                      : BookOpen
               ),
+              h.small
+                .class('rw-meta-kind')
+                .children(p.promptType === 'magic' ? 'Context extra' : 'Rule'),
               iconButton(
                 h,
                 'Remove ' + p.name,
@@ -441,7 +493,7 @@ function meta(h: H, m: AppModel) {
           )
         )
     ),
-    h.strong('Dynamic context'),
+    h.strong('Add a context extra'),
     h.div
       .class('flex flex-wrap gap-2')
       .children(
@@ -457,7 +509,10 @@ function meta(h: H, m: AppModel) {
             'secondary'
           )
       ),
+    isDemoPath(m.rootPath) &&
+      h.small('Git diff and terminal output need a repository on desktop.'),
     h.hr,
+    h.strong('Add a rule'),
     input(h, m, 'metaName', 'Rule name').on('keydown', e =>
       e.key === 'Enter' && m.metaName.trim() && m.metaContent.trim()
         ? M.AddMeta({ kind: 'custom' })
@@ -483,10 +538,23 @@ function meta(h: H, m: AppModel) {
   );
 }
 function terminal(h: H, m: AppModel) {
+  const check = m.review && reviewCheckStatus(m.review, m.terminalBusy);
   return h.div.class('rw-stack').children(
     h.p(
-      'This command runs locally and can modify files. Review the command and output before adding it to a prompt.'
+      'Runs in your repository and can modify files. Output stays here until you attach it to a prompt.'
     ),
+    check &&
+      check.state !== 'running' &&
+      h.p
+        .class('rw-hint')
+        .attr('role', 'status')
+        .children(
+          (check.state === 'unknown'
+            ? 'Check ended without an exit code'
+            : checkVerdict(check.exitCode, check.applied)) +
+            ' · ' +
+            check.command
+        ),
     input(h, m, 'terminalCommand', 'Command')
       .disabled(m.terminalBusy)
       .on('keydown', e =>
@@ -517,10 +585,10 @@ function terminal(h: H, m: AppModel) {
       ),
     button(
       h,
-      'Include terminal output',
+      'Attach output to the prompt',
       M.AddMeta({ kind: 'terminal' }),
       Plus,
-      'brand',
+      m.review ? 'outline' : 'brand',
       !m.terminalOutput
     )
   );
@@ -587,13 +655,13 @@ function recordsView(h: H, m: AppModel) {
   );
 }
 const titles = {
-  context: 'Context & prompt options',
+  context: 'Context budget & prompt options',
   worktree: 'New worktree thread',
   thread: 'Manage thread',
   deleteThread: 'Delete thread & remove worktree?',
   acp: 'Agent setup',
   settings: 'Settings',
-  meta: 'Manage meta prompts',
+  meta: 'Prompt rules & context extras',
   deps: 'Dependencies',
   terminal: 'Terminal',
   answer: 'Agent response',
@@ -784,8 +852,8 @@ function threadDialog(
     return h.div.class('rw-stack').children(
       h.p(
         sample
-          ? 'Sample · In memory. No files will be created on disk.'
-          : 'Create a separate checkout on a new branch. Leave the base blank to use the project HEAD.'
+          ? 'A worktree thread edits its own checkout on a new branch, apart from your current files. Sample · In memory, so nothing is created on disk.'
+          : 'Creates a separate checkout on a new branch, so this thread cannot touch the files in your current worktree. Leave the base blank to start from the project HEAD.'
       ),
       h.label(
         'Branch name',

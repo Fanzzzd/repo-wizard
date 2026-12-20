@@ -10,6 +10,7 @@ import {
   type Slot,
 } from '../types';
 import {
+  basename,
   comparisonFiles,
   resolvePair,
   telemetry,
@@ -18,6 +19,7 @@ import {
 import { SourceMark } from './SourceMark';
 import {
   ChangeNavigator,
+  lineDelta,
   groupLabels,
   railHidden,
   originalTask,
@@ -172,6 +174,7 @@ function sourceHeader(
             .children(label),
       operation &&
         h.span.class('truncate').attr('title', operation).children(operation),
+      lineDelta(h, m, op),
       button(
         h,
         chosen
@@ -189,6 +192,17 @@ function sourceHeader(
         'outline',
         !!m.review || m.reviewBusy,
         { pressed: chosen }
+      ).attr(
+        'title',
+        m.review
+          ? 'Finish the open review to change picks.'
+          : chosen
+            ? 'Click to clear this pick for ' + basename(f.path) + '.'
+            : 'Take ' +
+              (shared ? 'the shared version' : slot.name) +
+              ' for ' +
+              basename(f.path) +
+              '. Nothing is written yet.'
       )
     );
 }
@@ -298,7 +312,9 @@ export function PatchArenaView(h: H, m: AppModel) {
       !hidden && ChangeNavigator(h, m, files),
       h.div.class('rw-sheet').children(
         h.div.class('rw-path').children(
-          filesButton(h, n),
+          // The tab strip already lists a short set. The drawer earns its
+          // button when tabs are hidden or the list outgrows one row.
+          (hidden || n > 4) && filesButton(h, n),
           !compactCode(m) && fileIcon(h, f.path),
           h.strong
             .class('truncate grow')
@@ -358,7 +374,7 @@ export function PatchArenaView(h: H, m: AppModel) {
           h.span
             .attr('role', 'status')
             .children(
-              chosen + ' of ' + n + ' chosen',
+              chosen + ' of ' + n + ' picked',
               h.span
                 .class('sr-only')
                 .children(
@@ -369,7 +385,13 @@ export function PatchArenaView(h: H, m: AppModel) {
             ),
           h.span
             .class('rw-checks')
-            .children(chosen ? 'No checks run' : 'Choose at least one file'),
+            .children(
+              m.review
+                ? 'A review is open for these picks'
+                : chosen
+                  ? 'Review diffs each pick against your files. Nothing is written yet.'
+                  : 'Pick a version for at least one file'
+            ),
           m.review
             ? button(
                 h,

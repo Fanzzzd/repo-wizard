@@ -22,8 +22,15 @@ import { getLanguageForFilePath } from '#lib/language_service';
 import { AttachMonacoEditor } from '#lib/monaco_mount';
 import type { FileNode } from '../../types';
 import { M, type AppModel, type H } from '../types';
-import { basename, relative, sumTokens } from '../state/domain';
-import { button, icon, iconButton, input } from './controls';
+import { basename, relative, savings, sumTokens } from '../state/domain';
+import {
+  button,
+  icon,
+  iconButton,
+  input,
+  outlineHelp,
+  sendMode,
+} from './controls';
 
 const counts = new WeakMap<FileNode, number>();
 function fileCount(node: FileNode): number {
@@ -75,21 +82,18 @@ export function Sidebar(h: H, m: AppModel) {
               .class('truncate')
               .children(showPath ? relative(m, path) : name)
           ),
+        // The tree marks only the exception. Full is the default and the
+        // mode switch itself lives with the token cost in Selected files.
         chosen &&
+          lite.has(path) &&
           h.button
             .class('rw-file-mode')
             .attrs({
-              'aria-label':
-                name +
-                ' · Use ' +
-                (lite.has(path) ? 'full content' : 'outline'),
-              title: lite.has(path)
-                ? 'Switch to full content'
-                : 'Use source outline',
-              'aria-pressed': lite.has(path) ? 'true' : 'false',
+              'aria-label': name + ' · Outline · Send full content',
+              title: 'Sent as an outline. Click to send the full file.',
             })
             .on('click', M.ToggleSkeleton({ path }))
-            .children(lite.has(path) ? 'Outline' : 'Full')
+            .children('Outline')
       );
   };
   function tree(
@@ -203,24 +207,41 @@ export function Sidebar(h: H, m: AppModel) {
             'Related files',
             M.SetDrawer({ drawer: 'related' }),
             Network
+          ).attr(
+            'title',
+            'Files that import, or are imported by, the open file. Add them to the context in one click.'
           ),
-          button(h, 'Signals', M.SetView({ view: 'tarot' }), Activity)
+          button(h, 'Signals', M.SetView({ view: 'tarot' }), Activity).attr(
+            'title',
+            'Hotspots and heavily linked files in this repository, each with a ready task starter.'
+          )
         )
     );
 }
 
 function SelectedFiles(h: H, m: AppModel) {
   const files = new Map(m.context.map(f => [f.path, f]));
+  const lite = new Set(m.skeletonFilePaths);
   const rows = m.selectedFilePaths
     .map(path => {
       const name = relative(m, path);
-      return { path, name, tokens: files.get(name)?.tokens };
+      const file = files.get(name);
+      return {
+        path,
+        name,
+        tokens: file?.tokens,
+        saved: file ? Math.max(0, file.originalTokens - file.tokens) : 0,
+        outline: lite.has(path),
+      };
     })
     .sort(
       (a, b) =>
         (m.tokenSort ? (b.tokens ?? 0) - (a.tokens ?? 0) : 0) ||
         a.name.localeCompare(b.name)
     );
+  const total = sumTokens(m),
+    saved = savings(m),
+    over = total > m.contextBudgetLimit;
   return h.section
     .class('rw-selection')
     .attr('aria-label', 'Selected files')
@@ -240,9 +261,15 @@ function SelectedFiles(h: H, m: AppModel) {
           )
         ),
       h.div.class('rw-picked thin-scrollbar').children(
-        !rows.length && h.p('Check files above to include them in the task.'),
-        rows.map(({ name, path, tokens }) =>
-          h.div
+        !rows.length &&
+          h.p(
+            'Check files in the tree, or let Auto-select pick them from your task instructions.'
+          ),
+        rows.map(({ name, path, tokens, saved, outline }) => {
+          const base = basename(path),
+            dir = name.slice(0, -base.length).replace(/[\\/]$/, '');
+          const cost = tokens === undefined ? '…' : fmt(tokens);
+          return h.div
             .key(path)
             .class('rw-picked-row')
             .children(
@@ -252,23 +279,61 @@ function SelectedFiles(h: H, m: AppModel) {
                 .on('click', M.ReadFile({ path }))
                 .children(
                   fileIcon(h, path),
-                  h.span.class('truncate grow').children(name),
-                  h.small(tokens === undefined ? '…' : fmt(tokens))
+                  h.span.class('rw-picked-name truncate').children(base),
+                  dir && h.span.class('rw-picked-dir truncate').children(dir)
                 ),
+              // Mode and cost are one fact: what this file adds to the prompt.
+              h.button
+                .class('rw-mode-chip')
+                .attrs({
+                  'aria-pressed': outline ? 'true' : 'false',
+                  'aria-label':
+                    name +
+                    ' · ' +
+                    (outline ? 'Outline' : 'Full') +
+                    ' · ' +
+                    cost +
+                    ' tokens · Switch to ' +
+                    (outline ? 'full content' : 'outline'),
+                  title: outline
+                    ? 'Outline: ~' +
+                      cost +
+                      ' tokens' +
+                      (saved ? ', saves ~' + fmt(saved) : '') +
+                      '. Click to send the full file.'
+                    : 'Full file: ~' +
+                      cost +
+                      ' tokens. Click for an outline. ' +
+                      outlineHelp,
+                })
+                .on('click', M.ToggleSkeleton({ path }))
+                .children(outline ? 'Outline' : 'Full', h.small(cost)),
               iconButton(h, 'Remove ' + name, M.ToggleFile({ path }))
-            )
-        )
+            );
+        })
       ),
       h.div.class('rw-total').children(
         h.button
-          .attr('title', 'Context budget and prompt options')
+          .attrs({
+            title:
+              'Selected files against the ' +
+              fmt(m.contextBudgetLimit) +
+              ' token budget. Open budget and prompt options.',
+            'data-over': over ? 'true' : undefined,
+          })
           .on('click', M.OpenModal({ modal: 'context' }))
           .children(
             h.strong(
-              m.contextPending
-                ? 'Reading…'
-                : '~' + fmt(sumTokens(m)) + ' tokens'
-            )
+              m.contextPending ? 'Reading…' : '~' + fmt(total) + ' tokens'
+            ),
+            !m.contextPending &&
+              h.span(
+                over
+                  ? 'over ' + fmt(m.contextBudgetLimit)
+                  : saved
+                    ? 'saved ~' + fmt(saved)
+                    : 'of ' + fmt(m.contextBudgetLimit)
+              )
           ),
         button(
           h,
@@ -277,6 +342,9 @@ function SelectedFiles(h: H, m: AppModel) {
           Search,
           'ghost',
           m.contextBusy || m.contextPending
+        ).attr(
+          'title',
+          'Pick files from your task instructions: full files to edit, outlines for reference.'
         )
       )
     );
@@ -285,6 +353,13 @@ export function FileViewer(h: H, m: AppModel) {
   const path = m.activeFilePath;
   const selected = !!path && m.selectedFilePaths.includes(path);
   const language = path ? getLanguageForFilePath(path) : undefined;
+  const outline = !!path && selected && m.skeletonFilePaths.includes(path);
+  const packed = path
+    ? m.context.find(f => f.path === relative(m, path))
+    : undefined;
+  // In Outline the viewer shows what is sent, so the saving is visible.
+  const sent = outline && packed?.isSkeleton ? packed.content : null;
+  const content = sent ?? m.content;
   return h.div.class('rw-file-view').children(
     h.div
       .class('rw-file-toolbar')
@@ -308,14 +383,7 @@ export function FileViewer(h: H, m: AppModel) {
                 'title',
                 selected ? 'Remove from context' : 'Add to context'
               ),
-              selected &&
-                button(
-                  h,
-                  m.skeletonFilePaths.includes(path) ? 'Outline' : 'Full',
-                  M.ToggleSkeleton({ path }),
-                  undefined,
-                  'outline'
-                ).attr('title', 'Switch between full content and outline'),
+              selected && sendMode(h, path, outline),
               iconButton(h, 'Close file', M.CloseFile()),
             ]
           : h.strong('File preview')
@@ -352,7 +420,7 @@ export function FileViewer(h: H, m: AppModel) {
                     .class('rw-editor')
                     .onMount(
                       AttachMonacoEditor({
-                        content: m.content,
+                        content,
                         language: language ?? 'plaintext',
                         dark: m.dark,
                         readOnly: true,
@@ -363,20 +431,31 @@ export function FileViewer(h: H, m: AppModel) {
     path &&
       !m.fileLoading &&
       !m.fileError &&
-      h.div
-        .class('rw-status')
-        .children(
-          h.span(
-            m.media ||
-              ({ javascript: 'JavaScript', typescript: 'TypeScript' }[
-                language ?? ''
-              ] ??
-                language ??
-                'Plain text')
-          ),
-          !m.media && h.span(m.content.split('\n').length + ' lines'),
-          h.span.class('grow'),
-          h.span('Read only')
-        )
+      h.div.class('rw-status').children(
+        h.span(
+          m.media ||
+            ({ javascript: 'JavaScript', typescript: 'TypeScript' }[
+              language ?? ''
+            ] ??
+              language ??
+              'Plain text')
+        ),
+        !m.media && h.span(content.split('\n').length + ' lines'),
+        h.span.class('grow'),
+        selected && packed && !m.media
+          ? h.span
+              .class('rw-sent')
+              .attr('data-outline', sent === null ? undefined : 'true')
+              .children(
+                sent === null
+                  ? 'Sent in full · ~' + fmt(packed.tokens) + ' tokens'
+                  : 'Sent as outline · ~' +
+                      fmt(packed.tokens) +
+                      ' of ~' +
+                      fmt(packed.originalTokens) +
+                      ' tokens'
+              )
+          : h.span(selected ? 'In context' : 'Not in context')
+      )
   );
 }

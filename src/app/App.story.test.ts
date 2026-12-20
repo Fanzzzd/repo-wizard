@@ -1219,12 +1219,12 @@ describe('Closed-loop harness', () => {
         .toHaveCount(1);
       scene.expect(Locator.attr('data-harness-note', 'true')).toHaveCount(1);
       scene
-        .expect(Locator.text('Context will be selected automatically'))
+        .expect(Locator.text('Context is picked automatically'))
         .toHaveCount(1);
       scene.expect(Locator.className('rw-context')).toHaveCount(0);
       scene
         .expect(Locator.className('rw-automatic'))
-        .toHaveText(/saved for other tasks/);
+        .toHaveText(/stay selected for other tasks/);
       scene
         .expect(
           Locator.and(
@@ -2020,7 +2020,7 @@ describe('Task, Compare and Review interactions', () => {
         yield* play.click(button('Add jitter to 503 backoff'));
         yield* play.expect(button('Files (2)')).toExist();
         yield* play.expect(button('Open Patch Arena')).toBeAbsent();
-        yield* play.click(button('New'));
+        yield* play.click(button('New thread'));
         yield* play.expect(button('Files (0)')).toExist();
         yield* play.click(button('Retry webhook on 504'));
         yield* play.expect(button('Files (3)')).toExist();
@@ -2554,10 +2554,14 @@ describe('Task, Compare and Review interactions', () => {
       .map(x => x.title)
       .join(' ');
     expect(actions).not.toMatch(
-      /launcher|Terminal|Probe|Set up agents|Open repository|Grimoire|Cauldron|Patch Arena|Spellbook|Tarot|Wizard Duel/
+      /launcher|Terminal|Probe|Connect |Run check|Set up agents|Open repository|Grimoire|Cauldron|Spellbook|Tarot|Wizard Duel/
     );
+    // The view is named like its header tab, and "compare" still finds it.
     expect(paletteItems({ ...m, paletteQuery: 'arena' })[0].title).toBe(
-      'Compare'
+      'Patch Arena'
+    );
+    expect(paletteItems({ ...m, paletteQuery: 'compare' })[0].title).toBe(
+      'Patch Arena'
     );
     expect(paletteItems({ ...m, paletteQuery: 'tarot' })[0].title).toBe(
       'Repository signals'
@@ -2586,4 +2590,228 @@ describe('Task, Compare and Review interactions', () => {
     expect(picked.submittedComparison?.selectedWinners).toHaveLength(2);
     expect(picked.arenaCompareModels).toBe(m.arenaCompareModels);
   });
+});
+
+describe('Flow clarity', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+  // The Workbench mounts its instructions field and three pane splitters.
+  const workbenchMounts = <
+    S extends { expectMount: (mount: ReturnType<typeof FocusCurrent>) => S },
+  >(
+    scene: S
+  ) =>
+    (
+      [
+        FocusCurrent({}),
+        ResizePane({ part: 'selection' }),
+        ResizePane({ part: 'explorer' }),
+        ResizePane({ part: 'threads' }),
+      ] as ReturnType<typeof FocusCurrent>[]
+    ).reduce((s, mount) => s.expectMount(mount), scene);
+
+  it.effect(
+    'offers Connect in place of a disabled run button on a cold start',
+    () =>
+      Effect.gen(function* () {
+        const claude = { ...native, id: 'claude', name: 'Claude Code' };
+        const cold = transition(
+          { ...initialModel(), rootPath: '/repo' },
+          M.Discovered({ agents: [claude] })
+        ).model;
+        const scene = yield* HtmlScene.make(Observatory, {});
+        workbenchMounts(scene.given(cold))
+          .expect(Locator.text('Connect Claude Code'))
+          .toHaveCount(1);
+        scene
+          .expect(Locator.className('rw-run-hint'))
+          .toHaveText(/Starts Claude Code locally to list models\./);
+        scene.expect(Locator.text('Run 2 agents')).toHaveCount(0);
+        // Prompt attachments are labeled chips, and the reply format has a name.
+        scene.expect(Locator.className('rw-chip')).toHaveCount(4);
+        scene.expect(Locator.className('rw-format')).toHaveText(/Format/);
+
+        const pressed = transition(cold, M.ConnectAgents()).model;
+        const bound = transition(
+          pressed,
+          M.Probed({ id: 'claude', version: pressed.workspaceVersion, probe })
+        ).model;
+        const connected = yield* HtmlScene.make(Observatory, {});
+        workbenchMounts(connected.given(bound))
+          .expect(Locator.text('Connect Claude Code'))
+          .toHaveCount(0);
+        connected
+          .expect(Locator.className('rw-run-hint'))
+          .toHaveText(/Write task instructions to run\./);
+        connected.expect(Locator.text('Run 2 agents')).toHaveCount(1);
+
+        const none = yield* HtmlScene.make(Observatory, {});
+        workbenchMounts(
+          none.given(
+            transition(
+              { ...initialModel(), rootPath: '/repo' },
+              M.Discovered({ agents: [{ ...claude, available: false }] })
+            ).model
+          )
+        )
+          .expect(Locator.text('Set up an agent'))
+          .toHaveCount(1);
+        none
+          .expect(Locator.className('rw-run-hint'))
+          .toHaveText(/No ACP agent found on this machine\./);
+      })
+  );
+
+  it.effect('reserves the green check state for a pass on applied files', () =>
+    Effect.gen(function* () {
+      const { createDemoWorkspacePatch } = yield* Effect.promise(
+        () => import('#lib/demo_workspace')
+      );
+      const base = transition(
+        initialModel(),
+        M.DemoWorkspaceLoaded({
+          patch: createDemoWorkspacePatch({ view: 'review' }),
+        })
+      ).model;
+      const session = base.review!;
+      const change = session.changes.find(c => c.id === session.activeId)!;
+      const operation = change.operation;
+      if (operation.type !== 'modify') throw Error('Expected a modify');
+      const original = new Map(session.originals).get(change.id)!;
+      const ran = (
+        state: 'passed' | 'failed' | 'unknown',
+        exitCode: number | null,
+        appliedIds: string[]
+      ) => ({ command: 'pnpm test', token: 'c1', state, exitCode, appliedIds });
+      const cases = [
+        {
+          check: ran('passed', 0, []),
+          applied: false,
+          green: 0,
+          text: /Check passed before applying · pnpm test · 0 of 3 files applied/,
+        },
+        {
+          check: ran('passed', 0, [change.id]),
+          applied: true,
+          green: 1,
+          text: /Check passed · pnpm test · 1 of 3 files applied/,
+        },
+        {
+          check: ran('failed', 1, [change.id]),
+          applied: true,
+          green: 0,
+          text: /Check failed \(exit 1\) · pnpm test · 1 of 3 files applied/,
+        },
+        {
+          check: ran('passed', 0, []),
+          applied: true,
+          green: 0,
+          text: /Files changed since the check passed · Run it again/,
+        },
+        {
+          check: ran('unknown', null, []),
+          applied: false,
+          green: 0,
+          text: /Check ended without an exit code · pnpm test/,
+        },
+      ];
+      for (const item of cases) {
+        const scene = yield* HtmlScene.make(Observatory, {});
+        scene
+          .given({
+            ...base,
+            rootPath: '/repo',
+            verifyCmd: 'pnpm test',
+            rightRailOpen: false,
+            review: {
+              ...session,
+              check: item.check,
+              changes: session.changes.map(c =>
+                c.id === change.id && item.applied
+                  ? { ...c, status: 'applied' as const }
+                  : c
+              ),
+            },
+          })
+          .expectMount(ResizePane({ part: 'threads' }))
+          .expectMount(FocusCurrent({}))
+          .expectMount(
+            AttachMonacoDiff({
+              purpose: 'review',
+              documentKey: JSON.stringify([session.backupId, change.id]),
+              originalAriaLabel: 'Snapshot · ' + operation.filePath,
+              modifiedAriaLabel:
+                (item.applied ? 'Applied' : 'Selected') +
+                ' · ' +
+                change.sourceModel +
+                ' · ' +
+                operation.filePath,
+              original,
+              modified: operation.content,
+              language: 'javascript',
+              renderSideBySide: true,
+              dark: false,
+            })
+          )
+          .expect(Locator.className('rw-check-line'))
+          .toHaveText(item.text);
+        scene
+          .expect(
+            Locator.and(
+              Locator.className('rw-verified'),
+              Locator.attr('data-state', 'verified')
+            )
+          )
+          .toHaveCount(item.green);
+        scene.expect(Locator.text('Run again')).toHaveCount(1);
+      }
+    })
+  );
+
+  it.effect(
+    'states each pick on its Arena tab and never claims a check in the sample',
+    () =>
+      Effect.gen(function* () {
+        yield* Effect.promise(() => import('#lib/demo_workspace'));
+        const play = yield* HtmlPlay.make(App, {});
+        const button = (name: string) => HtmlLocator.role('button', { name });
+        const tick = () =>
+          Effect.promise(
+            () => new Promise<void>(resolve => setTimeout(resolve, 25))
+          );
+        const pick = (picked: boolean) =>
+          Locator.and(
+            Locator.className('rw-pick'),
+            Locator.attr('data-picked', String(picked))
+          );
+        yield* play.click(button('Try sample comparison'));
+        yield* tick();
+        yield* play.expect(pick(true)).toBeAbsent();
+        yield* play
+          .expect(Locator.text('Pick a version for at least one file'))
+          .toExist();
+        yield* play.click(button('Use A'));
+        yield* play
+          .expect(button('src/deliver.js · Different · Using A'))
+          .toExist();
+        // The picked tab shows what that version changes in the file.
+        yield* play.expect(pick(true)).toExist();
+        yield* play.click(
+          button('test/deliver.test.js · Different · Unchosen')
+        );
+        yield* play.click(button('Use B'));
+        yield* play.click(button('src/retry.js · Identical · Unchosen'));
+        yield* play.click(button('Use shared version'));
+        yield* play.expect(pick(false)).toBeAbsent();
+        yield* play.click(button('Review 3 files'));
+        yield* tick();
+        yield* play
+          .expect(Locator.text('No checks run · Checks run in the desktop app'))
+          .toExist();
+        yield* play.expect(Locator.className('rw-verified')).toBeAbsent();
+        yield* play.expect(button('Run check')).toExist();
+      }).pipe(Effect.provide(TestHost.layer()))
+  );
 });

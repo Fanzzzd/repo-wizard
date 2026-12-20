@@ -18,6 +18,7 @@ import {
   bindDuel,
   contestant,
   comparisonFiles,
+  defaultAgentId,
   duplicateTargets,
   harnessArmed,
   isIdle,
@@ -156,6 +157,42 @@ export function updateTurn(t: Transition, msg: AppMessage, confirmed = false) {
       );
       break;
     }
+    case 'ConnectAgents': {
+      // One explicit press starts every agent the current mode needs. In
+      // Compare it also gives each empty slot the default agent, so the
+      // probe result can bind a distinct model per slot.
+      if (isDemoPath(rootPath)) break;
+      if (busy) return fail('Wait for the current turn to finish.');
+      const base = defaultAgentId(m);
+      if (!base) {
+        send(M.OpenModal({ modal: 'acp' }));
+        break;
+      }
+      if (m.taskMode !== 'compare') {
+        if (base !== m.selectedAgentId)
+          patch({
+            selectedAgentId: base,
+            selectedModelId: pickDefaultModelId(getProbe(m, base)),
+          });
+        if (!getProbe(m, base)?.ok) send(M.ProbeAcp({ id: base }));
+        break;
+      }
+      patch({
+        selectedAgentId: m.selectedAgentId || base,
+        contestants: contestants.map(c =>
+          agentConfig(m, c.acpAgentId)
+            ? c
+            : { ...c, acpAgentId: base, acpModelId: '' }
+        ),
+      });
+      for (const id of new Set(t.model.contestants.map(c => c.acpAgentId))) {
+        const probe = getProbe(m, id);
+        if (probe?.ok)
+          patch({ contestants: bindDuel(t.model.contestants, id, probe) });
+        else send(M.ProbeAcp({ id }));
+      }
+      break;
+    }
     case 'Probed': {
       if (!m.probing.includes(msg.id)) break;
       if (msg.version !== m.workspaceVersion) break;
@@ -258,7 +295,7 @@ export function updateTurn(t: Transition, msg: AppMessage, confirmed = false) {
         ) {
           if (!allAgents(m).some(a => getProbe(m, a.id)?.ok))
             send(M.OpenModal({ modal: 'acp' }));
-          return fail('Probe and bind an ACP provider for each agent.');
+          return fail('Connect an agent for each slot first.');
         }
         if (
           new Set(

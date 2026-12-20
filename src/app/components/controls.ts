@@ -16,6 +16,27 @@ export const modKey = (suffix: string) =>
 export const icon = (h: H, node: IconNode, size = 16) =>
   Icon(h, node, { size, strokeWidth: 1.75 });
 export const key = (h: H, label: string) => Kbd(h).children(label);
+export const outlineHelp =
+  'Outline sends signatures only, without function bodies.';
+/** How one selected file reaches the agent. Only the other mode acts, so
+ *  pressing the current one cannot flip it. */
+export const sendMode = (h: H, path: string, outline: boolean) =>
+  h.div
+    .class('rw-segments rw-mode')
+    .attrs({ role: 'group', 'aria-label': 'Sent to the agent as' })
+    .children(
+      ([false, true] as const).map(lite => {
+        const segment = h.button.attrs({
+          'aria-pressed': lite === outline ? 'true' : 'false',
+          title: lite ? outlineHelp : 'Send the whole file.',
+        });
+        return (
+          lite === outline
+            ? segment
+            : segment.on('click', M.ToggleSkeleton({ path }))
+        ).children(lite ? 'Outline' : 'Full');
+      })
+    );
 export const button = (
   h: H,
   label: string,

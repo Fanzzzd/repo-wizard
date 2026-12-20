@@ -196,7 +196,7 @@ export function initialModel(): AppModel {
 }
 export const basename = (path: string) =>
   path.split(/[\\/]/).filter(Boolean).pop() ?? path;
-export const relative = (m: AppModel, path: string) =>
+export const relative = (m: Pick<AppModel, 'rootPath'>, path: string) =>
   (m.rootPath && path.startsWith(m.rootPath)
     ? path.slice(m.rootPath.length).replace(/^[\\/]/, '')
     : path
@@ -283,6 +283,45 @@ export function getOperationTargetPath(op: ChangeOperation) {
 }
 export const telemetry = (op: ChangeOperation) =>
   op.type === 'modify' || op.type === 'rewrite' ? op.matchInfo : undefined;
+/** Lines added and removed between two versions, counted as a line multiset. */
+export function lineCounts(before: string, after: string) {
+  const old = before.split('\n'),
+    next = after.split('\n');
+  const counts = new Map<string, number>();
+  for (const line of old) counts.set(line, (counts.get(line) ?? 0) + 1);
+  let matches = 0;
+  for (const line of next) {
+    const n = counts.get(line) ?? 0;
+    if (n) {
+      matches++;
+      counts.set(line, n - 1);
+    }
+  }
+  return {
+    addedLines: next.length - matches,
+    removedLines: old.length - matches,
+  };
+}
+/** What one proposal adds to and removes from one file. Patch telemetry when
+ * the engine reported it, else a count against the file selected in full.
+ * Unknown stays unknown: no original, no number. */
+export function fileDelta(
+  m: Pick<AppModel, 'context' | 'rootPath'>,
+  op: ChangeOperation
+) {
+  const info = telemetry(op);
+  if (info)
+    return { addedLines: info.addedLines, removedLines: info.removedLines };
+  if (op.type === 'move') return undefined;
+  const path = relative(m, op.filePath);
+  const file = m.context.find(f => f.path === path && !f.isSkeleton);
+  if (!file) return undefined;
+  const delta = lineCounts(
+    file.content,
+    op.type === 'delete' ? '' : op.content
+  );
+  return delta.addedLines || delta.removedLines ? delta : undefined;
+}
 export const proposal = (op: ChangeOperation) =>
   op.type === 'delete'
     ? ''
@@ -391,6 +430,163 @@ export function canRunTask(m: AppModel) {
     agentsReady(m) &&
     (harnessArmed(m) || (!m.contextBusy && !m.contextPending))
   );
+}
+const checkMark = (token: string) => '__RW_CHECK_' + token + '_';
+/**
+ * The terminal reports no exit code, so a Review check prints its own. `sh`
+ * keeps the line valid in every Unix login shell, and the typed echo never
+ * matches because it still holds `$?` where the result holds digits.
+ */
+export const wrapCheckCommand = (command: string, token: string) =>
+  "sh -c '" +
+  command.replaceAll("'", "'\\''") +
+  '; echo ' +
+  checkMark(token) +
+  "$?__'; exit";
+export function readCheckExit(output: string, token: string) {
+  const match = new RegExp(checkMark(token) + '(\\d+)__').exec(output);
+  return match ? Number(match[1]) : null;
+}
+export const cleanCheckOutput = (
+  output: string,
+  check: { command: string; token: string }
+) =>
+  output
+    .replace(wrapCheckCommand(check.command, check.token), check.command)
+    .replace(new RegExp('\\r?\\n?' + checkMark(check.token) + '\\d+__'), '');
+export const appliedIds = (s: ReviewSessionState) =>
+  s.changes.filter(c => c.status === 'applied').map(c => c.id);
+/**
+ * A check result in words. With nothing applied the command ran on the
+ * unpatched files, so the result says nothing about the patch yet.
+ */
+export const checkVerdict = (exitCode: number | null, applied: number) =>
+  (exitCode === 0 ? 'Check passed' : 'Check failed (exit ' + exitCode + ')') +
+  (applied ? '' : ' before applying');
+/**
+ * The check as the footer may state it. A result is stale once the applied
+ * set differs from the one it ran against, and a run whose terminal is gone
+ * without an exit code is unknown, never passed.
+ */
+export function reviewCheckStatus(
+  s: ReviewSessionState,
+  terminalBusy: boolean
+) {
+  const check = s.check;
+  if (!check) return null;
+  const state =
+    check.state === 'running' && !terminalBusy ? 'unknown' : check.state;
+  const now = appliedIds(s);
+  return {
+    ...check,
+    state,
+    stale:
+      state !== 'running' &&
+      (now.length !== check.appliedIds.length ||
+        now.some(id => !check.appliedIds.includes(id))),
+    applied: check.appliedIds.length,
+    total: s.changes.length,
+  };
+}
+export type RunReadiness = {
+  kind:
+    | 'ready'
+    | 'detecting'
+    | 'none'
+    | 'connect'
+    | 'connecting'
+    | 'failed'
+    | 'models'
+    | 'instructions'
+    | 'context';
+  /** Agents that one Connect press will start or bind. */
+  targets: readonly string[];
+  /** Label for the primary button while the run itself is blocked. */
+  label: string;
+  /** One line that names the blocker. Empty when the task can run. */
+  hint: string;
+};
+const firstAgent = (m: AppModel) => {
+  const available = allAgents(m).filter(a => a.available);
+  return available.find(isNativeFastAgent) ?? available[0];
+};
+/** The agent a Connect press falls back to when a slot has none. */
+export const defaultAgentId = (m: AppModel) =>
+  agentConfig(m, m.selectedAgentId)
+    ? m.selectedAgentId
+    : (firstAgent(m)?.id ?? '');
+/**
+ * Why the current task cannot run yet, and the one action that unblocks it.
+ * Opening a folder never starts an agent, so an unprobed agent is the normal
+ * first state: the run button then connects instead of sitting disabled.
+ */
+export function runReadiness(m: AppModel): RunReadiness {
+  const compare = m.taskMode === 'compare';
+  const base = defaultAgentId(m);
+  const usable = (id: string) => !!agentConfig(m, id);
+  const targets = unique(
+    compare
+      ? m.contestants.map(c => (usable(c.acpAgentId) ? c.acpAgentId : base))
+      : [base]
+  ).filter(Boolean);
+  const state = (kind: RunReadiness['kind'], label: string, hint: string) => ({
+    kind,
+    targets,
+    label,
+    hint,
+  });
+  if (!targets.length)
+    return m.discovering
+      ? state(
+          'detecting',
+          'Looking for agents…',
+          'Checking this machine for ACP agents.'
+        )
+      : state('none', 'Set up an agent', 'No ACP agent found on this machine.');
+  const name = (id: string) => agentConfig(m, id)?.name ?? id;
+  const pending = targets.filter(id => !getProbe(m, id)?.ok);
+  const unbound = compare && m.contestants.some(c => !usable(c.acpAgentId));
+  const subject = (ids: readonly string[]) => {
+    const text = ids.map(name).join(' + ');
+    return ids.length > 2 || text.length > 26 ? ids.length + ' agents' : text;
+  };
+  if (pending.some(id => m.probing.includes(id)))
+    return state(
+      'connecting',
+      'Connecting…',
+      'Starting ' + pending.map(name).join(' and ') + '.'
+    );
+  const failed = pending.filter(id => getProbe(m, id));
+  if (failed.length)
+    return state(
+      'failed',
+      'Retry ' + subject(pending),
+      getProbe(m, failed[0]!)?.error || name(failed[0]!) + ' did not respond.'
+    );
+  if (pending.length || unbound) {
+    const ids = pending.length ? pending : targets;
+    return state(
+      'connect',
+      'Connect ' + subject(ids),
+      'Starts ' +
+        (ids.length > 1
+          ? 'their local processes'
+          : name(ids[0]!) + ' locally') +
+        ' to list models.'
+    );
+  }
+  if (
+    compare &&
+    new Set(
+      m.contestants.map(c => JSON.stringify([c.acpAgentId, c.acpModelId]))
+    ).size < m.contestants.length
+  )
+    return state('models', '', 'Pick a different model for each agent.');
+  if (!m.instructions.trim())
+    return state('instructions', '', 'Write task instructions to run.');
+  if (!harnessArmed(m) && (m.contextBusy || m.contextPending))
+    return state('context', '', 'Reading the selected files…');
+  return state('ready', '', '');
 }
 export const isIdle = (m: AppModel) =>
   !m.runs.length &&

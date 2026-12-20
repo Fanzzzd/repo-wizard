@@ -45,6 +45,10 @@ import {
   telemetry,
   toggle,
   unique,
+  appliedIds,
+  checkVerdict,
+  cleanCheckOutput,
+  readCheckExit,
 } from './domain';
 import * as cmd from './commands';
 import * as review from './review';
@@ -1256,18 +1260,120 @@ function update(t: Transition, msg: AppMessage, confirmed = false): void {
       });
       break;
     }
+    case 'ToggleExtra': {
+      // One press attaches or detaches a dynamic context block. The modal
+      // stays closed: configuring it is a separate, optional step.
+      const type = (
+        {
+          tree: 'file-tree',
+          git: 'git-diff',
+          terminal: 'terminal-command',
+        } as const
+      )[msg.kind];
+      if (isDemoPath(rootPath) && msg.kind !== 'tree')
+        return warn('Open a repository in the desktop app to attach this.');
+      const existing = m.metaPrompts.filter(p => p.magicType === type);
+      const on = existing.filter(p => m.enabledMetaPromptIds.includes(p.id));
+      if (on.length) {
+        patch({
+          enabledMetaPromptIds: m.enabledMetaPromptIds.filter(
+            id => !on.some(p => p.id === id)
+          ),
+        });
+        break;
+      }
+      if (msg.kind === 'terminal' && !m.terminalOutput) {
+        // Nothing captured yet: the terminal is where output comes from.
+        patch({ modal: 'terminal' });
+        break;
+      }
+      if (existing[0])
+        patch({
+          enabledMetaPromptIds: [...m.enabledMetaPromptIds, existing[0].id],
+        });
+      else {
+        send(M.AddMeta({ kind: msg.kind }));
+        patch({ modal: m.modal });
+      }
+      break;
+    }
     case 'RunTerminal':
       if (!m.terminalBusy && rootPath && m.terminalCommand.trim()) {
         patch({ terminalBusy: true, terminalOutput: '' });
         issue(cmd.RunTerminal.make({ rootPath, command: m.terminalCommand }));
       }
       break;
-    case 'TerminalChunk':
+    case 'RunReviewCheck': {
+      if (!session) break;
+      if (isDemoPath(rootPath))
+        return warn('Checks run in the desktop app. Nothing ran here.');
+      if (m.terminalBusy || m.reviewBusy)
+        return warn('Wait for the current operation to finish.');
+      const command = (m.verifyCmd ?? '').trim();
+      if (!command) {
+        // No detected check: the terminal lets the user run their own.
+        patch({ modal: 'terminal' });
+        break;
+      }
+      const token = 'c' + serial;
       patch({
-        terminalOutput: m.terminalOutput + msg.text,
-        terminalBusy: !msg.done,
+        terminalCommand: command,
+        terminalBusy: true,
+        terminalOutput: '',
+        review: {
+          ...session,
+          check: {
+            command,
+            token,
+            state: 'running',
+            exitCode: null,
+            appliedIds: appliedIds(session),
+          },
+        },
       });
+      issue(cmd.RunTerminal.make({ rootPath, command, checkToken: token }));
       break;
+    }
+    case 'TerminalChunk': {
+      const output = m.terminalOutput + msg.text;
+      const check = session?.check;
+      if (session && check?.state === 'running') {
+        // Pass or fail is claimed only from the exit code the shell printed.
+        // A session that ends without it stays unknown.
+        const exit = readCheckExit(output, check.token);
+        if (exit !== null || msg.done) {
+          patch({
+            review: {
+              ...session,
+              check: {
+                ...check,
+                state:
+                  exit === null ? 'unknown' : exit === 0 ? 'passed' : 'failed',
+                exitCode: exit,
+              },
+            },
+          });
+          if (exit !== null)
+            notice(
+              checkVerdict(exit, check.appliedIds.length) +
+                ' · ' +
+                check.command,
+              exit !== 0
+                ? 'error'
+                : check.appliedIds.length
+                  ? 'success'
+                  : 'info'
+            );
+        }
+        patch({
+          terminalOutput: cleanCheckOutput(output, check),
+          terminalBusy: !msg.done,
+        });
+        break;
+      }
+      patch({ terminalOutput: output, terminalBusy: !msg.done });
+      break;
+    }
     case 'TerminalSend':
       issue(cmd.TerminalInput.make({ text: m.terminalInput }));
       patch({ terminalInput: '' });
@@ -1420,6 +1526,8 @@ function update(t: Transition, msg: AppMessage, confirmed = false): void {
     case 'ResetAllChanges':
     case 'FinishReview': {
       if (!session || m.reviewBusy) break;
+      if (session.check?.state === 'running' && m.terminalBusy)
+        return warn('Wait for the check to finish, or stop it in Terminal.');
       if (!confirmed && msg._tag === 'ApplyAllChanges')
         return patch({ confirmation: Confirmation.ApplyRemaining() });
       if (!confirmed && msg._tag === 'ResetAllChanges')
@@ -1447,7 +1555,14 @@ function update(t: Transition, msg: AppMessage, confirmed = false): void {
     case 'ReviewUpdated': {
       if (!session || !m.reviewBusy || msg.review.backupId !== session.backupId)
         break;
-      patch({ review: msg.review, reviewBusy: false });
+      // The file commands carry the session they started with. Keep the check
+      // recorded since then: its staleness is derived from the applied set.
+      patch({
+        review: session.check
+          ? { ...msg.review, check: session.check }
+          : msg.review,
+        reviewBusy: false,
+      });
       const delta =
         reviewCounts(msg.review).applied - reviewCounts(session).applied;
       if (msg.review.error) notice(msg.review.error, 'error');

@@ -151,12 +151,14 @@ export function ThreadSidebar(h: H, m: AppModel) {
   if (m.threads.some(s => s.archived) || mode === 'archived')
     filters.push('archived');
   if (mode === 'all') filters.push('all');
+  const current = m.worktrees.find(w => w.path === m.rootPath);
   const unused = m.worktrees.filter(
     w =>
       !w.isBare &&
       !w.prunable &&
       !m.threads.some(s => s.worktreePath === w.path)
   );
+  const idleTrees = !query && mode === 'active' ? unused : [];
   return h.aside
     .class('rw-threads')
     .attr('aria-label', 'Threads')
@@ -167,15 +169,10 @@ export function ThreadSidebar(h: H, m: AppModel) {
         .children(
           !leftDrawer(m) && h.strong('Threads'),
           h.span.class('grow'),
-          button(h, 'New', M.NewThread(), Plus).attr(
+          button(h, 'New thread', M.NewThread(), Plus).attr(
             'title',
-            'New thread on this worktree'
-          ),
-          iconButton(
-            h,
-            'New worktree thread',
-            M.OpenModal({ modal: 'worktree' }),
-            GitFork
+            'New thread on the current worktree' +
+              (current?.branch ? ' (' + current.branch + ')' : '')
           )
         ),
       h.div
@@ -213,23 +210,35 @@ export function ThreadSidebar(h: H, m: AppModel) {
                 X
               )
           ),
-      h.div
-        .class('rw-thread-group')
-        .children(
-          icon(h, FolderGit2, 15),
-          h.strong
-            .class('truncate grow')
-            .children(sample ? 'outbox' : basename(projectPath(m))),
-          h.small(
+      h.div.class('rw-thread-group').children(
+        icon(h, FolderGit2, 15),
+        h.strong
+          .class('truncate grow')
+          .children(sample ? 'outbox' : basename(projectPath(m))),
+        button(
+          h,
+          'Worktree',
+          M.OpenModal({ modal: 'worktree' }),
+          GitFork
+        ).attrs({
+          'aria-label': 'New worktree thread',
+          title:
+            'New thread on its own branch and folder. ' +
             m.worktrees.length +
-              ' worktree' +
-              (m.worktrees.length === 1 ? '' : 's')
-          )
-        ),
+            (m.worktrees.length === 1 ? ' worktree' : ' worktrees') +
+            ' in this repository.',
+        })
+      ),
       h.div.class('rw-thread-list thin-scrollbar').children(
         !groups.length &&
           !disclosure &&
-          h.p(query ? 'No matching threads' : 'No threads in this view'),
+          h.p(
+            query
+              ? 'No matching threads'
+              : mode === 'active'
+                ? 'No active threads. New thread starts one on this worktree.'
+                : 'No ' + mode + ' threads.'
+          ),
         groups.map(({ title, items }) =>
           h.div.key(title || mode).children(
             title && h.h3.class('rw-thread-label').children(title),
@@ -246,16 +255,29 @@ export function ThreadSidebar(h: H, m: AppModel) {
               'Settled (' + lists.settled.length + ')'
             ),
         disclosure && expanded && lists.settled.map(s => threadRow(h, m, s)),
-        !query &&
-          mode === 'active' &&
-          unused.map(w =>
-            button(
-              h,
-              w.branch || w.head.slice(0, 8),
-              M.NewThreadInWorktree({ worktreePath: w.path }),
-              Plus
-            ).attr('title', 'Start a thread in ' + w.path)
-          )
+        idleTrees.length > 0 &&
+          h.h3
+            .class('rw-thread-label')
+            .attr('title', 'Git worktrees that have no thread yet')
+            .children('Worktrees without a thread'),
+        idleTrees.map(w =>
+          h.button
+            .key(w.path)
+            .class('rw-worktree-start')
+            .attrs({
+              title: 'Start a thread in ' + w.path,
+              'aria-label':
+                'Start a thread on ' + (w.branch || w.head.slice(0, 8)),
+            })
+            .on('click', M.NewThreadInWorktree({ worktreePath: w.path }))
+            .children(
+              icon(h, GitBranch, 12),
+              h.span
+                .class('truncate grow')
+                .children(w.branch || w.head.slice(0, 8)),
+              icon(h, Plus, 13)
+            )
+        )
       ),
       !sample &&
         h.div

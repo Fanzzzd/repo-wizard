@@ -17,6 +17,7 @@ import {
   idle,
   initialModel,
   isIdle,
+  lineCounts,
   reviewCounts,
   telemetry,
 } from './domain';
@@ -304,20 +305,12 @@ function outcome(
         continue;
       }
       if (op.type === 'move') continue;
-      const before = (originals.get(c.id) ?? '').split('\n'),
-        after = (op.type === 'delete' ? '' : op.content).split('\n');
-      const counts = new Map<string, number>();
-      for (const line of before) counts.set(line, (counts.get(line) ?? 0) + 1);
-      let matches = 0;
-      for (const line of after) {
-        const n = counts.get(line) ?? 0;
-        if (n) {
-          matches++;
-          counts.set(line, n - 1);
-        }
-      }
-      addedLines += after.length - matches;
-      removedLines += before.length - matches;
+      const delta = lineCounts(
+        originals.get(c.id) ?? '',
+        op.type === 'delete' ? '' : op.content
+      );
+      addedLines += delta.addedLines;
+      removedLines += delta.removedLines;
     }
   }
   const summary =

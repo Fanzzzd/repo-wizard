@@ -1,17 +1,31 @@
 import { fileIcon } from './FileIcon';
-import { Check, Undo2, Columns2, Info, Ellipsis, TriangleAlert } from 'lucide';
+import {
+  Check,
+  Undo2,
+  Columns2,
+  Info,
+  Ellipsis,
+  TriangleAlert,
+  Play,
+  SquareTerminal,
+} from 'lucide';
 import { isDemoPath } from '#lib/demo_sentinel';
 import { AttachMonacoDiff } from '#lib/monaco_mount';
 import { getLanguageForFilePath } from '#lib/language_service';
 import { M, type H, type AppModel } from '../types';
 import {
+  checkVerdict,
   getOperationTargetPath,
+  lineCounts,
   telemetry,
   reviewCounts,
+  reviewCheckStatus,
 } from '../state/domain';
 import {
   ReviewNavigator,
   compactCode,
+  deltaMark,
+  fileCountLabel,
   filesButton,
   railHidden,
   originalTask,
@@ -19,6 +33,54 @@ import {
 } from './ChangeNavigator';
 import { button, icon, popover } from './controls';
 
+/**
+ * States a Review check exactly as it ran: the command, the exit code when
+ * one was read, and how many files were applied. Green is reserved for a
+ * parsed exit code 0 on the current applied set.
+ */
+function checkStatus(
+  h: H,
+  check: NonNullable<ReturnType<typeof reviewCheckStatus>>
+) {
+  const scope =
+    ' · ' + check.applied + ' of ' + fileCountLabel(check.total) + ' applied';
+  if (check.state === 'running')
+    return h.span
+      .class('rw-checks')
+      .attr('role', 'status')
+      .children('Running ' + check.command + '…');
+  if (check.state === 'unknown')
+    return h.span
+      .class('rw-checks')
+      .attr('data-state', 'unknown')
+      .children('Check ended without an exit code · ' + check.command);
+  const passed = check.state === 'passed';
+  if (check.stale)
+    return h.span
+      .class('rw-checks')
+      .attr('data-state', 'stale')
+      .children(
+        'Files changed since the check ' +
+          (passed ? 'passed' : 'failed') +
+          ' · Run it again'
+      );
+  const text =
+    checkVerdict(check.exitCode, check.applied) + ' · ' + check.command + scope;
+  // Nothing applied: the command ran on the unpatched files. That result is
+  // a baseline and never earns the green state.
+  if (!check.applied)
+    return h.span
+      .class('rw-checks')
+      .attrs({
+        'data-state': 'baseline',
+        title: 'No file was applied when this ran. Apply, then run it again.',
+      })
+      .children(text);
+  return h.span
+    .class('rw-verified')
+    .attr('data-state', passed ? 'verified' : 'failed')
+    .children(text);
+}
 export function DiffReviewView(h: H, m: AppModel) {
   const s = m.review,
     change = s?.changes.find(c => c.id === s.activeId),
@@ -29,7 +91,9 @@ export function DiffReviewView(h: H, m: AppModel) {
     path = getOperationTargetPath(op),
     info = telemetry(op),
     counts = reviewCounts(s),
-    v = s.harnessVerification;
+    v = s.harnessVerification,
+    check = reviewCheckStatus(s, m.terminalBusy),
+    command = (m.verifyCmd ?? '').trim();
   const modified =
     op.type === 'move' ? original : op.type === 'delete' ? '' : op.content;
   const applied = change.status === 'applied',
@@ -99,7 +163,8 @@ export function DiffReviewView(h: H, m: AppModel) {
         h.div
           .class('rw-path')
           .children(
-            filesButton(h, s.changes.length),
+            (hidden || s.changes.length > 4) &&
+              filesButton(h, s.changes.length),
             !compact && fileIcon(h, path),
             h.strong.class('truncate grow').attr('title', path).children(path),
             h.span
@@ -151,7 +216,13 @@ export function DiffReviewView(h: H, m: AppModel) {
               .class('truncate')
               .attr('title', source)
               .children(status, source ? ' · ' + (letter || source) : ''),
-            info && h.span('+' + info.addedLines + ' −' + info.removedLines)
+            deltaMark(
+              h,
+              info ??
+                (op.type === 'move'
+                  ? undefined
+                  : lineCounts(original, modified))
+            )
           )
         ),
         h.div
@@ -175,21 +246,67 @@ export function DiffReviewView(h: H, m: AppModel) {
       h.footer.class('rw-change-footer').children(
         h.div.class('rw-rail-actions').children(more),
         h.div.class('rw-decision').children(
-          v
-            ? h.span
-                .class('rw-verified')
-                .attr('data-state', v.verified ? 'verified' : 'failure-summary')
-                .children(
-                  v.verified
-                    ? 'Candidate passed ' + v.verifyCmd
-                    : 'Candidate failed ' + v.verifyCmd,
-                  counts.applied && counts.applied < s.changes.length
-                    ? ' · Check covered the full candidate. Current files may differ.'
-                    : ''
-                )
-            : h.span
-                .class('rw-checks')
-                .children('No checks run · Test the combined changes'),
+          h.div.class('rw-check-line').children(
+            check
+              ? checkStatus(h, check)
+              : v
+                ? h.span
+                    .class('rw-verified')
+                    .attr(
+                      'data-state',
+                      v.verified ? 'verified' : 'failure-summary'
+                    )
+                    .children(
+                      v.verified
+                        ? 'Candidate passed ' + v.verifyCmd
+                        : 'Candidate failed ' + v.verifyCmd,
+                      counts.applied && counts.applied < s.changes.length
+                        ? ' · Check covered the full candidate. Current files may differ.'
+                        : ''
+                    )
+                : h.span
+                    .class('rw-checks')
+                    .children(
+                      sample
+                        ? 'No checks run · Checks run in the desktop app'
+                        : 'No checks run'
+                    ),
+            check &&
+              !sample &&
+              button(
+                h,
+                'Output',
+                M.OpenModal({ modal: 'terminal' }),
+                SquareTerminal,
+                'ghost'
+              ).attr('title', 'Open the check output in Terminal'),
+            check?.state !== 'running' &&
+              button(
+                h,
+                !sample && !command
+                  ? 'Open Terminal'
+                  : check
+                    ? 'Run again'
+                    : 'Run check',
+                M.RunReviewCheck(),
+                !sample && !command ? SquareTerminal : Play,
+                'outline',
+                sample || m.terminalBusy || m.reviewBusy
+              ).attr(
+                'title',
+                sample
+                  ? 'Desktop only. The sample runs in memory.'
+                  : command
+                    ? 'Runs ' +
+                      command +
+                      ' against your files as they are now: ' +
+                      counts.applied +
+                      ' of ' +
+                      s.changes.length +
+                      ' applied.'
+                    : 'No check command detected. Run your own in Terminal.'
+              )
+          ),
           button(
             h,
             'Finish review…',

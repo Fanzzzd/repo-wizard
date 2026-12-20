@@ -1,7 +1,7 @@
 import { isTauri } from '@tauri-apps/api/core';
-import { FolderOpen } from 'lucide';
+import { ArrowRight, FolderOpen } from 'lucide';
 import { M, type AppModel, type H } from '../types';
-import { basename } from '../state/domain';
+import { allAgents, basename } from '../state/domain';
 import { button } from './controls';
 import { SourceMark } from './SourceMark';
 
@@ -9,6 +9,7 @@ export function Launchpad(h: H, m: AppModel) {
   const desktop = isTauri(),
     recent = desktop ? m.recentProjects.slice(0, 5) : [];
   const open = desktop ? M.OpenFolder() : M.LoadDemoWorkspace();
+  const found = allAgents(m).filter(a => a.available);
   return h.div.class('rw-start').children(
     h.div.class('rw-start-inner').children(
       h.section().children(
@@ -17,22 +18,17 @@ export function Launchpad(h: H, m: AppModel) {
           .attrs({ src: '/wand.svg', alt: '', width: '84', height: '84' }),
         h.h1('Repo Wizard'),
         h.p(
-          'Connect a local coding agent to your repository. Run a task, compare patches and review each change.'
+          'Give a local coding agent a task in your repository. Compare its patches file by file, then review and apply each change.'
         ),
         h.div
           .class('rw-actions')
           .children(
-            !desktop &&
-              h.a
-                .class('rw-sample-link')
-                .attr('href', '?demo=1')
-                .children('Open sample workspace'),
             button(
               h,
               desktop ? 'Open repository' : 'Try sample comparison',
               open,
-              desktop ? FolderOpen : undefined,
-              desktop ? 'brand' : 'outline',
+              desktop ? FolderOpen : ArrowRight,
+              'brand',
               m.loading
             ),
             desktop &&
@@ -45,11 +41,28 @@ export function Launchpad(h: H, m: AppModel) {
                 m.loading
               )
           ),
-        h.small(
-          desktop
-            ? 'Open a folder, then choose a trusted ACP provider.'
-            : 'Runs in memory. No provider needed.'
-        ),
+        h.small
+          .class('rw-start-note')
+          .attr('role', desktop ? 'status' : undefined)
+          .children(
+            !desktop
+              ? 'Runs in memory. No agent or account needed.'
+              : m.discovering
+                ? 'Looking for local ACP agents…'
+                : found.length
+                  ? 'Found ' +
+                    found.length +
+                    (found.length === 1
+                      ? ' local agent: '
+                      : ' local agents: ') +
+                    found
+                      .slice(0, 3)
+                      .map(a => a.name)
+                      .join(', ') +
+                    (found.length > 3 ? ' and more' : '') +
+                    '. Connect one after you open a repository.'
+                  : 'No local ACP agent found yet. Set up agents to add one.'
+          ),
         m.loading &&
           h.p
             .attr('role', 'status')
@@ -88,27 +101,40 @@ export function Launchpad(h: H, m: AppModel) {
             )
           )
       ),
-      h.table
-        .class('rw-example')
+      h.ol
+        .class('rw-flow')
+        .attr('aria-label', 'How a task runs')
         .children(
-          h.thead(
-            h.tr(h.th.attr('colspan', '2').children('Example selection'))
+          h.li(
+            h.strong('Write the task'),
+            h.span('Pick files as Full or Outline to fit the token budget.')
           ),
-          h.tbody(
-            ['deliver.js', 'deliver.test.js', 'retry.js'].map((file, i) =>
-              h.tr(
-                h.td(file),
-                h.td(
-                  h.span
-                    .class('rw-marks')
-                    .children(
-                      i === 2
-                        ? '= Identical'
-                        : [SourceMark(h, 'A', !i), SourceMark(h, 'B', i === 1)]
-                    )
+          h.li(
+            h.strong('Run one agent, or compare 2 to 4'),
+            h.span('Pick the better version of each file.'),
+            h.div
+              .class('rw-flow-picks')
+              .children(
+                ['deliver.js', 'deliver.test.js', 'retry.js'].map((file, i) =>
+                  h.div(
+                    h.code(file),
+                    h.span
+                      .class('rw-marks')
+                      .children(
+                        i === 2
+                          ? '= Identical'
+                          : [
+                              SourceMark(h, 'A', !i),
+                              SourceMark(h, 'B', i === 1),
+                            ]
+                      )
+                  )
                 )
               )
-            )
+          ),
+          h.li(
+            h.strong('Review, check, apply'),
+            h.span('Diff against a snapshot. Apply or revert file by file.')
           )
         )
     )

@@ -175,6 +175,30 @@
 .rw-checks {
   color: var(--muted-foreground);
 }
+.rw-check-line {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  min-width: 0;
+  gap: 4px 8px;
+  font-size: 13px;
+}
+.rw-check-line > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.rw-check-line button {
+  font-size: 12px;
+  --control-size: 28px;
+  gap: 5px;
+}
+.rw-check-line button svg {
+  width: 14px;
+  height: 14px;
+}
+.rw-verified[data-state='failed'] {
+  color: var(--destructive);
+}
 .rw-review .rw-decision > :first-child {
   margin-right: auto;
   flex: 1;

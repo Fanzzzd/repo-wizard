@@ -1,4 +1,4 @@
-import { Plus, X, ShieldCheck, Cpu } from 'lucide';
+import { Plus, X, ShieldCheck, Settings2 } from 'lucide';
 import { isDemoPath } from '#lib/demo_sentinel';
 import { M, type H, type AppModel, type ArenaContestantState } from '../types';
 import { allAgents, getProbe, isIdle } from '../state/domain';
@@ -39,10 +39,12 @@ export function AgentInputs(h: H, m: AppModel) {
                 {
                   id: '',
                   name: m.probing.includes(agent)
-                    ? 'Probing…'
+                    ? 'Connecting…'
                     : probe?.ok
                       ? 'Agent default'
-                      : 'Choose model',
+                      : agent
+                        ? 'Not connected'
+                        : 'Choose model',
                 },
               ]
             : []),
@@ -70,29 +72,19 @@ export function AgentInputs(h: H, m: AppModel) {
       .class('rw-agents')
       .children(SampleAgents(h, m), legacyResponses(h, m));
   return h.div.class('rw-agents').children(
-    h.div
-      .class('rw-line')
-      .children(
-        h.strong(compare ? 'Coding agents' : 'Coding agent'),
-        compare &&
-          m.contestants.length < 4 &&
-          button(h, 'Agent', M.AddContestant(), Plus, 'ghost', busy).attr(
-            'aria-label',
-            'Add agent'
-          ),
-        !compare &&
-          m.selectedAgentId &&
-          !getProbe(m)?.ok &&
-          button(
-            h,
-            m.probing.includes(m.selectedAgentId) ? 'Probing…' : 'Probe',
-            M.ProbeAcp({ id: m.selectedAgentId }),
-            undefined,
-            'outline',
-            busy || m.probing.includes(m.selectedAgentId)
-          ),
-        iconButton(h, 'Set up agents', M.OpenModal({ modal: 'acp' }), Cpu)
-      ),
+    h.div.class('rw-line').children(
+      h.strong(compare ? 'Coding agents' : 'Coding agent'),
+      compare &&
+        m.contestants.length < 4 &&
+        button(h, 'Agent', M.AddContestant(), Plus, 'ghost', busy).attr(
+          'aria-label',
+          'Add agent'
+        ),
+      button(h, 'Set up', M.OpenModal({ modal: 'acp' }), Settings2).attrs({
+        'aria-label': 'Set up agents',
+        title: 'Add, connect or remove local ACP agents',
+      })
+    ),
     compare
       ? h.div.class('rw-agent-slots').children(m.contestants.map(config))
       : config(),
@@ -107,7 +99,12 @@ function SampleAgents(h: H, m: AppModel) {
   if (!slots.length)
     return h.div
       .class('rw-sample-draft')
-      .children(h.strong('Coding agents'), h.p('Sample · In memory'));
+      .children(
+        h.strong('Coding agents'),
+        h.p(
+          'Live agents run in the desktop app. The sample replays prepared proposals in its first thread.'
+        )
+      );
   return h.section
     .class('rw-sample-agents')
     .attr('aria-label', 'Sample coding agents')
@@ -147,11 +144,11 @@ function SampleAgents(h: H, m: AppModel) {
           .children(
             icon(h, ShieldCheck, 16),
             h.div(
-              h.strong(m.taskMode === 'ask' ? 'Ask agent' : 'Auto-verify'),
+              h.strong(m.taskMode === 'ask' ? 'Ask agent' : 'Run & Verify'),
               h.p(
                 m.taskMode === 'ask'
-                  ? 'Connect an agent on desktop to ask about your code.'
-                  : 'No checks run. Verify on desktop.'
+                  ? 'On desktop: answers from the selected files. No edits.'
+                  : 'On desktop: patch, run your check, repair once. No checks run here.'
               )
             )
           )

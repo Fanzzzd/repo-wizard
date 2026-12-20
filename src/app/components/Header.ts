@@ -18,7 +18,8 @@ import {
   Plus,
   RefreshCw,
   Search,
-  SlidersHorizontal,
+  Settings,
+  ChevronRight,
   PanelLeft,
   PanelRight,
   Sun,
@@ -186,9 +187,26 @@ export function Header(h: H, m: AppModel) {
             ? picker(h, 'Current phase', m.view, phases, view =>
                 M.SetView({ view: view as ViewMode })
               )
-            : phases.map(({ id, name }) =>
+            : phases.flatMap(({ id, name }, i) => [
+                // Phases run left to right: task, picks, then applied files.
+                i > 0 &&
+                  h.span
+                    .key('step-' + id)
+                    .class('rw-phase-step')
+                    .attr('aria-hidden', 'true')
+                    .children(icon(h, ChevronRight, 12)),
                 h.button
-                  .attr('aria-current', m.view === id ? 'page' : undefined)
+                  .key(id)
+                  .attrs({
+                    'aria-current': m.view === id ? 'page' : undefined,
+                    title: {
+                      workspace: 'Write the task and choose files',
+                      arena: 'Compare proposals and pick per file',
+                      review: 'Diff picks against your files, then apply',
+                      constellation: '',
+                      tarot: '',
+                    }[id],
+                  })
                   .on('click', M.SetView({ view: id }))
                   .children(
                     icon(
@@ -201,8 +219,8 @@ export function Header(h: H, m: AppModel) {
                       15
                     ),
                     name
-                  )
-              ))
+                  ),
+              ]))
     ),
     m.rootPath &&
       !tool &&
@@ -231,22 +249,12 @@ export function Header(h: H, m: AppModel) {
     desktop &&
       m.rootPath &&
       iconButton(h, 'Terminal', M.OpenModal({ modal: 'terminal' }), Terminal),
-    iconButton(
-      h,
-      'Settings',
-      M.OpenModal({ modal: 'settings' }),
-      SlidersHorizontal
-    ),
+    iconButton(h, 'Settings', M.OpenModal({ modal: 'settings' }), Settings),
     popover(h, m, 'studio', 'More', Ellipsis, () =>
       h.div(
         !!m.paneWidth &&
           m.paneWidth < 480 &&
-          row(
-            h,
-            'Settings',
-            M.OpenModal({ modal: 'settings' }),
-            SlidersHorizontal
-          ),
+          row(h, 'Settings', M.OpenModal({ modal: 'settings' }), Settings),
         desktop &&
           m.rootPath &&
           !!m.paneWidth &&

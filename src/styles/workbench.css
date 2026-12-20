@@ -294,7 +294,8 @@ button.rw-thread-label:hover {
   background: var(--card);
   border-bottom: 1px solid var(--border);
   padding: 0 16px;
-  max-height: min(225px, 45%);
+  /* Tall enough for Agent mode with its verify row, run hint and disclosure. */
+  max-height: min(240px, 45%);
   overflow: auto;
   flex: none;
   font-size: 13px;
@@ -308,6 +309,10 @@ button.rw-thread-label:hover {
   font-weight: 600;
   letter-spacing: -0.35px;
   min-width: 60px;
+}
+/* A long title gives way first. Controls keep their full width. */
+.rw-spec-heading > :is(.rw-task-modes, .rw-round, button) {
+  flex: none;
 }
 .rw-spec-heading .rw-branch {
   max-width: 30%;
@@ -436,7 +441,7 @@ button.rw-thread-label:hover {
 .rw-sample-verify {
   display: flex;
   align-items: start;
-  padding: 3px 0;
+  padding: 1px 0;
   gap: 6px;
 }
 .rw-sample-verify svg {
@@ -627,6 +632,13 @@ button.rw-thread-label:hover {
 .rw-changes .rw-source {
   height: 46px;
 }
+/* At the default pane width the thread title needs the room more than the
+   mode switch needs icons beside its labels. */
+@container (max-width:720px) {
+  .rw-spec-heading .rw-task-modes svg {
+    display: none;
+  }
+}
 @container (max-width:690px) {
   .rw-spec {
     padding: 0 10px;
@@ -673,8 +685,9 @@ button.rw-thread-label:hover {
   }
 }
 @container (max-width:560px) {
+  /* Stacked, the task spec needs the run hint and disclosure in view. */
   .rw-spec {
-    max-height: 48%;
+    max-height: 56%;
   }
   .rw-spec-heading {
     flex-wrap: wrap;
@@ -855,4 +868,303 @@ body:has(.rw-dialog) [data-side='bottom'][class*='group/toasts'] {
 }
 .rw-original[open] svg:last-child {
   transform: rotate(180deg);
+}
+/* Task spec: templates sit with the label, attachments sit under the text. */
+.rw-spec-label {
+  gap: 6px;
+}
+:is(.rw-spec-label, .rw-attach) .rw-menu-trigger {
+  min-width: 0;
+  min-height: 22px;
+  padding: 1px 6px;
+  gap: 4px;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--text-secondary);
+}
+:is(.rw-spec-label, .rw-attach) .rw-menu-trigger svg {
+  width: 13px;
+  height: 13px;
+}
+.rw-attach {
+  min-height: 26px;
+}
+.rw-attach-label {
+  margin-right: 2px;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--muted-foreground);
+}
+/* A dashed chip is an empty slot. A filled chip is attached to the prompt. */
+.rw-spec .rw-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+  min-height: 22px;
+  padding: 1px 7px;
+  border: 1px dashed var(--input);
+  border-radius: 11px;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 16px;
+  white-space: nowrap;
+  color: var(--text-secondary);
+}
+.rw-spec .rw-chip:hover:enabled {
+  border-color: color-mix(in srgb, var(--brand) 50%, var(--input));
+  color: var(--foreground);
+}
+.rw-spec .rw-chip[aria-pressed='true'] {
+  border: 1px solid transparent;
+  background: var(--brand-wash);
+  color: var(--brand);
+  font-weight: 600;
+}
+.rw-spec .rw-chip:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+.rw-chip .rw-count {
+  padding-inline: 4px;
+  background: var(--card);
+  font-size: 10px;
+  line-height: 14px;
+}
+.rw-format {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex: none;
+}
+.rw-format > span {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--muted-foreground);
+}
+.rw-format .rw-select select {
+  min-height: 22px;
+  padding: 1px 20px 1px 7px;
+  font-size: 11px;
+  line-height: 16px;
+  background: var(--card);
+  border-color: var(--border);
+}
+.rw-format .rw-select svg {
+  right: 5px;
+}
+/* One line under the run button: the blocker, or what the run produces. */
+/* The hint belongs to the run button: keep them close, and keep the spec
+   short enough that the file below it still shows in full. */
+.rw-dispatch-box:has(.rw-run-hint) {
+  gap: 4px;
+}
+.rw-spec-body:has(.rw-run-hint) {
+  padding-bottom: 8px;
+}
+.rw-run-hint {
+  min-height: 15px;
+  font-size: 11px;
+  line-height: 15px;
+  color: var(--muted-foreground);
+}
+.rw-run-hint:not([data-state='ready']) {
+  color: var(--text-secondary);
+}
+.rw-run-hint[data-state='failed'] {
+  color: var(--destructive);
+}
+.rw-thread-group button {
+  flex: none;
+  --control-size: 24px;
+  padding-inline: 6px;
+  gap: 4px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text-secondary);
+}
+.rw-thread-group button svg {
+  width: 13px;
+  height: 13px;
+}
+.rw-worktree-start {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  min-height: 28px;
+  padding: 0 8px;
+  border-radius: 7px;
+  font: 400 11px/18px var(--font-mono);
+  color: var(--text-secondary);
+  text-align: left;
+}
+.rw-worktree-start:hover {
+  background: var(--accent);
+  color: var(--foreground);
+}
+.rw-worktree-start svg {
+  flex: none;
+}
+/* Selected files: name first, folder dimmed, then what the file costs. */
+.rw-picked-row .rw-file {
+  gap: 6px;
+}
+.rw-picked-name {
+  flex: 0 1 auto;
+}
+.rw-picked-dir {
+  flex: 1 10 0;
+  min-width: 0;
+  font-size: 11px;
+  color: var(--muted-foreground);
+}
+.rw-mode-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: none;
+  min-height: 20px;
+  margin-right: 2px;
+  padding: 0 6px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: var(--background);
+  font-size: 10.5px;
+  font-weight: 500;
+  line-height: 16px;
+  color: var(--text-secondary);
+}
+.rw-mode-chip:hover {
+  border-color: color-mix(in srgb, var(--brand) 50%, var(--border));
+  color: var(--foreground);
+}
+.rw-mode-chip[aria-pressed='true'] {
+  border-color: transparent;
+  background: var(--brand-wash);
+  color: var(--brand);
+}
+.rw-total button:first-child {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 5px;
+}
+.rw-total button:first-child span {
+  font-size: 11px;
+  color: var(--muted-foreground);
+}
+.rw-total button[data-over] :is(strong, span) {
+  color: var(--destructive);
+}
+.rw-mode {
+  flex: none;
+  padding: 2px;
+}
+.rw-mode button {
+  flex: none;
+  min-height: 22px;
+  padding: 0 9px;
+}
+.rw-sent[data-outline] {
+  color: var(--brand);
+}
+/* Patch Arena tabs: a caption per kind, then the decision on each tab. */
+.rw-tab-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: none;
+  padding: 0 2px 0 10px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--muted-foreground);
+}
+.rw-tab-group:first-child {
+  padding-left: 2px;
+}
+.rw-tab-group small {
+  font: 500 11px/16px var(--font-mono);
+}
+.rw-pick {
+  flex: none;
+  font-size: 11px;
+  font-weight: 500;
+  white-space: nowrap;
+  color: var(--muted-foreground);
+}
+.rw-delta {
+  display: inline-flex;
+  flex: none;
+  gap: 5px;
+}
+.rw-source .rw-delta {
+  margin-right: 2px;
+}
+.rw-phase-step {
+  display: inline-flex;
+  color: var(--muted-foreground);
+  opacity: 0.7;
+}
+.rw-neighbors-head {
+  display: flex;
+  align-items: center;
+  min-height: 26px;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+.rw-neighbors-head button {
+  --control-size: 24px;
+  font-size: 12px;
+  color: var(--brand);
+}
+.rw-neighbors .rw-line button:not(.rw-file) {
+  flex: none;
+  --control-size: 24px;
+  gap: 4px;
+  padding-inline: 6px;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+.rw-option.rw-tool {
+  align-items: start;
+  padding: 8px;
+}
+.rw-tool > svg {
+  margin-top: 2px;
+  color: var(--brand);
+}
+.rw-tool strong {
+  font-size: 13px;
+  font-weight: 550;
+}
+.rw-tool small {
+  font-size: 12px;
+  line-height: 17px;
+  color: var(--text-secondary);
+}
+.rw-meta-kind {
+  flex: none;
+  font-size: 11px;
+  white-space: nowrap;
+  color: var(--muted-foreground);
+}
+.rw-provider[data-state='connected'] .grow small {
+  color: var(--success);
+}
+.rw-provider[data-state='failed'] .grow small {
+  color: var(--destructive);
+}
+.rw-provider > small {
+  flex: none;
+  color: var(--muted-foreground);
+}
+@container (max-width:690px) {
+  .rw-attach-label {
+    display: none;
+  }
+}
+@media (max-width: 759px) {
+  .rw-phase-step {
+    display: none;
+  }
 }

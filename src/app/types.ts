@@ -293,6 +293,16 @@ export const Confirmation = UiSchema.TaggedEnum({
   RevertApplied: {},
   Finish: {},
 });
+/** A check the user ran from Review. `passed` requires a parsed exit code 0. */
+export const ReviewCheck = S.Struct({
+  command: str,
+  token: str,
+  state: S.Literals(['running', 'passed', 'failed', 'unknown']),
+  exitCode: S.NullOr(num),
+  /** Applied change ids when the check started, to detect a stale result. */
+  appliedIds: S.Array(str),
+});
+export type ReviewCheck = typeof ReviewCheck.Type;
 export const ReviewSession = S.Struct({
   origin: S.Literals(['compare', 'task']),
   comparisonGeneration: S.NullOr(num),
@@ -305,6 +315,7 @@ export const ReviewSession = S.Struct({
   originals: S.Array(S.Tuple([str, str])),
   error: maybe,
   harnessVerification: S.optionalKey(S.NullOr(HarnessVerification)),
+  check: S.optionalKey(S.NullOr(ReviewCheck)),
 });
 export type ReviewSessionState = typeof ReviewSession.Type;
 const Pair = S.Tuple([str, str]);
@@ -651,6 +662,7 @@ export const AppMessage = UiSchema.TaggedEnum({
     value: str,
   },
   AddMeta: { kind: str },
+  ToggleExtra: { kind: S.Literals(['tree', 'git', 'terminal']) },
   RemoveMeta: id,
   CopyPrompt: {},
   PreviewPrompt: {},
@@ -668,6 +680,7 @@ export const AppMessage = UiSchema.TaggedEnum({
   DiscoverAcp: {},
   Discovered: { agents: Agents },
   ProbeAcp: id,
+  ConnectAgents: {},
   Probed: { ...id, ...request, probe: Probe },
   SelectAgent: id,
   SelectModel: id,
@@ -721,6 +734,7 @@ export const AppMessage = UiSchema.TaggedEnum({
   ApplyAllChanges: {},
   ResetAllChanges: {},
   FinishReview: {},
+  RunReviewCheck: {},
   ReviewUpdated: { review: ReviewSession },
   ReviewFinished: {},
   LoadDemoWorkspace: {},

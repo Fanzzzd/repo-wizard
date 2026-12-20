@@ -21,7 +21,7 @@ import { ThreadSidebar } from './ThreadSidebar';
 import { Sidebar } from './Sidebar';
 import { fileIcon } from './FileIcon';
 import { ChangeNavigator, ReviewNavigator } from './ChangeNavigator';
-import { button, iconButton, row } from './controls';
+import { button, icon, iconButton, type row } from './controls';
 import { issues } from './PatchArenaView';
 import { titleCase } from './CommandPalette';
 
@@ -206,33 +206,68 @@ function relatedFiles(h: H, m: AppModel) {
   function neighbors(label: string, ids: Set<string>) {
     const nodes = [...ids].flatMap(id => byId.get(id) ?? []);
     if (!nodes.length) return null;
+    const missing = nodes.filter(n => !selected.has(n.path));
     return h.section.class('rw-neighbors').children(
-      h.strong(label + ' · ' + nodes.length),
+      h.div.class('rw-neighbors-head').children(
+        h.strong.class('grow').children(label + ' · ' + nodes.length),
+        missing.length > 1 &&
+          button(
+            h,
+            'Add all ' + missing.length,
+            M.AddContext({
+              paths: missing.map(n => n.path),
+              skeleton: false,
+            }),
+            Plus
+          )
+      ),
       nodes.map(({ relativePath, path }) => {
         const chosen = selected.has(path);
-        return h.div
-          .class('rw-line')
-          .children(
-            h.button
-              .class('rw-file')
-              .attr('title', relativePath)
-              .on('click', M.ReadFile({ path }))
-              .children(
-                fileIcon(h, path),
-                h.span.class('truncate').children(relativePath)
-              ),
-            iconButton(
-              h,
+        return h.div.class('rw-line').children(
+          h.button
+            .class('rw-file')
+            .attr('title', relativePath)
+            .on('click', M.ReadFile({ path }))
+            .children(
+              fileIcon(h, path),
+              h.span.class('truncate').children(relativePath)
+            ),
+          // A labeled state reads at a glance. A lone check does not say
+          // whether pressing it adds or removes.
+          button(
+            h,
+            chosen ? 'In context' : 'Add',
+            M.ToggleFile({ path }),
+            chosen ? Check : Plus,
+            'ghost',
+            false,
+            { pressed: chosen }
+          ).attrs({
+            'aria-label':
               (chosen ? 'Remove ' : 'Add ') +
-                relativePath +
-                (chosen ? ' from context' : ' to context'),
-              M.ToggleFile({ path }),
-              chosen ? Check : Plus
-            ).attr('aria-pressed', chosen ? 'true' : 'false')
-          );
+              relativePath +
+              (chosen ? ' from context' : ' to context'),
+            title: chosen ? 'Remove from context' : 'Add to context',
+          })
+        );
       })
     );
   }
+  const tool = (
+    title: string,
+    about: string,
+    action: Parameters<typeof row>[2],
+    node: Parameters<typeof row>[3]
+  ) =>
+    h.button
+      .class('rw-option rw-tool')
+      .on('click', action)
+      .children(
+        icon(h, node),
+        h.span
+          .class('grow min-w-0')
+          .children(h.strong(title), h.small.class('block').children(about))
+      );
   return h.div
     .class('rw-stack')
     .children(
@@ -250,21 +285,33 @@ function relatedFiles(h: H, m: AppModel) {
             ? 'Reading the dependency map…'
             : 'No direct imports or callers in the current map.'
         ),
+      !active &&
+        h.p('Open a file to list what it imports and what imports it.'),
       h.hr,
-      h.small(
+      tool(
+        'Dependencies',
         selected.size
-          ? 'Find dependencies for ' +
+          ? 'List what your ' +
               selected.size +
               ' selected ' +
-              (selected.size === 1 ? 'file' : 'files') +
-              '.'
-          : 'Select files or open a source file to find dependencies.'
+              (selected.size === 1 ? 'file needs' : 'files need') +
+              ', ready to add.'
+          : 'Select files or open a source file first.',
+        M.SummonDeps(),
+        Network
+      ).disabled(!selected.size && !active),
+      tool(
+        'Dependency map',
+        'See the import graph. Find hotspots and files that change together.',
+        M.SetView({ view: 'constellation' }),
+        Waypoints
       ),
-      row(h, 'Dependencies', M.SummonDeps(), Network).disabled(
-        !selected.size && !active
-      ),
-      row(h, 'Dependency map', M.SetView({ view: 'constellation' }), Waypoints),
-      row(h, 'Repository signals', M.SetView({ view: 'tarot' }), Activity)
+      tool(
+        'Repository signals',
+        'Heavily linked or churning files, each with a ready task starter.',
+        M.SetView({ view: 'tarot' }),
+        Activity
+      )
     );
 }
 function drawerContent(h: H, m: AppModel) {
@@ -317,16 +364,16 @@ export function ChangeDetails(h: H, m: AppModel) {
                   m.drawer
                     ? {
                         threads: 'Threads',
-                        inspector: 'Repository context',
+                        inspector: 'Files & context',
                         file: 'File details',
                         run: 'Run details',
                         related: 'Related files',
                         files:
                           m.view === 'workspace'
-                            ? 'Explorer'
+                            ? 'Files'
                             : m.view === 'review'
-                              ? 'Review'
-                              : 'Compare',
+                              ? 'Review files'
+                              : 'Patch Arena files',
                       }[m.drawer]
                     : ''
                 ),

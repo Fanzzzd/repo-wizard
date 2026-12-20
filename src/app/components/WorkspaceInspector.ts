@@ -20,6 +20,8 @@ import {
   ShieldCheck,
   CircleStop,
   Search,
+  Plug,
+  Settings2,
 } from 'lucide';
 import { isDemoPath } from '#lib/demo_sentinel';
 import { ARCANE_SPELLBOOK } from '#lib/spellbook';
@@ -39,6 +41,7 @@ import {
   taskAction,
   canRunTask,
   isIdle,
+  runReadiness,
 } from '../state/domain';
 import { autoVerifyOn, harnessArmed, maxTurnsOf } from '../state/turns';
 import {
@@ -86,10 +89,12 @@ function context(h: H, m: AppModel) {
           .children(
             m.contextPending
               ? 'Reading files…'
-              : (count ? fileCountLabel(count) : 'No files selected') +
+              : (count
+                  ? fileCountLabel(count) + ' + task text'
+                  : 'No files selected') +
                   ' · ~' +
                   fmt(tokens) +
-                  ' / ' +
+                  ' of ' +
                   fmt(max) +
                   ' tokens',
             tokens > max
@@ -249,14 +254,10 @@ export function ContextOptions(h: H, m: AppModel) {
           .class('rw-segments')
           .attrs({ role: 'group', 'aria-label': 'Edit format' })
           .children(
-            (['whole', 'unified', 'diff'] as const).map(format =>
+            formats.map(format =>
               button(
                 h,
-                {
-                  whole: 'Whole file',
-                  unified: 'Unified diff',
-                  diff: 'Search/replace',
-                }[format],
+                formatNames[format],
                 M.SetFormat({ format }),
                 undefined,
                 'ghost',
@@ -265,6 +266,7 @@ export function ContextOptions(h: H, m: AppModel) {
               )
             )
           ),
+        h.p.class('rw-hint').children(formatAbout[m.editFormat]),
         advice &&
           advice.recommended !== m.editFormat &&
           button(
@@ -278,7 +280,7 @@ export function ContextOptions(h: H, m: AppModel) {
         h.div
           .class('rw-line')
           .children(
-            h.strong('Meta prompts'),
+            h.strong('Rules & context extras'),
             button(
               h,
               'Manage',
@@ -309,7 +311,7 @@ export function ContextOptions(h: H, m: AppModel) {
           !meta.length &&
             button(
               h,
-              'Add a meta prompt',
+              'Add a rule or context extra',
               M.OpenModal({ modal: 'meta' }),
               Plus,
               'outline'
@@ -318,13 +320,130 @@ export function ContextOptions(h: H, m: AppModel) {
       )
   );
 }
+/** What pressing the run button produces, in one line. */
+function taskOutcome(m: AppModel) {
+  if (m.taskMode === 'compare')
+    return m.contestants.length + ' patches to compare. You pick per file.';
+  if (m.taskMode === 'ask') return 'Answers from selected files. No edits.';
+  if (harnessArmed(m))
+    return maxTurnsOf(m) > 1
+      ? 'Patch, run the check, repair once.'
+      : 'Patch, then run the check once.';
+  return 'One patch for you to review and apply.';
+}
+const extraKinds = [
+  {
+    kind: 'tree',
+    type: 'file-tree',
+    label: 'File tree',
+    about: 'the repository file tree',
+  },
+  {
+    kind: 'git',
+    type: 'git-diff',
+    label: 'Git diff',
+    about: 'your uncommitted Git changes',
+  },
+  {
+    kind: 'terminal',
+    type: 'terminal-command',
+    label: 'Terminal',
+    about: 'the last terminal output',
+  },
+] as const;
+const formats = ['whole', 'unified', 'diff'] as const;
+const formatNames = {
+  whole: 'Whole file',
+  unified: 'Unified diff',
+  diff: 'Search/replace',
+} as const;
+const formatAbout = {
+  whole:
+    'The agent returns each changed file in full. Easiest to apply, largest replies.',
+  unified:
+    'The agent returns unified diff hunks. Smaller replies. Each hunk must match the file.',
+  diff: 'The agent returns search and replace blocks. Smaller replies. Each search must match the file.',
+} as const;
+/** Prompt attachments as labeled on/off chips. */
+function attachRow(
+  h: H,
+  m: AppModel,
+  sample: boolean,
+  trailing: ReturnType<typeof popover>
+) {
+  const inMode = (p: AppModel['metaPrompts'][number]) =>
+    p.mode === 'universal' || p.mode === m.composerMode;
+  const enabled = (p: AppModel['metaPrompts'][number]) =>
+    m.enabledMetaPromptIds.includes(p.id);
+  const rules = m.metaPrompts.filter(
+    p => p.promptType !== 'magic' && inMode(p) && enabled(p)
+  ).length;
+  return h.div
+    .class('rw-spec-tools rw-attach')
+    .attrs({ role: 'group', 'aria-label': 'Attach to prompt' })
+    .children(
+      h.span.class('rw-attach-label').children('Attach'),
+      extraKinds.map(extra => {
+        const on = m.metaPrompts.some(
+          p => p.magicType === extra.type && enabled(p)
+        );
+        const desktopOnly = sample && extra.kind !== 'tree';
+        return h.button
+          .key(extra.kind)
+          .class('rw-chip')
+          .attrs({
+            'aria-pressed': on ? 'true' : 'false',
+            title: desktopOnly
+              ? extra.label + ' needs a repository opened in the desktop app.'
+              : (on ? 'Attached: ' : 'Attach ') + extra.about + '.',
+          })
+          .disabled(desktopOnly)
+          .on('click', M.ToggleExtra({ kind: extra.kind }))
+          .children(extra.label);
+      }),
+      h.button
+        .class('rw-chip')
+        .attrs({
+          'aria-pressed': rules ? 'true' : 'false',
+          'aria-label': rules ? 'Rules, ' + rules + ' on' : 'Rules, none on',
+          title: 'Reusable instructions added to every prompt. Open to edit.',
+        })
+        .on('click', M.OpenModal({ modal: 'meta' }))
+        .children(
+          'Rules',
+          !!rules && h.span.class('rw-count').children(String(rules))
+        ),
+      h.span.class('grow'),
+      trailing
+    );
+}
+/** How the agent returns its edits. Labeled, since the value alone says little. */
+const formatPicker = (h: H, m: AppModel, busy: boolean) =>
+  h.div
+    .class('rw-format')
+    .attr('title', 'Edit format: how the agent returns its changes.')
+    .children(
+      h.span.attr('aria-hidden', 'true').children('Format'),
+      picker(
+        h,
+        'Edit format',
+        m.editFormat,
+        formats.map(id => ({ id, name: formatNames[id] })),
+        value =>
+          M.SetFormat({
+            format: formats.find(id => id === value) ?? 'whole',
+          }),
+        busy
+      )
+    );
 function TaskSpec(h: H, m: AppModel) {
   const armed = harnessArmed(m),
     busy = !isIdle(m),
     sample = isDemoPath(m.rootPath),
     compare = m.taskMode === 'compare',
     run = taskAction(m),
-    canRun = !sample && canRunTask(m);
+    canRun = !sample && canRunTask(m),
+    ready = runReadiness(m);
 
   const clipboard = m.legacyClipboardEnabled && m.taskMode === 'clipboard';
   const channels = m.legacyClipboardEnabled
@@ -372,7 +491,7 @@ function TaskSpec(h: H, m: AppModel) {
     ? 'Temporarily edits files and runs ' +
       m.verifyCmd +
       '. Checks may have lasting effects. Providers receive code and may charge.'
-    : 'Choosing an agent starts its local process. Providers receive code and may charge. ACP writes are off.';
+    : "Connecting starts the agent's local process. Providers receive code and may charge. ACP writes are off.";
   const example = sample && m.submittedComparison?.slots[0]?.rawMarkdown;
 
   const modes = h.div
@@ -402,6 +521,15 @@ function TaskSpec(h: H, m: AppModel) {
               m.taskMode === mode ||
               (m.taskMode === 'ask' && mode === 'single'),
           }
+        ).attr(
+          'title',
+          {
+            clipboard: 'Copy the prompt and paste a reply by hand.',
+            single:
+              'One agent writes one patch. With a verify command it runs the check and repairs once.',
+            compare:
+              '2 to 4 agents answer the same task. You pick per file in Patch Arena.',
+          }[mode]
         )
       )
     );
@@ -426,6 +554,11 @@ function TaskSpec(h: H, m: AppModel) {
               'ghost',
               busy,
               { pressed: m.composerMode === mode }
+            ).attr(
+              'title',
+              mode === 'edit'
+                ? 'The agent returns a patch.'
+                : 'The agent answers. No file changes.'
             )
           )
         )
@@ -446,12 +579,18 @@ function TaskSpec(h: H, m: AppModel) {
     h.span.class('rw-round').children('Round ' + (round?.number ?? 1)),
     button(
       h,
-      'Round',
+      'New round',
       M.StartNewRound(),
       Plus,
       'ghost',
       busy || !!m.review
-    ).attrs({ 'aria-label': 'Start new round', title: 'Start new round' }),
+    ).attrs({
+      'aria-label': 'Start new round',
+      title:
+        'Start round ' +
+        ((round?.number ?? 1) + 1) +
+        ' in this thread. Earlier rounds stay in History.',
+    }),
     h.span.class('grow'),
     !history && !m.specCollapsed && modes,
     iconButton(
@@ -475,6 +614,36 @@ function TaskSpec(h: H, m: AppModel) {
     'brand'
   );
   const inspect = compare && !!m.submittedComparison;
+  // While agents are not connected the primary button connects them. A run
+  // button that sits disabled with no stated reason is a dead end.
+  const connect =
+    ready.kind === 'none'
+      ? button(
+          h,
+          ready.label,
+          M.OpenModal({ modal: 'acp' }),
+          Settings2,
+          'brand'
+        )
+      : ready.kind === 'connect' ||
+          ready.kind === 'failed' ||
+          ready.kind === 'connecting' ||
+          ready.kind === 'detecting'
+        ? button(
+            h,
+            ready.label,
+            M.ConnectAgents(),
+            Plug,
+            'brand',
+            ready.kind === 'connecting' || ready.kind === 'detecting',
+            { busy: ready.kind === 'connecting' || ready.kind === 'detecting' }
+          )
+        : null;
+  const hint = (text: string, state: string) =>
+    h.p
+      .class('rw-run-hint truncate')
+      .attrs({ 'data-state': state, title: text, role: 'status' })
+      .children(text);
   const dispatch = m.review
     ? button(
         h,
@@ -487,42 +656,76 @@ function TaskSpec(h: H, m: AppModel) {
       ? h.small('Preparing results…')
       : sample
         ? m.submittedComparison
-          ? arenaButton
-          : h.small('Run live agents on desktop.')
-        : h.div
-            .class('rw-dispatch')
-            .children(
-              inspect && arenaButton,
-              inspect
-                ? iconButton(h, run.label, run.message, Play).disabled(!canRun)
-                : button(
-                    h,
-                    run.label,
-                    run.message,
-                    Play,
-                    'brand',
-                    !canRun
-                  ).attr('title', modKey('Enter') + ' in Task instructions'),
-              !armed &&
-                iconButton(h, 'Preview', M.PreviewPrompt(), Eye).disabled(
-                  !inputReady
+          ? [
+              arenaButton,
+              compare &&
+                hint(
+                  m.submittedComparison.slots.length +
+                    ' prepared patches. You pick per file.',
+                  'ready'
                 ),
-              (m.single.rawMarkdown || m.single.streamStatus) &&
-                iconButton(
-                  h,
-                  'Last response',
-                  M.OpenModal({ modal: 'answer' }),
-                  Clock3
+            ]
+          : null
+        : [
+            h.div
+              .class('rw-dispatch')
+              .children(
+                inspect && !connect && arenaButton,
+                connect ??
+                  (inspect
+                    ? iconButton(h, run.label, run.message, Play).disabled(
+                        !canRun
+                      )
+                    : button(
+                        h,
+                        run.label,
+                        run.message,
+                        Play,
+                        'brand',
+                        !canRun
+                      ).attr(
+                        'title',
+                        modKey('Enter') + ' in Task instructions'
+                      )),
+                !armed &&
+                  iconButton(
+                    h,
+                    'Preview prompt',
+                    M.PreviewPrompt(),
+                    Eye
+                  ).disabled(!inputReady),
+                (m.single.rawMarkdown || m.single.streamStatus) &&
+                  iconButton(
+                    h,
+                    'Last response',
+                    M.OpenModal({ modal: 'answer' }),
+                    Clock3
+                  )
+              ),
+            inspect && !connect
+              ? hint(
+                  m.submittedComparison!.slots.length +
+                    ' patches ready. You pick per file.',
+                  'ready'
                 )
-            );
+              : hint(
+                  ready.hint ||
+                    (m.loading ? 'Loading the repository…' : taskOutcome(m)),
+                  ready.kind
+                ),
+          ];
   const spec = h.div.class('rw-spec-body').children(
     h.div
       .class('rw-spec-text')
       .children(
         h.div
-          .class('rw-line')
+          .class('rw-line rw-spec-label')
           .children(
             h.label.attr('for', 'instructions').children('Task instructions'),
+            h.span.class('grow'),
+            armed
+              ? templates
+              : m.composerMode === 'edit' && formatPicker(h, m, busy),
             qa
           ),
         instructions,
@@ -530,29 +733,14 @@ function TaskSpec(h: H, m: AppModel) {
           ? h.div
               .class('rw-automatic')
               .children(
-                h.strong('Context will be selected automatically'),
+                h.strong('Context is picked automatically'),
                 h.p(
-                  fileCountLabel(m.selectedFilePaths.length) +
-                    ' saved for other tasks.'
+                  'Your ' +
+                    fileCountLabel(m.selectedFilePaths.length) +
+                    ' stay selected for other tasks.'
                 )
               )
-          : h.div
-              .class('rw-spec-tools')
-              .children(
-                templates,
-                button(
-                  h,
-                  'Meta prompts',
-                  M.OpenModal({ modal: 'meta' }),
-                  WandSparkles
-                ),
-                iconButton(
-                  h,
-                  'Context & prompt options',
-                  M.OpenModal({ modal: 'context' }),
-                  SlidersHorizontal
-                )
-              )
+          : attachRow(h, m, sample, templates)
       ),
     h.div.class('rw-dispatch-box').children(
       clipboard
@@ -616,7 +804,7 @@ function TaskSpec(h: H, m: AppModel) {
         : [
             AgentInputs(h, m),
             !sample && m.taskMode === 'single' && verifyRow(h, m, busy),
-            dispatch,
+            ...(Array.isArray(dispatch) ? dispatch : [dispatch]),
           ]
     )
   );
