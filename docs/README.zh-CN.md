@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="assets/banner.png" alt="Repo Wizard 桌面工作区。选文件、写提示，逐个文件审查 AI 的改动。">
+  <img src="assets/banner.png" alt="Repo Wizard 桌面工作区。直接运行编程助手，并排比较补丁，逐个文件审查改动。">
 </p>
 
 <p align="center">
@@ -11,45 +11,44 @@
 
 # Repo Wizard
 
-在 Repo Wizard 里，你可以边看代码边写提示，把提示复制到常用的 AI 对话里，再把整段回复贴回来，逐个文件看改动。也可以直接连接本机的编程助手。喜欢 A 的实现、B 的测试？两份都能留下。
-
-## 试用工作区
+Repo Wizard 通过 Agent Client Protocol（ACP）直接连接本机的编程助手。你可以让一个助手改代码、跑测试，也可以把同一项任务交给多个助手，并排看它们的补丁。喜欢 A 的实现、B 的测试，就各选一个文件，再对照本地快照审查这组改动。
 
 [下载 macOS、Windows 或 Linux 桌面版](https://github.com/Fanzzzd/repo-wizard/releases)。截图来自当前源码。如果发布版还没有你想用的功能，可以[从源码构建](CONTRIBUTING.zh-CN.md#本地开发)。
 
-只想先试试手感，可以用 Node 22+ 和 pnpm 10+ 在仓库根目录运行以下命令。
+![左侧是文件树和已选文件的 token 估算，中间是 Monaco 源码预览，右侧的 Compare 面板展示两份预先准备好的示例方案。](assets/workspace.png)
+
+## 连接编程助手
+
+打开仓库，在右侧选择 **Agent** 或 **Compare**。点 **Set up agents**，选择可信的 ACP 命令，例如 `opencode acp`，再点 **Probe** 查看可用模型。选择或探测服务商时可能会启动本地程序，程序仍拥有操作系统赋予的权限。服务商可能收到代码，并对每次调用收费。
+
+点文件名看源码，勾选后把文件加入任务。点 **Full** 可切换为 **Outline**，只发送代码大纲，节省 token。**Related files** 可以查当前文件引用了谁、又被谁引用。**Signals** 会结合依赖关系和可用的 Git 历史推荐任务。在 **Meta prompts → Manage** 中可以加入通用规则或 Git 差异。
+
+### 运行一个助手
+
+在 **Agent** 里，读代码、问问题用 **Q&A**，改代码用 **Edit**。关闭自动检查后，点 **Run agent** 会把任务和所选文件交给助手。收到补丁后会自动进入审查。
+
+打开 **Auto-verify** 并设置检查命令后，**Run & Verify** 会自行选取上下文，临时写入改动并执行命令。轮数设为 2 时，检查失败后可以再尝试修复一次。请先确认命令可信，检查可能在仓库外留下影响。
+
+### 在 Patch Arena 比较多个助手的改动
+
+选 **Compare**，配置两到四组不同的服务商和模型组合。以两个助手为例，点 **Run 2 agents** 就能把同一份任务和上下文发给双方。比较时不会请求 ACP 写文件或使用终端的权限。等补丁返回后，在 **Patch Arena** 逐个文件挑选版本。
+
+## 试用工作区
+
+想先看看怎么挑补丁，可以用 Node 22+ 和 pnpm 10+ 在仓库根目录运行以下命令。
 
 ```sh
 pnpm install
 pnpm web:dev --open "?demo=1"
 ```
 
-开发服务器运行时，点这里[打开本地示例](http://localhost:1420/?demo=1)。里面有一个发送 webhook 的小项目和两份预先写好的补丁，无需账号或模型。示例文件只保存在内存中，复制操作会使用系统剪贴板。
+开发服务器运行时，点这里[打开本地示例](http://localhost:1420/?demo=1)。点 **Open Patch Arena** 就能比较两份预先准备好的补丁。示例只在内存里模拟应用和回退，不调用模型。运行真实助手请用桌面端。
 
-![左侧是文件树和已选文件的 token 估算，中间是 Monaco 代码预览，右侧可以写提示、复制和粘贴回复。](assets/workspace.png)
-
-### 用你熟悉的 AI 对话
-
-1. **选文件。** 在桌面端打开仓库，点文件名看源码，勾选后才会把内容放进提示。点 **Full** 可以改用代码大纲。按 token 数排序，就能看出哪个文件占用最多。**Related files** 可以查依赖，**Signals** 会结合导入关系和可用的 Git 历史推荐任务。
-2. **写提示。** 改代码用 **Edit**，读代码、问问题用 **Q&A**。点 **Manage** 可以加入文件树、Git 差异、已捕获的终端输出或自定义规则。输入框下方估算的是文件和任务描述的 token 数。点 **Preview** 可以看完整提示和总量估算。
-3. **复制并粘贴。** 点 **Generate & Copy Prompt**，把提示发给 AI。把完整的 Markdown 回复粘到 **Paste response**，点 **Review**。在浏览器里可以直接点 **Try example**。示例只支持整文件替换已有文件，桌面端还支持统一差异和查找替换块。
-
-拖动分隔线可以调整面板大小，双击恢复默认布局。用 `⌘P` 找文件，`⌘K` 打开命令面板。Windows 和 Linux 上把 ⌘ 换成 Ctrl。
-
-## 比较两份补丁
-
-打开示例的 **Patch Arena**。两份方案都能在 webhook 收到 504 后重试。区别在第 6 行。A 用事件 ID，B 每次调用函数时生成一个新 UUID。同一次调用里的重试都能复用原来的键，但队列再次投递同一事件时，只有 A 能沿用上次的键。
+两份方案都能在 webhook 收到 504 后重试。区别在第 6 行。A 用事件 ID，B 每次调用函数时生成一个新 UUID。同一次调用里的重试都能复用原来的键，但队列再次投递同一事件时，只有 A 能沿用上次的键。
 
 ![在 Patch Arena 中，发送逻辑选 A，测试选 B，重试策略采用两边相同的版本。](assets/compare.png)
 
 在 `deliver.js` 上选 **Use A**，在 `deliver.test.js` 上选 **Use B**，再给 `retry.js` 选 **Use shared version**。B 的测试会检查两次 HTTP 请求的键是否相同。要覆盖队列重新投递，还得把同一事件交给 `deliver()` 两次。
-
-### 直接连接本机助手
-
-在桌面端右侧选 **Agent** 或 **Compare**，点 **Set up agents**。用 **Probe** 探测可信的 Agent Client Protocol（ACP）命令，例如 `opencode acp`。选择或探测服务商时可能会启动本地程序，程序仍拥有操作系统赋予的权限。服务商可能收到代码，并对每次调用收费。
-
-- **Agent** 生成一份补丁或回答问题。打开 **Auto-verify** 且已有检查命令时，**Run & Verify** 会自动选取上下文，临时写入改动并执行命令。将轮数设为 2 可以在检查失败后尝试修复一次。检查命令可能在仓库外留下影响。
-- **Compare** 把同一份提示发给两到四组不同的服务商和模型组合，不请求 ACP 写文件或使用终端的权限。也可以在 **Paste responses** 中粘贴多份回复，依次在本地解析，然后到 Patch Arena 逐个文件选版本。
 
 ## 对照本地快照审查
 
@@ -60,6 +59,10 @@ pnpm web:dev --open "?demo=1"
 桌面端点 **Apply file** 就会写入该文件，点 **Revert file** 可恢复快照。批量操作遇错会停止，之前写入的改动会保留。**Finish review** 会删除备份，未应用的文件保持原样。请先提交或备份代码，混选后再跑一次项目测试。示例只模拟这些操作。
 
 焦点在审查控件上时，`j` / `k` 切换文件，`a` 应用，`r` 回退，`d` 切换并排和行内视图。可在 Settings 关闭字母快捷键。
+
+拖动分隔线可以调整面板大小，双击恢复默认布局。用 `⌘P` 找文件，`⌘K` 打开命令面板。Windows 和 Linux 上把 ⌘ 换成 Ctrl。
+
+> 仍习惯用网页对话？可在 **Settings → Legacy** 中单独开启旧版 **Copy & Paste**，默认关闭。
 
 ## rw 命令行
 

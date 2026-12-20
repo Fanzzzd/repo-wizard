@@ -4,7 +4,7 @@ Unpublished · [Source](https://github.com/Fanzzzd/repo-wizard) · Apache-2.0
 
 ## GitHub About
 
-Build prompts from local files, compare AI patches side by side and review each change before applying it. Desktop app and standalone Rust CLI.
+Run local coding agents over ACP, compare patches file by file and review changes against a snapshot. Desktop app and standalone Rust CLI.
 
 **Topics**
 
@@ -12,15 +12,15 @@ Build prompts from local files, compare AI patches side by side and review each 
 
 ## Show HN
 
-**Show HN: Repo Wizard – Turn an AI chat reply into a reviewable patch**
+**Show HN: Repo Wizard – Run coding agents and choose a patch for each file**
 
-I often have a file open in one window and a chat in another. Getting the right code into the prompt takes a few minutes. Getting five edited files back out of a long reply takes longer.
+I wanted the implementation from one agent and the regression test from another. In Repo Wizard I can run both agents on the same task, put their proposed files side by side, and pick a version for each file. I then get one diff against a snapshot of my repository.
 
-Repo Wizard puts the file tree, code and prompt side by side. Check a few files, copy the prompt to your chat, then paste the whole Markdown reply back. You get a diff against a local snapshot and can apply or revert each file.
+The sample shows a webhook sender. Both patches retry a failed request. One also keeps the same idempotency key when the queue redelivers the event. The other has a test that checks the key across retries. I’d take the implementation from A, the test from B and add a redelivery test.
 
-If you use local ACP agents, you can give several of them the same prompt. The sample shows why I wanted this. Two patches both retry a failed webhook, but only one keeps the same idempotency key when a queue redelivers the event. The other has the better test. In Patch Arena you can keep one file from each.
+The desktop app connects to local agents through the Agent Client Protocol. For a single agent, Run & Verify can give a failed check back to the agent for one repair attempt. It writes temporary edits and runs your command. Use trusted executables and expect providers to see the context you send. For terminal tasks, the standalone `rw` CLI can pack context and run a check.
 
-Try the sample from a checkout with `pnpm install` and `pnpm web:dev --open "?demo=1"`. It runs in memory with scripted replies. Real model calls can cost money. Only run agents and checks you trust, and test the files you combine.
+Try the sample from a checkout with `pnpm install` and `pnpm web:dev --open "?demo=1"`. It uses prepared proposals in memory. No provider calls.
 
 What’s the first change you’d want to split more finely than a file?
 
@@ -30,11 +30,11 @@ https://github.com/Fanzzzd/repo-wizard
 
 **Post** · [English card](assets/social-preview.png)
 
-Two AI patches fix a webhook retry. One handles queue redelivery. The other has the test I want. Repo Wizard lets me keep a file from each, then review them together. Try the sample without an API key. https://github.com/Fanzzzd/repo-wizard
+Give two coding agents the same bug. Keep A’s fix and B’s test. Repo Wizard lets you compare proposals file by file, then review the result against a snapshot. Try the sample without an API key. https://github.com/Fanzzzd/repo-wizard
 
 **Reply** · [Workspace](assets/workspace.png)
 
-You can also use a regular AI chat. Check files while reading the code, copy the prompt, and paste the full reply back to get a diff. No local agent required.
+The desktop app connects to local agents over ACP. With one agent, Run & Verify can send a failed check back for a repair. With several, Patch Arena lets you pick each file. Rerun tests on the combination.
 
 **Separate CLI post**
 
@@ -44,15 +44,16 @@ https://github.com/Fanzzzd/repo-wizard/blob/main/docs/BENCHMARKS.md
 
 ## GitHub release
 
-**Repo Wizard [tag] · Compose, compare and review in one workspace**
+**Repo Wizard [tag] · Run coding agents and compare their patches**
 
-The file tree, Monaco preview and prompt composer now stay open together. Resize the panes, sort the selection by token count and toggle reusable instructions as you read.
+Connect local coding agents over ACP, run them against the same task and review their patches alongside the code. The file tree, Monaco preview and agent controls stay open together.
 
-- **Copy & Paste** works with your existing AI chat. Use Preview to inspect the prompt and Review to inspect the reply.
 - **Agent** connects one local ACP provider. **Compare** sends a shared prompt to two to four distinct agent/model combinations. In **Patch Arena**, choose a version per file. In **Review**, check the result against the snapshot.
 - **Run & Verify** selects its own context, temporarily writes files and runs your command. Commands can have lasting effects. Test mixed selections separately.
 - **Related files** opens dependencies and the import map. **Signals** can turn file relationships and available Git history into a starting question or task.
 - The desktop launcher `repowizard` opens a folder. Download the separate `rw` archive for headless tasks. Check the archive against the adjacent `.sha256` and extracted files against the enclosed `SHA256SUMS.txt`.
+
+For manual browser chat, enable **Copy & Paste** under **Settings → Legacy**. It’s off by default.
 
 Back up your work. Review writes one file at a time. Earlier writes remain if a batch fails. Finish removes the backup. Compare declines ACP writes and terminal access, but local executables retain their OS permissions. Providers can receive code and bill for each run.
 
@@ -60,13 +61,13 @@ Windows desktop builds require WebView2. See [platform prerequisites](../CONTRIB
 
 ## V2EX · 分享创造
 
-**做了个桌面工具，把整段 AI 回复贴回来，就能逐个文件看 diff**
+**给几个编程助手同一道题，能不能留下 A 的实现、B 的测试？**
 
-我经常一边看代码一边跟 AI 聊。聊完以后，真正花时间的是从一大段回复里找到每个文件，再把改动搬回来。
+我写了个桌面工具 Repo Wizard。它通过 ACP 直接连接本机的编程助手。左边勾文件，中间看代码，右边给几个助手布置同一个任务。
 
-Repo Wizard 左边勾文件，中间看源码，右边写提示。把提示复制到常用的 AI 对话里，等它答完，把整段 Markdown 贴回来，逐个文件看差异，决定哪些要写进项目。
+内置示例里，两份补丁都能让 webhook 在超时后重试。但队列把同一条消息重新投递时，只有 A 能沿用之前的幂等键。B 的测试写得更细，会检查两次 HTTP 请求用的键是否相同。我在 Patch Arena 里选了 A 的实现、B 的测试，再对照本地快照看整组改动。混选后还要重跑测试。
 
-如果你用本地 ACP 助手，也可以把同一份提示交给几个助手。示例里我选了 A 的实现、B 的测试。结果放在一起还得重新跑测试。
+只用一个助手时，可以开 Run & Verify，让助手根据检查结果再改一次。这个操作会临时写文件、执行命令。习惯用终端的话，也有独立的 `rw` 命令行工具。
 
 仓库根目录运行 `pnpm install` 和 `pnpm web:dev --open "?demo=1"` 就能试。示例在内存里跑，不需要模型账号。真实调用会把代码交给配置的服务商，也可能分别收费。
 
@@ -90,7 +91,7 @@ https://github.com/Fanzzzd/repo-wizard
 
 在 `deliver.js` 上点 **Use A**，在 `deliver.test.js` 上点 **Use B**，再带上两边相同的 `retry.js`。点 **Review 3 files**，就能对照快照看改动。B 的测试检查了重试时的键。要覆盖重新投递，可以把同一个事件交给 `deliver()` 两次，比较两次发出的键。混选本身不会运行检查。
 
-也可以从工作区开始，勾选文件，把生成的提示复制到日常使用的 AI 对话里，再粘贴完整回复。桌面端应用改动时会逐个写文件，结束审查会删除备份。请事先备份，只运行可信的助手和命令。
+在自己的项目里，打开桌面端，通过 ACP 连接可信的本机助手。选 Compare 可以让多个助手处理同一任务，选 Agent 则能用 Run & Verify 临时写入改动并跑检查。服务商可能收到代码，也可能分别收费。审查时逐个文件应用，结束后会删除备份，请事先提交或备份代码。
 
 仓库根目录运行 `pnpm install` 和 `pnpm web:dev --open "?demo=1"` 即可体验内存示例。
 
@@ -98,11 +99,11 @@ https://github.com/Fanzzzd/repo-wizard
 
 ### 朋友圈
 
-同一个 webhook，进程内重试和队列重新投递，测的是两件事。把这个例子做进了 Repo Wizard，试试能不能一眼看出两份补丁的区别。
+用 Repo Wizard 给两个编程助手同一道题，最后选了 A 的实现、B 的测试。打开示例看第 6 行，能看出哪份补丁更能应付队列重复投递吗？
 
 ## Maintainer checklist
 
 - Run `uv run scripts/render_oss_assets.py` on macOS with Chrome after `pnpm install`. The script builds the web app, exercises the in-memory sample at 2×, frames the captures, checks the [CLI figure](assets/benchmark-v13.svg) and prints the QA directory. Its window chrome is presentation artwork.
-- Check the [banner](assets/banner.png) and [workspace](assets/workspace.png) at full width and 320px. In [Patch Arena](assets/compare.png), check A for the sender and B for its test. In [Review](assets/review.png), check three pending files and “No checks run”.
+- Check the [banner](assets/banner.png) and [workspace](assets/workspace.png) at full width and 320px. The workspace should show only Agent and Compare, with two prepared proposals and Open Patch Arena. In [Patch Arena](assets/compare.png), check A for the sender and B for its test. In [Review](assets/review.png), check three pending files and “No checks run”.
 - Use the [English card](assets/social-preview.png) for GitHub and X. For 小红书 and 朋友圈, start with the [square card](assets/social-preview-zh-square.png), then show Patch Arena and Review.
 - Replace `[tag]`, use absolute links in published release notes, and verify downloads, checksums and platform requirements for that build. Keep the [benchmark report](BENCHMARKS.md) separate from product claims.

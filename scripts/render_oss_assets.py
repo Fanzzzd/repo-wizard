@@ -19,7 +19,7 @@ from contextlib import closing, contextmanager
 from pathlib import Path
 
 import websocket
-from PIL import Image, ImageChops
+from PIL import Image, ImageChops, ImageStat
 
 ROOT = Path(__file__).resolve().parents[1]
 ASSETS = ROOT / "docs/assets"
@@ -140,6 +140,12 @@ class Page:
             throw Error(JSON.stringify(state));
         }"""
         return self.js(ready, selector, keys)
+
+    def assert_agent_ui(self):
+        assert self.js(r"""!document.querySelector('.rw-copy, .rw-response, .rw-paste, [aria-label="Markdown response"]') &&
+            !/Copy & Paste|Legacy copy|Generate & Copy Prompt|Paste (raw )?response|Try example|Copy preview|Copy answer/i.test(document.body.innerText)""")
+        assert self.js("""!document.querySelector('.rw-task-modes') ||
+            [...document.querySelectorAll('.rw-task-modes button')].map(b=>b.innerText.trim()).join('|') === 'Agent|Compare' """)
 
     def capture(self):
         data = self.call("Page.captureScreenshot", format="png", fromSurface=True)
@@ -280,6 +286,7 @@ def walkthrough(page, base, work):
         f"{path} · {'Identical' if path == 'src/retry.js' else 'Different'} · Using {slot}"
         for path, slot in CHOICES.items()
     ], rows
+    page.assert_agent_ui()
     compare = page.capture()
     compare_measurements(page, compare)
     compare.save(work / "compare-raw.png")
@@ -297,6 +304,7 @@ def walkthrough(page, base, work):
         rows
     )
     assert page.js("document.querySelector('.rw-checks').innerText.startsWith('No checks run')")
+    page.assert_agent_ui()
     image = page.capture()
     check_indicators(page, image, inline=False)
     image.save(work / "review-raw.png")
@@ -318,6 +326,7 @@ def qa_views(page, base):
         w, h = (390, 844) if name.endswith("-narrow") else (1200, 800)
         page.open(base + path, w, h)
         page.settle(selector, KEYS if name.startswith("compare") else ())
+        page.assert_agent_ui()
         image = page.capture()
         if name == "compare-narrow":
             check_indicators(page, image, inline=True)
@@ -352,9 +361,20 @@ def workspace(page, base, work):
     page.settle(".rw-editor", [line])
     assert page.js("""document.querySelectorAll('.rw-picked-row').length === 3 &&
         document.querySelectorAll('.rw-splitter').length === 3 &&
-        document.querySelector('.rw-response textarea').getBoundingClientRect().bottom < innerHeight &&
+        document.querySelector('.rw-composer[data-channel="compare"]') &&
+        document.querySelectorAll('.rw-sample-slot').length === 2 &&
+        document.querySelector('.rw-sample-actions button').innerText.trim() === 'Open Patch Arena' &&
+        document.querySelector('.rw-sample-actions button').getBoundingClientRect().bottom < innerHeight &&
         [...document.images].every(i=>i.complete && i.naturalWidth>0)""")
+    page.assert_agent_ui()
     page.capture().save(work / "workspace-raw.png")
+    page.click("Agent")
+    page.settle(".rw-sample-verify")
+    page.assert_agent_ui()
+    assert page.js("document.querySelectorAll('.rw-sample-slot').length === 1")
+    page.capture().save(QA / "agent.png")
+    page.click("Compare")
+    page.settle('.rw-composer[data-channel="compare"]')
     # Exercise the mounted editor across real file changes. A state-only test
     # won't catch a disposed Monaco instance clearing the next view's DOM.
     page.click("retry.js")
@@ -395,6 +415,39 @@ def workspace(page, base, work):
         windowsVirtualKeyCode=27,
     )
     wait_for(lambda: page.js("!document.querySelector('[aria-modal=true]')"))
+    page.click("Open Patch Arena")
+    page.settle(".rw-comparison", KEYS)
+    page.assert_agent_ui()
+    print("Agent and Compare tabs, file switches, three separators and Patch Arena passed")
+
+
+def legacy_check(page, base):
+    # Use the same Settings control as a person would. The disposable Chrome
+    # profile is isolated and no opt-in view is used for publication.
+    def toggle(enabled):
+        page.js("document.querySelector('[aria-label=Settings]').click()")
+        page.settle(".rw-legacy-settings")
+        assert (
+            page.js("document.querySelector('.rw-legacy-settings [role=switch]').ariaChecked")
+            == str(not enabled).lower()
+        )
+        page.click("Enable legacy Copy & Paste workflow")
+        page.click("Save settings")
+        wait_for(lambda: page.js("!document.querySelector('[aria-modal=true]')"))
+        wait_for(
+            lambda: page.js(
+                "value=>JSON.parse(localStorage.getItem('app-settings.json'))?.legacyClipboardEnabled===value",
+                enabled,
+            )
+        )
+
+    page.open(base + "/?demo=1&manual=1&legacyClipboardEnabled=true")
+    page.settle(".rw-sample-agents")
+    page.assert_agent_ui()
+    toggle(True)
+    page.open(base + "/?demo=1")
+    page.settle('.rw-composer[data-channel="compare"] .rw-paste')
+    page.click("Legacy copy")
     page.click("Try example")
     page.click("Review")
     page.settle(".rw-review .monaco-diff-editor", [KEYS[0]])
@@ -404,9 +457,17 @@ def workspace(page, base, work):
     page.click("deliver.js")
     page.click("Simulate revert")
     wait_for(lambda: page.js("!document.querySelector('[data-status=applied]')"))
-    print(
-        "File switches, three separators, meta prompts, clipboard review, apply and revert passed"
-    )
+    page.click("Finish review…")
+    page.click("End simulation")
+    page.settle('.rw-composer[data-channel="clipboard"]')
+    page.click("Try example")
+    toggle(False)
+    page.settle('.rw-composer[data-channel="compare"]')
+    page.assert_agent_ui()
+    page.open(base + "/?demo=1")
+    page.settle(".rw-sample-agents")
+    page.assert_agent_ui()
+    print("Legacy Settings opt-in, reload, review, apply, revert and opt-out passed")
 
 
 # Each product view is a single unedited Chrome capture. Only the surrounding
@@ -474,6 +535,34 @@ def wallpaper():
     </svg>"""
 
 
+def framed_capture(page, work):
+    """Reject stale or tiled compositor frames before publishing a screenshot."""
+    src, left, top, width, height = page.js("""(() => {
+        const img = document.querySelector('.window img');
+        const r = img.getBoundingClientRect();
+        return [img.getAttribute('src'), ...[r.x,r.y,r.width,r.height].map(n=>Math.round(n*devicePixelRatio))];
+    })()""")
+    with Image.open(work / src) as original:
+        expected = original.resize((width, height), Image.Resampling.LANCZOS)
+    for _ in range(3):
+        image = page.capture()
+        # Ignore the rounded edges and allow for the crop on the landscape card.
+        region = (24, 24, width - 24, min(height, image.height - top) - 24)
+        actual = image.crop((left, top, left + width, top + height)).crop(region)
+
+        # Filter out subpixel differences in Chrome's reduction of the social cards.
+        def reduced(im):
+            return im.resize((180, 100), Image.Resampling.BOX)
+
+        diff = ImageChops.difference(reduced(actual), reduced(expected.crop(region)))
+        if max(ImageStat.Stat(diff).rms) < 5:
+            return image
+        page.js(
+            "new Promise(resolve => requestAnimationFrame(()=>requestAnimationFrame(()=>resolve(true))))"
+        )
+    raise AssertionError(f"Rendered window does not match {src}")
+
+
 def render_cards(page, work):
     mark = (ROOT / "public/wand.svg").read_text()
     # Use the original paths with the transparent background of the release banner.
@@ -494,7 +583,7 @@ def render_cards(page, work):
         page.open(path.as_uri(), w, h)
         page.settle(".window img")
         assert page.js("[...document.images].every(i=>i.complete && i.naturalWidth>0)")
-        image = page.capture()
+        image = framed_capture(page, work)
         assert image.size == (2 * w, 2 * h)
         if name == "banner":
             # Guard against a zero-size SVG clip path silently erasing the mark.
@@ -508,7 +597,7 @@ def render_cards(page, work):
         "banner",
         1440,
         656,
-        f'<div class="hero">{mark}<h1>Repo Wizard</h1><p>Pick files. Ask any AI.<br>Review every change.</p></div>'
+        f'<div class="hero">{mark}<h1>Repo Wizard</h1><p>Run coding agents.<br>Compare patches.<br>Review every change.</p></div>'
         + window("workspace", "top:38px;left:553px;width:828px"),
     )
     lockup = f'<div class="small">{mark}Repo Wizard</div>'
@@ -544,6 +633,7 @@ def main():
             workspace(page, base, work)
             walkthrough(page, base, work)
             qa_views(page, base)
+            legacy_check(page, base)
             check_chart(page)
             render_cards(page, work)
         for name in [

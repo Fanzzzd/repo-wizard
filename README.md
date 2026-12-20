@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/assets/banner.png" alt="Repo Wizard — Pick files. Ask any AI. Review every change.">
+  <img src="docs/assets/banner.png" alt="Repo Wizard — Run coding agents. Compare patches. Review every change.">
 </p>
 
 <p align="center">
@@ -11,45 +11,44 @@
 
 # Repo Wizard
 
-Repo Wizard is a desktop workspace for turning AI replies into changes you can review. Read a file while you write the prompt. Use the AI chat you already have, or connect local coding agents. If you like one agent’s implementation and another’s tests, keep both.
+Run local coding agents from one desktop workspace through the Agent Client Protocol (ACP). Give a task to one agent and run your tests, or send it to several agents and compare their patches. Keep the implementation from one and the tests from another, then review the combined changes against a snapshot of your files.
+
+[Download Repo Wizard](https://github.com/Fanzzzd/repo-wizard/releases) for macOS, Windows or Linux. These screenshots show this checkout. For features newer than the latest release, [build from source](CONTRIBUTING.md#local-development).
+
+![Three resizable panes show selected files and token estimates, the original source in Monaco and two prepared proposals in Compare.](docs/assets/workspace.png)
+
+## Connect a coding agent
+
+Open a repository and choose **Agent** or **Compare** in the right pane. Under **Set up agents**, select a trusted ACP command such as `opencode acp`. Click **Probe** to see available models. Choosing or probing a provider can start its local executable. It retains its operating-system permissions. Providers may receive code and charge for each run.
+
+Click a filename to read it. Check a file to include it in the task, or switch **Full** to **Outline** to save tokens. **Related files** shows imports and callers. **Signals** suggests tasks based on dependencies and available Git history. Add shared instructions or a Git diff under **Meta prompts → Manage**.
+
+### Run one agent
+
+In **Agent**, choose **Q&A** to ask about the code or **Edit** to request a patch. With automatic checks off, **Run agent** sends your task and selected context. Review opens when a patch arrives.
+
+With **Auto-verify** on and a check command set, **Run & Verify** selects its own context, writes temporary edits and runs that command. Choose two turns to allow one repair attempt after a failure. Inspect the command first. Checks can have lasting effects outside the repository.
+
+### Compare agents in Patch Arena
+
+Choose **Compare** and select two to four distinct provider/model pairs. With two slots, click **Run 2 agents** to send both agents the same task and context. Compare requests no ACP file writes or terminal access. In **Patch Arena**, select one version per file.
 
 ## Try the workspace
 
-[Download a desktop release](https://github.com/Fanzzzd/repo-wizard/releases) for macOS, Windows or Linux. These screenshots show this checkout. For features newer than the latest release, [build from source](CONTRIBUTING.md#local-development).
-
-To try the browser sample, run these commands from the repository with Node 22+ and pnpm 10+.
+To explore Patch Arena without calling a provider, run these commands from the checkout with Node 22+ and pnpm 10+.
 
 ```sh
 pnpm install
 pnpm web:dev --open "?demo=1"
 ```
 
-[Open the local sample](http://localhost:1420/?demo=1) while the server runs. It includes a small webhook sender and two scripted proposals. No account or agent required. Sample files stay in memory. Copy uses your clipboard.
+[Open the local sample](http://localhost:1420/?demo=1) while the server runs. Click **Open Patch Arena** to explore two prepared proposals. The sample keeps files in memory and simulates apply and revert. Live agent runs require the desktop app.
 
-![Three resizable panes with selected files and token estimates, the original sender in Monaco and a prompt ready to copy.](docs/assets/workspace.png)
-
-### Use any AI chat
-
-1. **Choose context.** In the desktop app, open a repository. Click a filename to read it and check the box to include it. Click **Full** to send an outline instead. Sort selected files by token count to find the expensive ones. **Related files** shows dependencies and **Signals** suggests tasks based on imports and Git history when available.
-2. **Compose.** Use **Edit** for changes or **Q&A** for explanations. Add a file tree, a Git diff, captured terminal output or your own instructions under **Manage**. The inline estimate counts files and instructions. **Preview** shows the assembled prompt and its estimated size.
-3. **Generate & Copy Prompt.** Send the prompt to your chat, then paste the full Markdown reply into **Paste response** and click **Review**. For a quick browser walkthrough, use **Try example**. The sample accepts whole-file replacements for existing sample files. Desktop also supports unified diffs and search/replace blocks.
-
-Drag a divider to resize a pane. Double-click to reset it. Use `⌘P` to find a file or `⌘K` for commands. On Windows and Linux, use Ctrl.
-
-## Compare two approaches
-
-In the sample, open **Patch Arena**. Both proposals retry a webhook after a 504. Look at line 6. A uses the event ID. B generates a UUID once per call. Both reuse the key on an HTTP retry, but only A reuses it if the queue delivers the same event again.
+Both proposals retry a webhook after a 504. Look at line 6. A uses the event ID. B generates a UUID once per call. Both reuse the key on an HTTP retry, but only A reuses it if the queue delivers the same event again.
 
 ![Patch Arena with A selected for the sender, B for the test, and the shared retry policy included.](docs/assets/compare.png)
 
 Choose **Use A** for `deliver.js`, **Use B** for `deliver.test.js`, and **Use shared version** for `retry.js`. B’s test checks that two HTTP attempts use the same key. It still misses queue redelivery. A test for that case would call `deliver()` twice with the same event.
-
-### Connect a local agent
-
-In the desktop composer, choose **Agent** or **Compare**, then **Set up agents**. Probe a trusted Agent Client Protocol (ACP) command such as `opencode acp`. Selecting or probing a provider can start a local executable. It retains its operating-system permissions. Providers may receive code and charge for each run.
-
-- **Agent** requests one patch or answers a question. With **Auto-verify** enabled and a check command present, **Run & Verify** builds its own context, temporarily writes changes and runs that command. Choose two turns to allow one repair attempt. Check commands can have lasting effects outside the repository.
-- **Compare** sends the same prompt to two to four distinct provider/model pairs. It requests no ACP writes or terminal access. You can also use **Paste responses** and analyze each reply locally. Choose one version per file in Patch Arena.
 
 ## Review against your files
 
@@ -60,6 +59,10 @@ Click **Review 3 files** in the example. Green and red now show changes against 
 On desktop, **Apply file** writes immediately. **Revert file** restores the snapshot for that file. A batch stops on error and leaves earlier writes in place. **Finish review** releases the backup and leaves pending files untouched. Commit or back up your work first, and test the combined result. The sample simulates these actions.
 
 With focus on review controls, use `j` / `k` to move between files, `a` to apply, `r` to revert and `d` to toggle split and inline views. You can disable letter shortcuts in Settings.
+
+Drag a divider to resize a pane. Double-click to reset it. Use `⌘P` to find a file or `⌘K` for commands. On Windows and Linux, use Ctrl.
+
+> Prefer a browser chat? Enable **Copy & Paste** under **Settings → Legacy**. It’s off by default.
 
 ## rw CLI
 
