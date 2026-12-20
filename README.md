@@ -1,45 +1,61 @@
 <p align="center">
-  <img src="docs/assets/banner.png" alt="Repo Wizard. A new kind of coding harness. No chat transcript. Pick the context, compare the patches, check every diff.">
+  <img src="docs/assets/banner.png" alt="Repo Wizard. A new kind of coding harness. Describe the change. It reads your code, makes the edit and runs your check. You accept or undo. Desktop app, terminal UI and CLI. The desktop window shows a recorded run of the bundled sample. The terminal window in front shows rw tui on the same sample.">
 </p>
 
 <p align="center">
   <a href="https://github.com/Fanzzzd/repo-wizard/releases">Desktop releases</a> ·
-  <a href="#try-the-workspace">Try the sample</a> ·
+  <a href="#try-the-sample">Try the sample</a> ·
+  <a href="#rw-tui">rw tui</a> ·
   <a href="#rw-cli">rw CLI</a> ·
   <a href="docs/README.zh-CN.md">简体中文</a>
 </p>
 
 # Repo Wizard
 
-Repo Wizard is a new kind of harness for coding agents. It has no chat transcript. You choose the files each agent reads, and a run returns patches. Send the same task to two to four local agents, keep A’s implementation and B’s test, then review the combination against a snapshot of your files before you apply it. The same Rust engine packs context and runs single checked tasks headless in the [`rw` CLI](#rw-cli).
+Repo Wizard is a harness for coding agents. You describe a change in plain words. The harness picks the files the agent needs, the agent makes the edit, and the harness runs your project's own check. You get one result with two buttons: accept or undo. It works with the agents you already have (opencode, Claude, Codex, Gemini, Goose) and runs as a desktop app, a terminal UI (`rw tui`) and a CLI (`rw run`).
+
+A passing check means your check passed. It does not prove the change is right, so the diff is one key away.
 
 [Download Repo Wizard](https://github.com/Fanzzzd/repo-wizard/releases) for macOS, Windows or Linux. These screenshots show this checkout. For features newer than the latest release, [build from source](CONTRIBUTING.md#local-development).
 
-![The center shows Round 1 of the webhook fix, two prepared proposals and src/deliver.js. The right pane lists three selected files by token count. The left rail lists three threads under the outbox project and one settled thread folded away.](docs/assets/workspace.png)
+![The task sheet for "10% off orders over $100". Four steps read Read 4 files, Edit 2 files, Check passed and Result Ready. The result card says "Recorded run: the change passed the check" with the buttons Simulate accept, Discard and View diff. The header carries the label Sample · recorded. The left rail lists three tasks in the shop-app project.](docs/assets/workspace.png)
+
+The desktop app showing the bundled sample. This is a recorded run. Nothing executes in the browser sample.
 
 ## How a task runs
 
-1. **Pick the context.** Check the files the agent should read. Send each one in **Full** or as an **Outline** of signatures, and see its token cost against the budget.
-2. **Run local agents.** Give the task to one agent, or send the same task and context to two to four agents over the Agent Client Protocol (ACP).
-3. **Compare the patches.** **Patch Arena** lines the proposals up file by file. Pick one version per file.
-4. **Review against a snapshot.** **Review** shows your picks as a diff against the original files. Apply or revert each file, then run your check command.
-5. **Or skip the window.** `rw` packs context and runs a single task with a check from a terminal.
+1. **Describe the change.** Write the goal on the task sheet and press **Run** (`⌘↵`). The line under the goal says what the run will do before it starts.
+2. **Read.** The harness picks the files the agent needs and fits them into a token budget, some in full and some as an outline of signatures.
+3. **Edit.** Your agent proposes the change over the Agent Client Protocol (ACP).
+4. **Check.** The harness tries the change in your folder, runs your check command and puts the files back. With **Try again once if the check fails** on, a failed check goes back to the agent for one more try.
+5. **Result.** One card states the outcome. **Accept** writes the change. **Discard** drops it. After Accept, **Undo** puts the written files back exactly as they were and **Done** removes the undo copy.
 
-## The three panes
+The card uses a fixed sentence for each outcome. None of them says the change is right.
 
-- **Center · Workbench** — The task spec and round stay above the code. The line under the run button says what the run will produce or what is still missing. During a run, each agent gets a card with its stage, elapsed time, output and cancel control. Open **Patch Arena** or **Review** in the same space. Use **New round** for a revision and **History** to revisit earlier instructions and outcomes. There’s no chat transcript to scroll through.
-- **Right · Files** — Click a filename to preview it in Monaco. Check it to include it in the task, then choose **Full** to send the whole file or **Outline** to send signatures without function bodies. The tree uses 89 file and folder icons. **Selected files** shows each file's mode and token cost against the budget, sorted by estimated tokens or name. **Related files** shows imports, callers and the dependency map. **Files** folds away for split diffs. Click **Files** in the top bar to bring it back.
-- **Left · Threads** — Each task is a thread. The project row holds three icons. **+** starts a thread in the current worktree. It has its own draft and file selection, but shares files on disk. For changes that need a separate checkout, click the branch icon, **New worktree thread**. Enter a new branch name and an optional base ref. The filter icon searches threads and narrows the list by status.
+| The card says | What happened | What you can do |
+| --- | --- | --- |
+| The change passed your check. | Your check command ran on the change and exited 0. | **Accept**, **Discard**, **View diff** |
+| Ready, not checked. | No check ran. None was found, or it was turned off. | **View diff**, **Accept without a check**, **Check now** |
+| The check still fails after 2 tries. | The check ran and failed. The first lines of its output are on the card. | **View diff**, **Run again**, **Discard** |
+| Files changed since the check. | A file changed after the check, so the verdict no longer covers what is on disk. | **Check again** |
+| 2 files written to main. | Accept wrote the files. The undo copy is still there. | **Done**, **Undo**, **Check again** |
+| No change was made. | The agent returned no edit. | **Edit goal** |
+| The run stopped. | The agent or the harness failed. The reason follows on the same line. | **Run again** |
 
-Use **Auto-select** to find files from your instructions. **Signals** suggests tasks based on dependencies and available Git history. Under **Attach**, switch on **File tree**, **Git diff** or **Terminal** output for the prompt, and open **Rules** for shared instructions. **Format** sets how the agent returns edits.
+The green mark appears only on a check that ran here and passed. A change without a check never shows it.
 
-Each thread row carries a status dot, its branch and a short note. A running thread shows **Working** where its time would be. **2 diff** flags files to compare. **3 pending** means three changes need a decision in **Review**. Background results and failures appear in bold with an accent dot until you open the thread.
+## The desktop app
 
-When a thread is **Done**, click the checkmark to fold it into **Settled** at the bottom of the list. Use **···** to pin it, mark it unread or archive it. Settling and archiving keep the checkout. Starting another round brings the thread back into the list. The filter icon also shows only **Working**, **Done**, **Settled** or **Archived** threads. A chip under the project name names the active filter and clears it.
+- **Task sheet.** One task, one sheet: the goal, four steps (Read, Edit, Check, Result) and one result card. There is no chat transcript to scroll through. The caret next to **Run** offers **Ask a question (no edits)** for questions about the code.
+- **Change…** One popover holds the agent, the model, the check command, **Run the check** and **Try again once if the check fails**.
+- **View diff.** Monaco shows each changed file against your file. Leave with `Esc` or **Back to task**. **Run check** runs your check command and reports its exit code in the **Check** tab. **Accept anyway** appears only when the change is unchecked or its check failed.
+- **Files.** The right pane is closed until you open it. For an edit it lists the files **Read by the harness** and the files **Changed**. Click a file to preview it.
+- **Terminal.** A docked panel under the task with a **Shell** tab and a **Check** tab. Open it with **Terminal** in the header, `` Ctrl+` `` or `⌘J`. Pressing Enter in the shell, or any file change in the folder, marks a finished check as out of date.
+- **Tasks.** The left rail lists the tasks of one project. **+** starts a task in the current folder. The branch icon, **New task in a worktree**, gives a task its own branch and folder. While one task is running or waiting for your decision, a second task in the same folder cannot start. Its sheet names the task that holds the folder and offers **Open that task**. Settle, pin or archive a finished task from its row, and narrow the list with the filter icon.
 
-Switching threads restores the task, focused file and patch choices. Finish an active desktop review before switching worktrees. If you delete the last thread in a managed worktree, choose **Keep files on disk** to retain the checkout. **Remove worktree** keeps the branch. **Force remove** discards uncommitted files.
+Use `⌘P` to find a file and `⌘K` for commands. On Windows and Linux, use Ctrl. In the diff view, `j` / `k` move between files, `a` applies a file, `r` reverts it and `d` toggles split and inline. You can turn letter shortcuts off in Settings.
 
-## Try the workspace
+## Try the sample
 
 Use Node 22+ and pnpm 10+ from the repository root.
 
@@ -48,37 +64,38 @@ pnpm install
 pnpm web:dev --open "?demo=1"
 ```
 
-[Open the local sample](http://localhost:1420/?demo=1) while the server runs. Switch to **Add jitter to 503 backoff** and watch the editor and file selection change. Return to **Retry webhook on 504** and click **Open Patch Arena**. The browser simulates worktrees, apply and revert in memory. Both proposals are prepared examples. No provider calls or Git changes are involved.
+[Open the local sample](http://localhost:1420/?demo=1) while the server runs. The project is `samples/shop-app`, a small cart with one pricing rule. The task **10% off orders over $100** opens on its result. Click **View diff** to read the two changed files, then **Simulate accept** and **Simulate undo** to see the next steps.
 
-### Pick A’s fix and B’s test
+The header says **Sample · recorded**. The browser replays a run that the real `rw` binary recorded in `samples/shop-app/run.json`. No agent runs, no check runs and no file is written. **Run** and **Check again** say so instead of pretending. The terminal panel opens as an empty frame, because the terminal runs in the desktop app.
 
-Both proposals retry a webhook after a 504. Look at line 6. A uses `event.id`. B generates a UUID once per `deliver()` call. Both reuse the key on an HTTP retry. When the queue delivers the same event again, only A reuses the original key.
+## rw tui
 
-![Patch Arena highlights the two keys in yellow. The file tabs show A selected for the sender, B for the test and the shared retry policy included.](docs/assets/compare.png)
+The same loop in a terminal. `rw tui` is part of the `rw` binary.
 
-The tabs group files as **Different** or **Identical**. Each tab shows which version you picked and its added and removed lines. Choose **Use A** for `deliver.js`, **Use B** for `deliver.test.js`, and **Use shared version** for `retry.js`. B’s test checks that two HTTP attempts use the same key. To cover queue redelivery, call `deliver()` twice with the same event and compare the keys.
+![A terminal screen. The left column lists two tasks and two worktrees. The right column shows the goal, the steps Read 4 files, Edit 2 files, Check passed and Ready, and a card that says "The change passed your check" with the keys Enter Accept and u Discard. The top right corner reads SAMPLE · sample-agent.](docs/assets/tui.png)
 
-### Review against the snapshot
+Rendered from `rw tui --demo` on the bundled sample project. The agent step replays a prepared change. The check (`npm test`) ran for real.
 
-Click **Review 3 files**. Red and green show how your choices change the original files. **Selected · A** identifies the source of this file. **No checks run** means the combination still needs testing. On desktop, **Run check** runs the detected check command in Terminal and reports its exit status. Without a detected command it opens Terminal. A pass counts only for the files applied when it ran. Apply your picks, then run it again.
+```sh
+rw tui --demo
+rw tui --repo . --verify "pnpm test:ui"
+```
 
-![Snapshot Review shows the random key replaced by the event ID. Three files are pending and no checks have run.](docs/assets/review.png)
+`--demo` copies the sample into a temporary folder and needs Node for its check. Without it, `rw tui` works on your repository with the first local agent it finds, or the one you name with `--agent`.
 
-On desktop, commit or back up your work first. **Apply file** writes immediately. **Revert file** restores the snapshot for that file. A batch stops on error and leaves earlier writes in place. **Finish review** releases the backup, keeps applied changes and leaves pending files untouched. Test the combined result.
+Type the goal and press Enter. On a result, `Enter` accepts and `u` discards. After Accept, `u` undoes and `Enter` finishes. `d` opens the diff and `f` lists the files the harness read and changed. `a` accepts a failed or unchecked change after asking once. `t` opens your shell, `?` lists every key and `q` quits. `rw tui` needs a real terminal. Use `rw run` in scripts.
 
 ## Connect a coding agent
 
-Open a repository in the desktop app. Until an agent is connected, the run button reads **Connect** plus the agent name, for example **Connect Claude Code**. Click it to list the agent's models. Choose **Set up** to add a trusted Agent Client Protocol (ACP) command such as `opencode acp` or to change the default agent. Choosing or connecting a provider can start its local executable with its operating-system permissions. Providers may receive code and charge for each run. A Git worktree separates files but does not sandbox commands.
+Open a repository in the desktop app. Until an agent is connected, the run button reads **Connect** plus the agent name, for example **Connect Claude Code**. Click it to list the agent's models. Under **Change…**, choose **Set up** to add a trusted Agent Client Protocol (ACP) command such as `opencode acp` or to change the default agent.
 
-- **Agent** — Choose **Q&A** to ask about code or **Edit** to request a patch. With automatic checks off, **Generate patch** sends your task and selected context. Review opens when a patch arrives.
-- **Run & Verify** — Enable **Auto-verify** and set a trusted check command. This mode selects its own context, writes temporary edits and runs the command. Set **Turns** to 2 for one repair attempt after failure. Commands can have lasting effects outside the repository.
-- **Compare** — Select two to four distinct provider/model pairs. **Run 2 agents** sends both agents the same task and context. Compare declines ACP file writes and terminal access. Pick one version per file in Patch Arena.
+Choosing or connecting a provider can start its local executable with its operating-system permissions. Providers may receive code and charge for each run. A Git worktree separates files but does not sandbox commands.
+
+The check command runs in your folder with the change applied, and the files are put back afterwards. Use a command you trust. It can have lasting effects outside the repository, and a dev server watching the folder will see the files change and change back.
+
+Commit your work before you accept. **Accept** writes every file or none: if one write fails, the files already written are put back and the card says why. **Done** removes the undo copy.
 
 Manual **Copy & Paste** is off by default and can be enabled under **Settings → Legacy**.
-
-### Shortcuts
-
-Drag a divider to resize a pane or double-click to reset it. Use `⌘P` to find a file or `⌘K` for commands. On Windows and Linux, use Ctrl. With focus on review controls, use `j` / `k` to move between files, `a` to apply, `r` to revert and `d` to toggle split and inline views. You can disable letter shortcuts in Settings.
 
 ## rw CLI
 
@@ -113,12 +130,14 @@ See [`rw run --help` and broker modes](docs/BENCHMARKS.md#cli-modes). Use `--ter
 
 ## CLI benchmark
 
+The numbers below measure the `rw` CLI in terminal mode. The desktop app and `rw tui` use the one-shot loop and were not benchmarked.
+
 We compared the frozen `rw v13` CLI in `--terminal-mode` with stock Codex on 76 paired tasks using `gpt-6.3-astra` at medium effort, one rollout per arm per task. They solved 62/76 and 60/76 respectively. The `rw` runs used 59.4% fewer total tokens, had 33.4% lower estimated cost at the stated API rates and had 27.0% lower p90 wall time. On the 30 held-out Python repositories with no overlap with development, both solved 22/30. Tokens fell 62.2% and estimated cost fell 34.4% on that subset.
 
 Our scorer returned `TIE_INCONCLUSIVE`. The 95% interval for the all-task median latency ratio extended above the 0.90 ceiling. This author-run evaluation covers the CLI only. [Results, uncertainty and sensitivity checks](docs/BENCHMARKS.md).
 
 ## Development
 
-Tauri v2, Rust, TypeScript, Effect UI and lazy-loaded Monaco code and diff views.
+Tauri v2, Rust, TypeScript, Effect UI, lazy-loaded Monaco diff views and a lazy-loaded xterm.js terminal. `rw tui` is built with ratatui.
 
 [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [Apache-2.0](LICENSE)

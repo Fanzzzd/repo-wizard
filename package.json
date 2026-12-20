@@ -1,6 +1,6 @@
 {
   "name": "repo-wizard",
-  "description": "Run local coding agents over ACP, compare patches file by file and review changes against a snapshot. Includes the standalone rw CLI.",
+  "description": "A new kind of coding harness: desktop app, terminal UI and CLI.",
   "license": "Apache-2.0",
   "repository": {
     "type": "git",

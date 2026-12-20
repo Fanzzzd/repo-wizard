@@ -1,45 +1,61 @@
 <p align="center">
-  <img src="assets/banner.png" alt="Repo Wizard 是一种新的编程 harness。没有聊天记录，自己选上下文，并排比较补丁，逐个文件检查改动。">
+  <img src="assets/banner.png" alt="Repo Wizard，一种新的编程 harness。说出你要改什么，它读代码、动手改、跑检查，满意就收下，不满意就撤销。有桌面应用、终端界面和命令行三种用法。图中的桌面窗口是内置示例的一次录制运行，前面的终端窗口是 rw tui 在同一个示例上的画面。">
 </p>
 
 <p align="center">
   <a href="https://github.com/Fanzzzd/repo-wizard/releases">下载桌面版</a> ·
-  <a href="#试用工作区">试用示例</a> ·
+  <a href="#试用示例">试用示例</a> ·
+  <a href="#rw-tui">rw tui</a> ·
   <a href="#rw-命令行">rw 命令行</a> ·
   <a href="../README.md">English</a>
 </p>
 
 # Repo Wizard
 
-Repo Wizard 是一种新的编程 harness，用来驱动本机的编程助手。它没有聊天记录。助手读哪些文件由你勾选，一次运行交回的是补丁。把同一个任务交给两到四个助手，选 A 的实现、B 的测试，对照本地文件快照审查这组改动，确认后再写入。打包上下文、运行单个任务并执行检查，也可以不开界面，用同一套 Rust 引擎的 [`rw` 命令行](#rw-命令行)完成。
+Repo Wizard 是给编程 agent 用的 harness。你用大白话说要改什么，harness 挑出 agent 需要读的文件，agent 动手改，harness 再跑一遍你项目自己的检查。最后只有一个结果和两个按钮：收下，或者撤销。它直接用你已有的 agent（opencode、Claude、Codex、Gemini、Goose），有桌面应用、终端界面（`rw tui`）和命令行（`rw run`）三种用法。
+
+检查通过只说明你的检查通过了，不代表改动一定正确，所以 diff 一键可看。
 
 [下载 macOS、Windows 或 Linux 桌面版](https://github.com/Fanzzzd/repo-wizard/releases)。截图来自当前源码。如果发布版还没有你想用的功能，可以[从源码构建](CONTRIBUTING.zh-CN.md#本地开发)。
 
-![中间是 webhook 修复的第一轮任务说明、两份准备好的方案和 src/deliver.js 源码，右侧按 token 数列出三个已选文件，左侧在 outbox 项目下列出三个任务，另有一个已收起的任务。](assets/workspace.png)
+![任务"10% off orders over $100"的任务页。四个步骤依次是 Read 4 files、Edit 2 files、Check passed 和 Result Ready。结果卡片写着 Recorded run: the change passed the check，下面是 Simulate accept、Discard 和 View diff 三个按钮。顶栏标着 Sample · recorded。左栏列出 shop-app 项目下的三个任务。](assets/workspace.png)
+
+桌面应用里的内置示例。这是一次录制的运行，浏览器示例里不会执行任何东西。
 
 ## 一个任务怎么跑
 
-1. **选上下文**　勾选助手要读的文件。每个文件可以用 **Full** 发全文，也可以用 **Outline** 只发函数签名，token 开销会与预算对照。
-2. **运行本机助手**　把任务交给一个助手，或者通过 Agent Client Protocol（ACP）把同一份任务和上下文发给两到四个助手。
-3. **比较补丁**　**Patch Arena** 按文件并排列出各份方案，每个文件选一个版本。
-4. **对照快照审查**　**Review** 显示所选版本相对原文件的差异。逐个文件应用或回退，再跑检查命令。
-5. **或者不开界面**　在终端用 `rw` 打包上下文，或运行单个任务并执行检查。
+1. **说出要改什么**　在任务页写下目标，点 **Run**（`⌘↵`）。目标下方的一行字会先说明这次运行要做什么。
+2. **Read**　harness 挑出 agent 需要读的文件，按 token 预算装进上下文，有的发全文，有的只发函数签名。
+3. **Edit**　agent 通过 Agent Client Protocol（ACP）给出改动。
+4. **Check**　harness 把改动临时写进你的目录，跑你的检查命令，再把文件放回原样。打开 **Try again once if the check fails** 后，检查失败会交回 agent 再试一次。
+5. **Result**　一张卡片写明结果。**Accept** 写入改动，**Discard** 丢弃改动。写入之后，**Undo** 把写过的文件原样放回，**Done** 删除撤销用的备份。
 
-## 三栏布局
+每种结果对应一句固定的话，没有哪一句会说改动是对的。
 
-- **中间 · Workbench**　任务说明和当前轮次固定在代码上方。运行按钮下方的一行文字说明这次运行会得到什么，或者还缺什么。运行时，每个助手都有一张卡片，显示执行阶段、耗时、输出和取消按钮。比较补丁用 **Patch Arena**，对照快照审查用 **Review**，都在原处打开，不用翻聊天记录。点 **New round** 开始下一轮，点 **History** 回看各轮的任务说明和结果。
-- **右侧 · Files**　点文件名在 Monaco 中预览源码，勾选后可用 **Full** 发送全文，或用 **Outline** 只发函数签名、不发函数体。文件树有 89 种文件和目录图标。**Selected files** 列出每个文件的发送方式和 token 开销，并与预算对照，可按预估 token 数或文件名排序。**Related files** 可查导入关系、调用方和依赖图。并排看差异时，右栏自动收起，点顶栏的 **Files** 即可重新打开。
-- **左侧 · Threads**　每个任务是一个 thread。项目名右侧有三个图标。点 **+** 在当前工作树里新建任务。每个任务各自保存草稿和文件选择，但共用磁盘上的文件。如果两项改动需要独立的目录，点分支图标 **New worktree thread**，填入新分支名，也可以指定从哪个分支或提交开始。点筛选图标可以搜索任务，或按状态筛选。
+| 卡片上的话 | 发生了什么 | 你可以做什么 |
+| --- | --- | --- |
+| The change passed your check. | 检查命令在这份改动上跑过，退出码为 0。 | **Accept**、**Discard**、**View diff** |
+| Ready, not checked. | 没有跑检查：没找到检查命令，或者检查被关掉了。 | **View diff**、**Accept without a check**、**Check now** |
+| The check still fails after 2 tries. | 检查跑了，没有通过。卡片上有输出的前几行。 | **View diff**、**Run again**、**Discard** |
+| Files changed since the check. | 检查之后文件又变了，原来的结论已经对不上磁盘上的内容。 | **Check again** |
+| 2 files written to main. | Accept 已经写入文件，撤销用的备份还在。 | **Done**、**Undo**、**Check again** |
+| No change was made. | agent 没有给出改动。 | **Edit goal** |
+| The run stopped. | agent 或 harness 出错，原因写在同一行。 | **Run again** |
 
-点 **Auto-select** 可以根据任务说明查找相关文件。**Signals** 会结合依赖关系和可用的 Git 历史推荐任务。在 **Attach** 一行可以把 **File tree**、**Git diff** 或 **Terminal** 输出加入提示词，点 **Rules** 管理通用规则。**Format** 决定助手用哪种格式返回改动。
+只有在本机真正跑过并且通过的检查才会显示绿色标记。没跑过检查的改动不会显示。
 
-任务列表的每一行有一个状态圆点、分支名和一句简短的状态。任务运行时，时间的位置显示 **Working**。**2 diff** 表示有两个文件需要比较，**3 pending** 表示还有三处改动等你在 **Review** 中确认。后台任务完成或失败后，标题会加粗，圆点变成强调色，打开任务后恢复正常。
+## 桌面应用
 
-任务显示 **Done** 后，点对勾即可把它收进列表底部的 **Settled**。点 **···** 可以置顶（**Pin**）、标为未读（**Mark thread unread**）或归档（**Archive**）。收起和归档都会保留工作树。开始新一轮时，任务会自动回到列表里。筛选图标里还可以只看 **Working**、**Done**、**Settled** 或 **Archived** 的任务。筛选生效时，项目名下方会出现一个标签，点它右侧的叉即可清除。
+- **任务页**　一个任务一页：目标、四个步骤（Read、Edit、Check、Result）和一张结果卡片，不用翻聊天记录。**Run** 旁边的箭头里有 **Ask a question (no edits)**，只问代码、不改文件。
+- **Change…**　agent、模型、检查命令、**Run the check** 和 **Try again once if the check fails** 都在这一个浮层里。
+- **View diff**　用 Monaco 对照你的文件逐个查看改动。按 `Esc` 或点 **Back to task** 返回。**Run check** 执行检查命令，退出码显示在 **Check** 标签页。只有改动没跑过检查或检查失败时，才会出现 **Accept anyway**。
+- **Files**　右栏默认收起。改代码的任务会在这里列出 **Read by the harness** 和 **Changed** 两组文件，点文件名可以预览。
+- **Terminal**　任务下方的停靠面板，有 **Shell** 和 **Check** 两个标签页。点顶栏的 **Terminal**，或按 `` Ctrl+` ``、`⌘J` 打开。在 shell 里按回车，或者目录里有文件变动，已完成的检查都会被标为过期。
+- **任务列表**　左栏列出一个项目下的任务。点 **+** 在当前目录新建任务。点分支图标 **New task in a worktree**，任务会有自己的分支和目录。一个目录里已有任务在运行或等你决定时，同目录的另一个任务不能开始，任务页会指出是哪个任务占着目录，并给出 **Open that task**。任务完成后可以在它那一行收起、置顶或归档，筛选图标可以缩小列表。
 
-切回任务时，工作台会恢复任务说明、正在看的文件和已选的补丁。桌面端切换工作树前，请先结束当前审查。删除托管工作树里的最后一个任务时，选 **Keep files on disk** 可以保留工作目录。**Remove worktree** 会移除目录、保留分支。**Force remove** 会丢弃未提交的文件。
+用 `⌘P` 找文件，`⌘K` 打开命令面板。Windows 和 Linux 上把 ⌘ 换成 Ctrl。在 diff 视图里，`j` / `k` 切换文件，`a` 应用当前文件，`r` 回退，`d` 切换并排和行内视图。可在 Settings 关闭字母快捷键。
 
-## 试用工作区
+## 试用示例
 
 准备好 Node 22+ 和 pnpm 10+，在仓库根目录运行以下命令。
 
@@ -48,37 +64,38 @@ pnpm install
 pnpm web:dev --open "?demo=1"
 ```
 
-开发服务器运行时，点这里[打开本地示例](http://localhost:1420/?demo=1)。先切到 **Add jitter to 503 backoff**，看看源码和已选文件有什么变化。再切回 **Retry webhook on 504**，点 **Open Patch Arena**。浏览器用两份预先准备好的补丁，在内存里模拟工作树、应用和回退操作，不会调用模型或改动 Git 仓库。
+开发服务器运行时，点这里[打开本地示例](http://localhost:1420/?demo=1)。项目是 `samples/shop-app`，一个只有一条定价规则的小购物车。任务 **10% off orders over $100** 打开就是结果页。点 **View diff** 看两个改过的文件，再点 **Simulate accept** 和 **Simulate undo** 看后面两步。
 
-### 实现选 A，测试选 B
+顶栏写着 **Sample · recorded**。浏览器回放的是真实 `rw` 程序录在 `samples/shop-app/run.json` 里的一次运行，不会运行 agent，不会跑检查，也不会写文件。点 **Run** 和 **Check again** 时会如实说明。终端面板打开后只是一个空框，因为终端只在桌面应用里运行。
 
-两份方案都能在 webhook 收到 504 后重试。看第 6 行，A 用 `event.id`，B 每次调用 `deliver()` 时生成一个新 UUID。同一次调用里的两次 HTTP 请求都能复用原来的幂等键。队列再次投递同一个事件时，只有 A 还能沿用上次的键。
+## rw tui
 
-![Patch Arena 用黄色标出两个幂等键的差异。文件标签显示发送逻辑选了 A，测试选了 B，重试策略采用两边相同的版本。](assets/compare.png)
+同一套流程，在终端里完成。`rw tui` 包含在 `rw` 程序里。
 
-文件标签按 **Different** 和 **Identical** 分组，每个标签显示已选的版本和增删行数。在 `deliver.js` 上选 **Use A**，在 `deliver.test.js` 上选 **Use B**，再给 `retry.js` 选 **Use shared version**。B 的测试检查了两次 HTTP 请求的键是否相同。要覆盖队列重新投递，还得把同一事件交给 `deliver()` 两次，再比较两次发出的键。
+![终端画面。左列是两个任务和两个工作树。右列是目标、Read 4 files、Edit 2 files、Check passed 和 Ready 四个步骤，以及一张写着 The change passed your check 的卡片，下面标着 Enter Accept 和 u Discard。右上角是 SAMPLE · sample-agent。](assets/tui.png)
 
-### 对照快照审查
+由 `rw tui --demo` 在内置示例项目上的画面渲染而成。agent 这一步回放的是准备好的改动，检查（`npm test`）是真实执行的。
 
-点 **Review 3 files**。红绿差异显示所选版本相对原文件的改动。**Selected · A** 表示当前文件选自 A。**No checks run** 表示这组改动还没跑过检查。桌面端点 **Run check**，会在 Terminal 里执行检测到的检查命令，并显示退出状态；没有检测到命令时会直接打开 Terminal。检查结果只对运行时已应用的文件有效，应用所选版本后请再跑一次。
+```sh
+rw tui --demo
+rw tui --repo . --verify "pnpm test:ui"
+```
 
-![快照审查页显示随机键被替换成事件 ID。三个文件均待处理，尚未执行检查。](assets/review.png)
+`--demo` 会把示例复制到临时目录，跑检查需要 Node。不加这个参数时，`rw tui` 在你的仓库里工作，使用找到的第一个本机 agent，也可以用 `--agent` 指定。
 
-使用桌面端前请先提交或备份代码。点 **Apply file** 会立即写入文件，点 **Revert file** 可恢复该文件的快照。批量操作遇错会停止，之前写入的改动会保留。**Finish review** 会删除备份，保留已应用的改动，未应用的文件保持原样。混选后记得再跑一次项目测试。
+输入目标后按回车。出结果后，`Enter` 收下，`u` 丢弃。收下之后，`u` 撤销，`Enter` 完成。`d` 看 diff，`f` 列出 harness 读过和改过的文件。检查失败或没跑检查时，`a` 会先确认一次再收下。`t` 打开你的 shell，`?` 列出全部按键，`q` 退出。`rw tui` 需要真正的终端，脚本里请用 `rw run`。
 
-## 连接编程助手
+## 连接编程 agent
 
-在桌面端打开仓库。助手尚未连接时，运行按钮显示 **Connect** 加助手名称，例如 **Connect Claude Code**，点一下即可列出它的模型。点 **Set up** 可以添加可信的 Agent Client Protocol（ACP）命令，例如 `opencode acp`，也可以更换默认助手。选择或连接服务商时可能会启动本地程序，程序仍拥有操作系统赋予的权限。服务商可能收到代码，并对每次调用收费。Git 工作树能隔离文件，无法限制命令的执行权限。
+在桌面应用里打开仓库。agent 尚未连接时，运行按钮显示 **Connect** 加 agent 名称，例如 **Connect Claude Code**，点一下即可列出它的模型。在 **Change…** 里点 **Set up**，可以添加可信的 Agent Client Protocol（ACP）命令，例如 `opencode acp`，也可以更换默认 agent。
 
-- **Agent**　读代码、问问题用 **Q&A**，改代码用 **Edit**。关闭自动检查后，点 **Generate patch** 会把任务和所选文件交给助手。收到补丁后会自动进入审查。
-- **Run & Verify**　打开 **Auto-verify** 并设置可信的检查命令。这个模式会自行选取上下文，临时写入改动并执行命令。把 **Turns** 设为 2，检查失败后可再尝试修复一次。命令可能在仓库外留下影响。
-- **Compare**　配置两到四组不同的服务商和模型组合。以两个助手为例，点 **Run 2 agents** 就能把同一份任务和上下文发给双方。比较时会拒绝 ACP 的文件写入和终端访问请求。收到补丁后，在 Patch Arena 逐个文件挑选版本。
+选择或连接服务商时可能会启动本地程序，程序仍拥有操作系统赋予的权限。服务商可能收到代码，并对每次调用收费。Git 工作树能隔离文件，无法限制命令的执行权限。
+
+检查命令在你的目录里执行，执行时改动已经写入，结束后文件会放回原样。请只用可信的命令。命令可能在仓库外留下影响，盯着这个目录的开发服务器也会看到文件变了又变回去。
+
+收下之前请先提交代码。**Accept** 要么写入全部文件，要么一个都不写：只要有一个文件写入失败，已经写入的文件会放回原样，卡片上会写明原因。**Done** 会删除撤销用的备份。
 
 手动 **Copy & Paste** 模式默认关闭，可在 **Settings → Legacy** 中开启。
-
-### 快捷键
-
-拖动分隔线可以调整面板大小，双击恢复默认布局。用 `⌘P` 找文件，`⌘K` 打开命令面板。Windows 和 Linux 上把 ⌘ 换成 Ctrl。焦点在审查控件上时，`j` / `k` 切换文件，`a` 应用，`r` 回退，`d` 切换并排和行内视图。可在 Settings 关闭字母快捷键。
 
 ## rw 命令行
 
@@ -113,12 +130,14 @@ rw run "Add a regression test for review ordering" --repo . --verify "pnpm test:
 
 ## 命令行评测
 
+下面的数字测的是终端模式下的 `rw` 命令行。桌面应用和 `rw tui` 走单次闭环，没有做过基准测试。
+
 我们用 `gpt-6.3-astra`（medium）对冻结版 `rw v13` 命令行的 `--terminal-mode` 和原版 Codex 做了 76 道配对测试，每题每方各跑一次。两者分别解出 62 道和 60 道。`rw` 的总 token 用量少 59.4%，按报告所列 API 费率估算的费用低 33.4%，P90 耗时短 27.0%。其中 30 个 Python 盲测仓库与开发集没有重叠，双方各解出 22 道。这个子集的 token 用量少 62.2%，估算费用低 34.4%。
 
 由于全量任务的中位耗时比值 95% 置信区间上限（1.048）超过 0.90 门槛，评分器给出 `TIE_INCONCLUSIVE`。这次自测只覆盖命令行。[查看数据、置信区间和敏感性分析](./BENCHMARKS.md)。
 
 ## 参与开发
 
-项目使用 Tauri v2、Rust、TypeScript、Effect UI 和按需加载的 Monaco 代码和差异视图。
+项目使用 Tauri v2、Rust、TypeScript、Effect UI，Monaco 差异视图和 xterm.js 终端都按需加载。`rw tui` 用 ratatui 实现。
 
 [贡献指南](./CONTRIBUTING.zh-CN.md) · [安全政策](../SECURITY.md) · [Apache-2.0](../LICENSE)

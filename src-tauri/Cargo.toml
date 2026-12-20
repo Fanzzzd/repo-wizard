@@ -2,7 +2,7 @@
 name = "repo-wizard"
 default-run = "repo-wizard"
 version = "1.7.0"
-description = "A code refactoring staging area to safely and efficiently apply LLM-suggested code changes."
+description = "A new kind of coding harness: desktop app, terminal UI and CLI."
 authors = ["fanzzzd"]
 license = "Apache-2.0"
 repository = "https://github.com/Fanzzzd/repo-wizard"
