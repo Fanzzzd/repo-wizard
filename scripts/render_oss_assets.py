@@ -589,11 +589,11 @@ def legacy_check(page, base):
 STYLE = """
 *{box-sizing:border-box}
 body{margin:0;overflow:hidden;color:white;font-family:system-ui,"PingFang SC",sans-serif;
- background:radial-gradient(ellipse at 76% -15%,#ffd2da 0%,#f495e7 21%,transparent 58%),
- radial-gradient(ellipse at 32% 100%,#824af9,transparent 55%),
- linear-gradient(149deg,#be59eb 0%,#9135da 29%,#6f26bf 52%,#361572 100%)}
-#sky{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
-.window{position:absolute;border-radius:14px;overflow:hidden;box-shadow:0 28px 56px -10px #29044475,0 5px 14px #310c552d,0 0 0 1px #ffffff80}
+ background:radial-gradient(ellipse at 22% 18%,#d476f7 0%,transparent 56%),
+ radial-gradient(ellipse at 85% 90%,#4d1fa8 0%,transparent 62%),
+ linear-gradient(142deg,#bf56ec 0%,#9037db 46%,#5f24b8 100%)}
+#sky{display:none}
+.window{position:absolute;border-radius:14px;overflow:hidden;box-shadow:0 24px 56px -12px rgba(24,6,48,0.46),0 4px 14px rgba(24,6,48,0.22),0 0 0 1px rgba(255,255,255,0.26)}
 .window>img{width:100%;display:block}
 .titlebar{height:28px;display:flex;align-items:center;gap:7px;padding-left:13px;background:linear-gradient(#fcfbff,#f6f4fa);border-bottom:1px solid #dfddeb}
 .titlebar i{width:12px;height:12px;border-radius:50%;background:#ff5f57;box-shadow:inset 0 0 0 1px #0001}
@@ -607,7 +607,7 @@ h1{font-size:68px;letter-spacing:-2px;line-height:1.12;font-weight:720}
 .wand{display:block;filter:drop-shadow(0 0 14px #ffffff77)}
 .small{position:absolute;top:9px;left:28px;display:flex;align-items:center;gap:8px;font-size:17px;font-weight:650;letter-spacing:-.45px}
 .small .wand{width:34px}
-.social #sky>path[stroke=white],.social #sky use:not(:last-child){display:none}.social #sky use:last-child{transform:translate(656px,-186px)}.social #sky{opacity:.62}.social{background:linear-gradient(125deg,#7726bc,#7f33da 45%,#ee97ea)}.social h1{position:absolute;top:46px;left:28px;font-size:45px;letter-spacing:-1px;word-spacing:2px}
+.social{background:radial-gradient(ellipse at 18% 12%,#cf6df5 0%,transparent 55%),linear-gradient(135deg,#8c34d6 0%,#6c29bf 52%,#4c1c94 100%)}.social h1{position:absolute;top:46px;left:28px;font-size:45px;letter-spacing:-1px;word-spacing:2px}
 .social p{position:absolute;left:29px;top:99px;font-size:16px;letter-spacing:-.2px}
 .social .window{left:26px;top:131px;border-radius:8px}
 .social .titlebar{display:none}
@@ -623,30 +623,7 @@ h1{font-size:68px;letter-spacing:-2px;line-height:1.12;font-weight:720}
 
 
 def wallpaper():
-    return """<svg id="sky" viewBox="0 0 1440 650" preserveAspectRatio="none" xmlns="http://www.w3.org/2000/svg">
-    <defs>
-      <linearGradient id="veil" x1="0" x2=".9" y1="1" y2=".2">
-       <stop stop-color="#5c22ba"/><stop offset=".23" stop-color="#b255ff"/>
-       <stop offset=".52" stop-color="#ffa2ed"/><stop offset="1" stop-color="#ffddca"/>
-      </linearGradient>
-      <linearGradient id="deep" x1=".6" y1="0" x2=".25" y2="1">
-       <stop stop-color="#ffb0f9"/><stop offset=".28" stop-color="#a670ff"/>
-       <stop offset=".75" stop-color="#5325cc"/><stop offset="1" stop-color="#34188d"/>
-      </linearGradient>
-      <radialGradient id="orb"><stop stop-color="#fff3db"/><stop offset="1" stop-color="#fff3db" stop-opacity="0"/></radialGradient>
-      <path id="star" d="M0-12Q1-1 10 0Q1 1 0 12Q-1 1-10 0Q-1-1 0-12" fill="white"/>
-    </defs>
-    <ellipse fill="url(#orb)" cx="1310" cy="84" rx="400" ry="270"/>
-    <path d="M-80 30C360 454 456-60 1160-58L1260-200H-80Z" fill="url(#veil)" opacity=".34"/>
-    <path d="M-30 105C320 386 474 64 940-10" fill="none" stroke="white" opacity=".3"/>
-    <path d="M-20 694Q310 695 570 455T1480 65V700H-20" fill="url(#veil)"/>
-    <path d="M-30 675Q316 678 598 484T1500 122V700H-30" fill="url(#deep)"/>
-    <path d="M-60 584C465 790 570 422 840 519S1370 492 1540 245V710H-60" fill="url(#deep)" opacity=".79"/>
-    <path d="M-40 596C465 777 570 420 840 517S1370 489 1540 242" stroke="white" fill="none" opacity=".54"/>
-    <g opacity=".85"><use href="#star" x="69" y="203"/><use href="#star" x="442" y="111"/>
-    <use href="#star" x="122" y="546"/><use href="#star" x="1399" y="415"/>
-    <use href="#star" x="483" y="292"/></g>
-    </svg>"""
+    return ""
 
 
 def framed_capture(page, work):

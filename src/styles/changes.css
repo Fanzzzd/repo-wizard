@@ -62,8 +62,8 @@
   background: var(--accent);
 }
 .rw-change-row[aria-current] {
-  background: var(--brand-wash);
-  box-shadow: inset 3px 0 var(--brand);
+  background: color-mix(in srgb, var(--brand) 8%, var(--card));
+  box-shadow: none;
 }
 .rw-filename {
   flex: 1;
@@ -141,7 +141,11 @@
 }
 .rw-source[data-chosen='true'] {
   background: var(--brand-wash);
-  box-shadow: inset 0 2px var(--brand);
+  box-shadow: none;
+}
+.rw-source[data-chosen='true'] + .rw-source,
+.rw-source + .rw-source[data-chosen='true'] {
+  box-shadow: inset 1px 0 var(--border);
 }
 .rw-source button[aria-pressed='true'] {
   background: transparent;
@@ -544,8 +548,11 @@
   background: color-mix(in srgb, var(--source) 6%, var(--card));
 }
 .rw-source[data-chosen='true'] {
-  background: color-mix(in srgb, var(--source) 11%, var(--card));
-  box-shadow: inset 0 2px var(--source);
+  background: color-mix(in srgb, var(--source) 7%, var(--card));
+  box-shadow: none;
+}
+.rw-source + .rw-source[data-chosen='true'] {
+  box-shadow: inset 1px 0 var(--border);
 }
 .rw-source button[aria-pressed='true'] {
   background: var(--source);

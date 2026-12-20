@@ -120,11 +120,11 @@
   background: var(--accent);
 }
 .rw-thread[aria-current] {
-  background: var(--brand-wash);
-  box-shadow: inset 3px 0 var(--brand);
+  background: color-mix(in srgb, var(--brand) 9%, var(--card));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--brand) 18%, transparent);
 }
 .rw-thread[aria-current] strong {
-  color: var(--brand);
+  color: var(--foreground);
 }
 .rw-thread-row > button:last-child {
   position: absolute;
@@ -483,29 +483,37 @@
   padding: 0;
   border: 0;
   border-bottom: 1px solid var(--border);
-  background: var(--card);
+  background: var(--background);
 }
 .rw-changes > .rw-change-nav :is(h2, .rw-batch, .rw-brief, .rw-filename small) {
   display: none;
 }
 .rw-changes .rw-change-list {
   display: flex;
-  padding: 0;
+  align-items: center;
+  gap: 4px;
+  padding: 6px 12px;
   scrollbar-width: thin;
 }
 .rw-changes .rw-change-row {
   flex: 0 0 auto;
   width: auto;
-  gap: 9px;
-  height: 42px;
-  border-radius: 0;
-  padding-inline: 14px;
-  border-right: 1px solid var(--border);
+  gap: 8px;
+  height: 32px;
+  border-radius: 6px;
+  padding-inline: 10px;
+  border-right: 0;
   flex-direction: row;
   align-items: center;
 }
 .rw-changes .rw-change-row[aria-current] {
-  box-shadow: inset 0 -2px var(--brand);
+  background: var(--card);
+  box-shadow:
+    0 0 0 1px color-mix(in srgb, var(--foreground) 10%, transparent),
+    0 1px 2px rgba(20, 16, 42, 0.06);
+}
+.dark .rw-changes .rw-change-row[aria-current] {
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--foreground) 14%, transparent);
 }
 .rw-changes .rw-change-row .rw-filename {
   max-width: 210px;

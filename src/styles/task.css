@@ -908,10 +908,10 @@
 }
 .rw-sample-slots {
   overflow: hidden;
-  background: var(--card);
+  background: var(--background);
   border: 1px solid var(--border);
-  box-shadow: var(--surface-shadow);
-  border-radius: 9px;
+  box-shadow: none;
+  border-radius: 8px;
 }
 .rw-sample-slot,
 .rw-sample-verify {
