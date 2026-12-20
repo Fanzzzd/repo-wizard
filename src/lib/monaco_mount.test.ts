@@ -126,7 +126,7 @@ describe('Monaco diff lifetime', () => {
         renderOverviewRuler: false,
         renderMarginRevertIcon: false,
         renderGutterMenu: false,
-        diffWordWrap: 'on',
+        diffWordWrap: 'off',
         enableSplitViewResizing: false,
         useInlineViewWhenSpaceIsLimited: false,
         scrollBeyondLastLine: false,

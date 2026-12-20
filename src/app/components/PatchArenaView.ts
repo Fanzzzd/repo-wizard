@@ -20,6 +20,7 @@ import {
   ChangeNavigator,
   groupLabels,
   railHidden,
+  originalTask,
   compactCode,
   fileCountLabel,
   filesButton,
@@ -41,7 +42,7 @@ export function issues(c: ArenaContestantState) {
     ]),
   ];
 }
-function progress(h: H, m: AppModel, c: ArenaContestantState) {
+export function progress(h: H, m: AppModel, c: ArenaContestantState) {
   const run = m.runs.find(r => r.target === c.id),
     text = c.rawMarkdown || c.thought;
   const state = c.isAnalyzing
@@ -95,6 +96,11 @@ function progress(h: H, m: AppModel, c: ArenaContestantState) {
               'outline'
             )
         ),
+      h.small(
+        c.analysis
+          ? fileCountLabel(c.analysis.fileCount) + ' touched'
+          : 'Files pending analysis'
+      ),
       c.error && h.p.attr('role', 'alert').children(c.error),
       h.details(
         h.summary('Expand output'),
@@ -288,10 +294,11 @@ export function PatchArenaView(h: H, m: AppModel) {
     .key('comparison')
     .class('rw-changes rw-comparison')
     .children(
+      originalTask(h, m),
       !hidden && ChangeNavigator(h, m, files),
       h.div.class('rw-sheet').children(
         h.div.class('rw-path').children(
-          hidden && filesButton(h, n),
+          filesButton(h, n),
           !compactCode(m) && fileIcon(h, f.path),
           h.strong
             .class('truncate grow')

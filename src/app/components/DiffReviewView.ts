@@ -14,6 +14,7 @@ import {
   compactCode,
   filesButton,
   railHidden,
+  originalTask,
   sourceLetter,
 } from './ChangeNavigator';
 import { button, icon, popover } from './controls';
@@ -58,54 +59,47 @@ export function DiffReviewView(h: H, m: AppModel) {
         : '',
     info?.entropy?.suspiciousLines.length ? 'Unusual lines' : '',
   ].filter(Boolean);
-  const more = popover(
-    h,
-    m,
-    'actions',
-    hidden ? 'More actions' : 'Review shortcuts',
-    Ellipsis,
-    () =>
-      h.div(
-        hidden &&
-          button(
-            h,
-            'Apply remaining…',
-            M.ApplyAllChanges(),
-            undefined,
-            'ghost',
-            m.reviewBusy || !(counts.pending + counts.error)
-          ),
-        hidden &&
-          button(
-            h,
-            'Revert applied files…',
-            M.ResetAllChanges(),
-            undefined,
-            'ghost',
-            m.reviewBusy || !counts.applied
-          ),
-        h.details
-          .attr('open', '')
-          .children(
-            h.summary('Keyboard controls'),
-            h.p(
-              m.letterShortcutsEnabled
-                ? 'j / k · Next / previous file. a · Apply. r · Revert. d · Toggle diff layout.'
-                : 'Letter shortcuts are off in Settings.'
-            )
+  const more = popover(h, m, 'actions', 'More actions', Ellipsis, () =>
+    h.div(
+      button(
+        h,
+        'Apply remaining…',
+        M.ApplyAllChanges(),
+        undefined,
+        'ghost',
+        m.reviewBusy || !(counts.pending + counts.error)
+      ),
+      button(
+        h,
+        'Revert applied files…',
+        M.ResetAllChanges(),
+        undefined,
+        'ghost',
+        m.reviewBusy || !counts.applied
+      ),
+      h.details
+        .attr('open', '')
+        .children(
+          h.summary('Keyboard controls'),
+          h.p(
+            m.letterShortcutsEnabled
+              ? 'j / k · Next / previous file. a · Apply. r · Revert. d · Toggle diff layout.'
+              : 'Letter shortcuts are off in Settings.'
           )
-      )
+        )
+    )
   );
   return h.section
     .key('review')
     .class('rw-changes rw-review')
     .children(
+      originalTask(h, m),
       !hidden && ReviewNavigator(h, m),
       h.div.class('rw-sheet').children(
         h.div
           .class('rw-path')
           .children(
-            hidden && filesButton(h, s.changes.length),
+            filesButton(h, s.changes.length),
             !compact && fileIcon(h, path),
             h.strong.class('truncate grow').attr('title', path).children(path),
             h.span

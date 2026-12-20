@@ -1,7 +1,7 @@
 import { Plus, X, ShieldCheck, Cpu } from 'lucide';
 import { isDemoPath } from '#lib/demo_sentinel';
 import { M, type H, type AppModel, type ArenaContestantState } from '../types';
-import { allAgents, getProbe, isIdle, agentsReady } from '../state/domain';
+import { allAgents, getProbe, isIdle } from '../state/domain';
 import { button, iconButton, picker, icon } from './controls';
 import { fileCountLabel } from './ChangeNavigator';
 import { SourceMark } from './SourceMark';
@@ -69,45 +69,45 @@ export function AgentInputs(h: H, m: AppModel) {
     return h.div
       .class('rw-agents')
       .children(SampleAgents(h, m), legacyResponses(h, m));
-  return h.div
-    .class('rw-agents')
-    .children(
-      h.div
-        .class('rw-line')
-        .children(
-          h.strong(compare ? 'Coding agents' : 'Coding agent'),
-          button(h, 'Set up agents', M.OpenModal({ modal: 'acp' }), Cpu)
-        ),
-      compare ? m.contestants.map(config) : config(),
-      compare &&
-        m.contestants.length < 4 &&
-        button(h, 'Add agent', M.AddContestant(), Plus, 'ghost', busy),
-      !compare &&
-        m.selectedAgentId &&
-        !getProbe(m)?.ok &&
-        button(
-          h,
-          m.probing.includes(m.selectedAgentId) ? 'Probing…' : 'Probe',
-          M.ProbeAcp({ id: m.selectedAgentId }),
-          undefined,
-          'outline',
-          busy || m.probing.includes(m.selectedAgentId)
-        ),
-      !agentsReady(m) &&
-        h.p(
-          compare
-            ? 'Each slot needs a different agent or model. Selecting a provider starts its local process.'
-            : 'Selecting or probing a provider starts its local process.'
-        ),
-      legacyResponses(h, m)
-    );
+  return h.div.class('rw-agents').children(
+    h.div
+      .class('rw-line')
+      .children(
+        h.strong(compare ? 'Coding agents' : 'Coding agent'),
+        compare &&
+          m.contestants.length < 4 &&
+          button(h, 'Agent', M.AddContestant(), Plus, 'ghost', busy).attr(
+            'aria-label',
+            'Add agent'
+          ),
+        !compare &&
+          m.selectedAgentId &&
+          !getProbe(m)?.ok &&
+          button(
+            h,
+            m.probing.includes(m.selectedAgentId) ? 'Probing…' : 'Probe',
+            M.ProbeAcp({ id: m.selectedAgentId }),
+            undefined,
+            'outline',
+            busy || m.probing.includes(m.selectedAgentId)
+          ),
+        iconButton(h, 'Set up agents', M.OpenModal({ modal: 'acp' }), Cpu)
+      ),
+    compare
+      ? h.div.class('rw-agent-slots').children(m.contestants.map(config))
+      : config(),
+
+    legacyResponses(h, m)
+  );
 }
 
 function SampleAgents(h: H, m: AppModel) {
   const compare = m.taskMode === 'compare';
   const slots = m.submittedComparison?.slots ?? [];
   if (!slots.length)
-    return h.p('Reset the sample to load the prepared proposals again.');
+    return h.div
+      .class('rw-sample-draft')
+      .children(h.strong('Coding agents'), h.p('Sample · In memory'));
   return h.section
     .class('rw-sample-agents')
     .attr('aria-label', 'Sample coding agents')
@@ -116,7 +116,7 @@ function SampleAgents(h: H, m: AppModel) {
         .class('rw-line')
         .children(
           h.strong(compare ? 'Coding agents' : 'Coding agent'),
-          h.small('Sample · In memory')
+          h.small(compare ? 'Prepared proposals' : 'Prepared proposal')
         ),
       h.div.class('rw-sample-slots').children(
         (compare ? slots : slots.slice(0, 1)).map(slot => {
@@ -151,7 +151,7 @@ function SampleAgents(h: H, m: AppModel) {
               h.p(
                 m.taskMode === 'ask'
                   ? 'Connect an agent on desktop to ask about your code.'
-                  : 'Run & Verify checks temporary edits on desktop. No checks run in this sample.'
+                  : 'No checks run. Verify on desktop.'
               )
             )
           )

@@ -490,6 +490,7 @@ describe('Match details', () => {
               ...base,
               rootPath: '/repo',
               view: 'arena',
+              rightRailOpen: false,
               arcaneQuipsEnabled,
               arenaComparePath: 'file.ts',
               submittedComparison: {
@@ -499,6 +500,7 @@ describe('Match details', () => {
                 selectedWinners: [],
               },
             })
+            .expectMount(ResizePane({ part: 'threads' }))
             .expectMount(
               AttachMonacoDiff({
                 purpose: 'compare',
@@ -570,14 +572,14 @@ describe('Observatory', () => {
       const scene = yield* HtmlScene.make(Observatory, {});
       const active = startTurn('single');
       const { key } = liveTurn(active.runs[0]);
-      const drawer = Locator.className('rw-answer-panel');
+      const card = Locator.className('rw-execution');
       scene
         .given(active)
         .expectMount(FocusCurrent({}))
         .expectMount(ResizePane({ part: 'selection' }))
         .expectMount(ResizePane({ part: 'explorer' }))
-        .expectMount(ResizePane({ part: 'composer' }))
-        .expect(drawer)
+        .expectMount(ResizePane({ part: 'threads' }))
+        .expect(card)
         .toHaveText(/0 chars · 0 lines/);
       const chunk = (rawMarkdown: string, elapsed: number) =>
         M.AcpChunk({
@@ -591,11 +593,11 @@ describe('Observatory', () => {
         });
       scene
         .subscription(key, chunk('one', 1))
-        .expect(drawer)
+        .expect(card)
         .toHaveText(/1s · 3 chars · 1 line · 4 agent note chars/);
       scene
         .subscription(key, chunk('one\ntwo\nthree', 2))
-        .expect(drawer)
+        .expect(card)
         .toHaveText(/2s · 13 chars · 3 lines · 4 agent note chars/);
     })
   );
@@ -623,6 +625,10 @@ describe('Observatory', () => {
         });
       scene
         .given(active)
+        .expectMount(FocusCurrent({}))
+        .expectMount(ResizePane({ part: 'threads' }))
+        .expectMount(ResizePane({ part: 'selection' }))
+        .expectMount(ResizePane({ part: 'explorer' }))
         .expect(header('Connecting… · 0s · 0 chars · 0 lines'))
         .toHaveCount(2);
       scene
@@ -649,7 +655,12 @@ describe('Observatory', () => {
     () =>
       Effect.gen(function* () {
         const scene = yield* HtmlScene.make(Observatory, {});
-        scene.given(startTurn('duel'));
+        scene
+          .given(startTurn('duel'))
+          .expectMount(FocusCurrent({}))
+          .expectMount(ResizePane({ part: 'threads' }))
+          .expectMount(ResizePane({ part: 'selection' }))
+          .expectMount(ResizePane({ part: 'explorer' }));
         scene
           .expect(
             Locator.inside(
@@ -715,7 +726,7 @@ describe('Observatory', () => {
           HtmlLocator.role('button', { name: 'Try sample comparison' })
         );
         yield* Effect.promise(() => new Promise(r => setTimeout(r, 25)));
-        yield* play.click(HtmlLocator.role('button', { name: 'Workspace' }));
+        yield* play.click(HtmlLocator.role('button', { name: 'Workbench' }));
         yield* play.focus(HtmlLocator.label('Task instructions'));
         yield* play.press('k', { meta: true });
         yield* play.expect(palette).toExist();
@@ -1203,7 +1214,7 @@ describe('Closed-loop harness', () => {
         .expectMount(FocusCurrent({}))
         .expectMount(ResizePane({ part: 'selection' }))
         .expectMount(ResizePane({ part: 'explorer' }))
-        .expectMount(ResizePane({ part: 'composer' }))
+        .expectMount(ResizePane({ part: 'threads' }))
         .expect(Locator.text('Run & Verify'))
         .toHaveCount(1);
       scene.expect(Locator.attr('data-harness-note', 'true')).toHaveCount(1);
@@ -1229,7 +1240,7 @@ describe('Closed-loop harness', () => {
         .expectMount(FocusCurrent({}))
         .expectMount(ResizePane({ part: 'selection' }))
         .expectMount(ResizePane({ part: 'explorer' }))
-        .expectMount(ResizePane({ part: 'composer' }))
+        .expectMount(ResizePane({ part: 'threads' }))
         .expect(Locator.text('Ask agent'))
         .toHaveCount(1);
       const active = startHarness();
@@ -1245,7 +1256,7 @@ describe('Closed-loop harness', () => {
         .expectMount(FocusCurrent({}))
         .expectMount(ResizePane({ part: 'selection' }))
         .expectMount(ResizePane({ part: 'explorer' }))
-        .expectMount(ResizePane({ part: 'composer' }))
+        .expectMount(ResizePane({ part: 'threads' }))
         .expect(step('active'))
         .toHaveCount(1);
       scene
@@ -1277,7 +1288,7 @@ describe('Closed-loop harness', () => {
       scene
         .expect(Locator.className('rw-harness-diagnostic'))
         .toHaveText(/expected 2, got 3/);
-      // Closing the drawer reveals the inline live stage pill + Cancel control.
+      // Execution cards keep the active stage and cancellation visible.
       scene
         .given({
           ...active,
@@ -1287,7 +1298,7 @@ describe('Closed-loop harness', () => {
         .expectMount(FocusCurrent({}))
         .expectMount(ResizePane({ part: 'selection' }))
         .expectMount(ResizePane({ part: 'explorer' }))
-        .expectMount(ResizePane({ part: 'composer' }))
+        .expectMount(ResizePane({ part: 'threads' }))
         .expect(Locator.className('rw-live-pill'))
         .toHaveText(/Verify · Turn 2\/2.*Cancel/);
     })
@@ -1310,6 +1321,7 @@ describe('Closed-loop harness', () => {
         const reviewing = (harnessVerification: typeof verification) => ({
           ...armed(),
           view: 'review' as const,
+          rightRailOpen: false,
           review: {
             origin: 'task' as const,
             comparisonGeneration: null,
@@ -1349,6 +1361,7 @@ describe('Closed-loop harness', () => {
         });
         scene
           .given(reviewing(verification))
+          .expectMount(ResizePane({ part: 'threads' }))
           .expectMount(editor)
           .expectMount(FocusCurrent({}))
           .expect(badge('verified'))
@@ -1370,6 +1383,7 @@ describe('Closed-loop harness', () => {
               compactOutput: 'expected 2, got 3',
             })
           )
+          .expectMount(ResizePane({ part: 'threads' }))
           .expectMount(editor)
           .expectMount(FocusCurrent({}))
           .expect(Locator.and(badge('failed'), Locator.attr('open', '')))
@@ -1567,7 +1581,7 @@ describe('UX Craft, State Reliability & Demo Mode', () => {
         });
         yield* play.click(demoBtn);
         yield* Effect.promise(() => new Promise(r => setTimeout(r, 15)));
-        yield* play.click(HtmlLocator.role('button', { name: 'Workspace' }));
+        yield* play.click(HtmlLocator.role('button', { name: 'Workbench' }));
         const pkgBtn = HtmlLocator.role('button', { name: 'package.json' });
         yield* play.expect(pkgBtn).toExist();
         yield* play.click(pkgBtn);
@@ -1616,6 +1630,7 @@ describe('UX Craft, State Reliability & Demo Mode', () => {
           ...base,
           rootPath: '/repo',
           view: 'review',
+          rightRailOpen: false,
           review: {
             origin: 'task' as const,
             comparisonGeneration: null,
@@ -1648,6 +1663,7 @@ describe('UX Craft, State Reliability & Demo Mode', () => {
         });
         scene
           .given(reviewModel)
+          .expectMount(ResizePane({ part: 'threads' }))
           .expectMount(editor)
           .expectMount(FocusCurrent({}))
           .expect(Locator.text('Combo ×0'))
@@ -1673,6 +1689,7 @@ describe('UX Craft, State Reliability & Demo Mode', () => {
         assert.strictEqual(stepped.review?.activeId, 'c2');
         scene
           .given(stepped)
+          .expectMount(ResizePane({ part: 'threads' }))
           .expectMount(
             AttachMonacoDiff({
               purpose: 'review',
@@ -1740,7 +1757,7 @@ describe('UX Craft, State Reliability & Demo Mode', () => {
           .expectMount(FocusCurrent({}))
           .expectMount(ResizePane({ part: 'selection' }))
           .expectMount(ResizePane({ part: 'explorer' }))
-          .expectMount(ResizePane({ part: 'composer' }))
+          .expectMount(ResizePane({ part: 'threads' }))
           .expect(Locator.attr('aria-checked', 'mixed'))
           .toHaveCount(1);
 
@@ -1819,24 +1836,27 @@ describe('UX Craft, State Reliability & Demo Mode', () => {
           return op.content;
         });
         const scene = yield* HtmlScene.make(Observatory, {});
-        scene.given(model).expectMount(
-          AttachMonacoDiff({
-            purpose: 'compare',
-            documentKey: JSON.stringify([
-              comparison.generation,
-              'src/deliver.js',
-              'A',
-              'B',
-            ]),
-            originalAriaLabel: 'A · Proposal A · src/deliver.js',
-            modifiedAriaLabel: 'B · Proposal B · src/deliver.js',
-            original,
-            modified,
-            language: 'javascript',
-            dark: false,
-            renderSideBySide: true,
-          })
-        );
+        scene
+          .given(model)
+          .expectMount(ResizePane({ part: 'threads' }))
+          .expectMount(
+            AttachMonacoDiff({
+              purpose: 'compare',
+              documentKey: JSON.stringify([
+                comparison.generation,
+                'src/deliver.js',
+                'A',
+                'B',
+              ]),
+              originalAriaLabel: 'A · Proposal A · src/deliver.js',
+              modifiedAriaLabel: 'B · Proposal B · src/deliver.js',
+              original,
+              modified,
+              language: 'javascript',
+              dark: false,
+              renderSideBySide: true,
+            })
+          );
       })
   );
 
@@ -1951,6 +1971,31 @@ describe('Task, Compare and Review interactions', () => {
   );
 
   it.effect(
+    'switches workbench artifacts, opens a new thread and restores the compared thread from the rail',
+    () =>
+      Effect.gen(function* () {
+        yield* Effect.promise(() => import('#lib/demo_workspace'));
+        const play = yield* HtmlPlay.make(App, {});
+        const button = (name: string) => HtmlLocator.role('button', { name });
+        yield* play.click(button('Try sample comparison'));
+        yield* Effect.promise(() => new Promise(r => setTimeout(r, 30)));
+        yield* play.click(button('Workbench'));
+        yield* play.click(button('Add jitter to 503 backoff'));
+        yield* play.expect(button('Files (2)')).toExist();
+        yield* play.expect(button('Open Patch Arena')).toBeAbsent();
+        yield* play.click(button('New'));
+        yield* play.expect(button('Files (0)')).toExist();
+        yield* play.click(button('Retry webhook on 504'));
+        yield* play.expect(button('Files (3)')).toExist();
+        yield* play.click(button('Open Patch Arena'));
+        yield* play.expect(HtmlLocator.label('Filter files…')).toBeAbsent();
+        yield* play.click(button('Files (3)'));
+        yield* play.expect(HtmlLocator.label('Filter files…')).toExist();
+        yield* play.click(button('Threads'));
+        yield* play.expect(button('Add jitter to 503 backoff')).toBeAbsent();
+      }).pipe(Effect.provide(TestHost.layer()))
+  );
+  it.effect(
     'shows only direct modes until the Settings switch is enabled and hides all manual controls again on opt-out',
     () =>
       Effect.gen(function* () {
@@ -1966,7 +2011,7 @@ describe('Task, Compare and Review interactions', () => {
           );
         yield* play.click(button('Try sample comparison'));
         yield* tick();
-        yield* play.click(button('Workspace'));
+        yield* play.click(button('Workbench'));
         for (const label of ['Agent', 'Compare', 'Open Patch Arena'])
           yield* play.expect(button(label)).toExist();
         for (const label of [
@@ -2015,7 +2060,7 @@ describe('Task, Compare and Review interactions', () => {
             .expectMount(FocusCurrent({}))
             .expectMount(ResizePane({ part: 'selection' }))
             .expectMount(ResizePane({ part: 'explorer' }))
-            .expectMount(ResizePane({ part: 'composer' }))
+            .expectMount(ResizePane({ part: 'threads' }))
             .expect(Locator.className('rw-paste'))
             .toHaveCount(legacyClipboardEnabled ? 1 : 0)
             .expect(Locator.attr('aria-label', 'Response A'))
@@ -2057,7 +2102,7 @@ describe('Task, Compare and Review interactions', () => {
         yield* play.expect(button('Simulate apply')).toExist();
         yield* play.click(button('Simulate apply'));
         yield* tick();
-        yield* play.click(button('Workspace'));
+        yield* play.click(button('Workbench'));
         yield* play.click(button('Resume review'));
         yield* play.click(button('src/deliver.js · A · Applied'));
         yield* play.click(button('Simulate revert'));
@@ -2194,13 +2239,13 @@ describe('Task, Compare and Review interactions', () => {
     const unarmed = { ...single, autoVerify: false };
     const stale = paletteChoice(
       unarmed,
-      paletteItems(unarmed).findIndex(i => i.title === 'Run agent')
+      paletteItems(unarmed).findIndex(i => i.title === 'Generate patch')
     );
     expect(
       transition({ ...single, modal: 'palette' }, stale).jobs
     ).toHaveLength(0);
     expect(primary({ ...single, autoVerify: false }).map(i => i.title)).toEqual(
-      ['Run agent']
+      ['Generate patch']
     );
     expect(
       primary(transition(single, M.SetTaskMode({ mode: 'ask' })).model).map(
@@ -2356,7 +2401,7 @@ describe('Task, Compare and Review interactions', () => {
           .expectMount(FocusCurrent({}))
           .expectMount(ResizePane({ part: 'selection' }))
           .expectMount(ResizePane({ part: 'explorer' }))
-          .expectMount(ResizePane({ part: 'composer' }))
+          .expectMount(ResizePane({ part: 'threads' }))
           .expect(Locator.attr('id', 'instructions'))
           .toHaveValue(initial.instructions);
         const next = transition(initial, M.ShuffleTarot()).model;
@@ -2459,7 +2504,7 @@ describe('Task, Compare and Review interactions', () => {
         .expectMount(FocusCurrent({}))
         .expectMount(ResizePane({ part: 'selection' }))
         .expectMount(ResizePane({ part: 'explorer' }))
-        .expectMount(ResizePane({ part: 'composer' }))
+        .expectMount(ResizePane({ part: 'threads' }))
         .expect(Locator.attr('aria-checked', 'mixed'))
         .toHaveCount(1);
     })

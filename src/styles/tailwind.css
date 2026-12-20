@@ -3,6 +3,7 @@
 @import './observatory.css';
 @import './task.css';
 @import './changes.css';
+@import './workbench.css';
 
 /* `dark:` follows the `dark` class on the root element, not the OS. */
 @custom-variant dark (&:is(.dark *));

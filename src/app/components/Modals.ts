@@ -29,13 +29,7 @@ import {
   X,
 } from 'lucide';
 import { estimateTokens, formatTokenCount as fmt } from '#lib/token_estimator';
-import {
-  M,
-  type H,
-  type AppModel,
-  type HarnessProgress,
-  type HarnessStage,
-} from '../types';
+import { M, type H, type AppModel } from '../types';
 import {
   allAgents,
   getProbe,
@@ -48,6 +42,8 @@ import {
 import { ChangeDetails } from './ChangeDetails';
 import { fileCountLabel } from './ChangeNavigator';
 import { issues } from './PatchArenaView';
+import { AgentOutput } from './AgentOutput';
+import { ContextOptions } from './WorkspaceInspector';
 import { PreferencesPanel } from './Header';
 import {
   button,
@@ -168,7 +164,7 @@ function settings(h: H, m: AppModel) {
       h.small
         .id('legacy-clipboard-note')
         .children(
-          'Show the legacy Copy & Paste prompt tab and manual response paste controls in Workspace.'
+          'Show the legacy Copy & Paste prompt tab and manual response paste controls in the Workbench.'
         )
     ),
     h.hr,
@@ -528,156 +524,6 @@ function terminal(h: H, m: AppModel) {
     )
   );
 }
-const RAIL = [
-  ['pack', 'Pack'],
-  ['patch', 'Patch'],
-  ['verify', 'Verify'],
-  ['done', 'Done'],
-] as const;
-type StepState = 'pending' | 'active' | 'done' | 'failed';
-// Map the live stage onto the four fixed rail steps.
-function stepStates(p: HarnessProgress, live: boolean): StepState[] {
-  const order: HarnessStage[] = RAIL.map(([stage]) => stage);
-  const halted = p.stage === 'failed' || p.stage === 'canceled';
-  const reached = halted
-    ? p.command
-      ? 2
-      : p.turn > 0
-        ? 1
-        : 0
-    : order.indexOf(p.stage);
-  return order.map((_, i) => {
-    if (i < reached) return 'done';
-    if (i > reached) return 'pending';
-    if (halted) return 'failed';
-    if (p.stage === 'done') return p.verified === false ? 'failed' : 'done';
-    return live ? 'active' : 'done';
-  });
-}
-function harnessRail(h: H, p: HarnessProgress, live: boolean) {
-  const states = stepStates(p, live);
-  const filesMetric =
-    !p.files && p.stage === 'pack'
-      ? 'Packing…'
-      : fileCountLabel(p.files) +
-        (p.skeletonFiles
-          ? ` (${p.skeletonFiles} ${p.skeletonFiles === 1 ? 'outline' : 'outlines'})`
-          : '');
-  return h.div
-    .class('rw-harness')
-    .attrs({ role: 'region', 'aria-live': 'polite' })
-    .children(
-      h.ol
-        .class('rw-rail')
-        .attr('aria-label', 'Run & Verify progress')
-        .children(
-          RAIL.map(([stage, label], i) =>
-            h.li
-              .class('rw-rail-step')
-              .attrs({
-                'data-stage': stage,
-                'data-state': states[i],
-                ...(states[i] === 'active' ? { 'aria-current': 'step' } : {}),
-              })
-              .children(
-                stage === 'done' && p.stage === 'done' && p.verified === false
-                  ? 'Failed'
-                  : label
-              )
-          ),
-          p.repairStage &&
-            h.li
-              .class('rw-rail-repair')
-              .attr('title', 'Repair after ' + p.repairStage + ' failure')
-              .children('Repair')
-        ),
-      h.small
-        .class('rw-harness-metrics')
-        .children(
-          [
-            filesMetric,
-            p.promptTokens ? fmt(p.promptTokens) + ' prompt tokens' : '',
-            p.skeletonTokensSaved
-              ? fmt(p.skeletonTokensSaved) + ' tokens saved by outlines'
-              : '',
-            p.turn ? 'Turn ' + p.turn + '/' + p.maxTurns : '',
-            p.command,
-          ]
-            .filter(Boolean)
-            .join(' · ')
-        ),
-      p.diagnostic &&
-        h.details
-          .class('rw-harness-diagnostic')
-          .children(
-            h.summary('Repair diagnostic · ' + (p.repairStage ?? 'verify')),
-            h.pre.class('rw-output').children(p.diagnostic.slice(-2400))
-          )
-    );
-}
-function answer(h: H, m: AppModel) {
-  const run = m.runs.find(r => r.target === 'single'),
-    s = m.single;
-  const lines = s.rawMarkdown
-    ? 1 + (s.rawMarkdown.match(/\n/g)?.length ?? 0)
-    : 0;
-  const live = !!run?.harness;
-  return h.div
-    .class('rw-stack')
-    .children(
-      m.harness && harnessRail(h, m.harness, live),
-      h.div
-        .class('rw-line flex-wrap')
-        .children(
-          h.strong(m.singleLabel),
-          h.small(
-            `${s.elapsed}s · ${s.rawMarkdown.length} chars · ${lines} ${lines === 1 ? 'line' : 'lines'} · ${s.thought.length} agent note chars`
-          )
-        ),
-      h.small(s.streamStatus),
-      s.thought &&
-        h.details(
-          h.summary('Agent notes'),
-          h.pre.class('rw-output').children(s.thought)
-        ),
-      h.pre
-        .class('rw-output')
-        .children(
-          run
-            ? s.rawMarkdown.slice(-3500) || s.thought.slice(-600)
-            : s.rawMarkdown
-        ),
-      run
-        ? button(
-            h,
-            'Cancel turn',
-            M.CancelAcpRun({ id: run.id }),
-            CircleStop,
-            'outline'
-          )
-        : h.div
-            .class('rw-line')
-            .children(
-              m.legacyClipboardEnabled &&
-                button(
-                  h,
-                  'Copy answer',
-                  M.CopyText({ text: s.rawMarkdown }),
-                  Clipboard,
-                  'secondary',
-                  !s.rawMarkdown
-                ),
-              button(
-                h,
-                'Review as patch',
-                M.ReviewAgentResponse(),
-                Check,
-                'brand',
-                !s.rawMarkdown || m.reviewBusy
-              )
-            )
-    );
-}
 function recordsView(h: H, m: AppModel) {
   const records = m.evo?.records ?? [],
     query = m.evoFilter.trim().toLowerCase();
@@ -740,6 +586,10 @@ function recordsView(h: H, m: AppModel) {
   );
 }
 const titles = {
+  context: 'Context & prompt options',
+  worktree: 'New worktree thread',
+  thread: 'Manage thread',
+  deleteThread: 'Delete thread & remove worktree?',
   acp: 'Agent setup',
   settings: 'Settings',
   meta: 'Manage meta prompts',
@@ -751,6 +601,10 @@ const titles = {
 };
 const drawerModals = ['evo', 'answer'] as const;
 const dialogModals = [
+  'worktree',
+  'thread',
+  'deleteThread',
+  'context',
   'acp',
   'settings',
   'meta',
@@ -910,41 +764,172 @@ function confirmationDialog(h: H, m: AppModel) {
   });
 }
 
+function threadDialog(
+  h: H,
+  m: AppModel,
+  kind: 'thread' | 'worktree' | 'deleteThread'
+) {
+  const s = m.threads.find(x => x.id === m.threadTarget),
+    busy = m.worktreeBusy;
+  const sample = isDemoPath(m.rootPath);
+  const error =
+    m.worktreeError &&
+    h.p.class('rw-warning').attr('role', 'alert').children(m.worktreeError);
+  if (kind === 'worktree') {
+    const submit = M.CreateWorktreeThread({
+      branchName: m.branchName,
+      baseRef: m.baseRef,
+    });
+    return h.div.class('rw-stack').children(
+      h.p(
+        sample
+          ? 'Sample · In memory. No files will be created on disk.'
+          : 'Create a separate checkout on a new branch. Leave the base blank to use the project HEAD.'
+      ),
+      h.label(
+        'Branch name',
+        input(h, m, 'branchName', 'wt/new-feature')
+          .attr('aria-label', 'Branch name')
+          .disabled(busy)
+          .on('keydown', e => (e.key === 'Enter' ? submit : undefined))
+      ),
+      h.label(
+        'Base ref (optional)',
+        input(h, m, 'baseRef', 'HEAD')
+          .attr('aria-label', 'Base ref (optional)')
+          .disabled(busy)
+          .on('keydown', e => (e.key === 'Enter' ? submit : undefined))
+      ),
+      error,
+      h.div
+        .class('rw-line')
+        .children(
+          button(h, 'Cancel', M.CloseModal(), undefined, 'ghost', busy),
+          button(
+            h,
+            busy ? 'Creating…' : 'Create worktree',
+            submit,
+            Plus,
+            'brand',
+            busy || !m.branchName.trim()
+          )
+        )
+    );
+  }
+  if (!s) return null;
+  const id = s.id;
+  const rename = M.RenameThread({ id, title: m.threadTitle });
+  return h.div.class('rw-stack').children(
+    h.strong(s.title),
+    h.small
+      .class('break-all')
+      .children(s.branch + ' · ' + (sample ? 'In memory' : s.worktreePath)),
+    kind === 'thread'
+      ? [
+          h.label(
+            'Thread title',
+            input(h, m, 'threadTitle', 'Thread title').on('keydown', e =>
+              e.key === 'Enter' ? rename : undefined
+            )
+          ),
+          h.div
+            .class('rw-line')
+            .children(
+              button(
+                h,
+                'Delete thread',
+                M.DeleteThread({ id }),
+                Trash2,
+                'outline'
+              ),
+              button(
+                h,
+                'Save title',
+                rename,
+                Check,
+                'brand',
+                !m.threadTitle.trim()
+              )
+            ),
+        ]
+      : [
+          h.p(
+            sample
+              ? 'This removes the simulated checkout.'
+              : 'This is the last thread in this worktree. Removing it deletes its checkout and keeps the Git branch.'
+          ),
+          error,
+          m.forceRequired &&
+            h.strong('Force removal permanently discards uncommitted files.'),
+          h.div.class('rw-actions').children(
+            button(h, 'Cancel', M.CloseModal(), undefined, 'ghost', busy),
+            button(
+              h,
+              sample ? 'Keep worktree' : 'Keep files on disk',
+              M.DeleteThread({ id, removeWorktree: false }),
+              undefined,
+              'outline',
+              busy
+            ),
+            button(
+              h,
+              busy
+                ? 'Removing…'
+                : m.forceRequired
+                  ? 'Force remove'
+                  : 'Remove worktree',
+              M.DeleteThread({
+                id,
+                removeWorktree: true,
+                force: m.forceRequired,
+              }),
+              Trash2,
+              'destructive',
+              busy
+            )
+          ),
+        ]
+  );
+}
 export function Modals(h: H, m: AppModel) {
   const active = m.modal;
   const dialogBody = (kind: (typeof dialogModals)[number]) =>
-    kind === 'acp'
-      ? providers(h, m)
-      : kind === 'settings'
-        ? settings(h, m)
-        : kind === 'meta'
-          ? meta(h, m)
-          : kind === 'deps'
-            ? deps(h, m)
-            : kind === 'terminal'
-              ? terminal(h, m)
-              : h.div
-                  .class('rw-stack')
-                  .children(
-                    h.pre.class('rw-output').children(m.preview),
-                    h.div
-                      .class('rw-line')
+    kind === 'context'
+      ? ContextOptions(h, m)
+      : kind === 'thread' || kind === 'worktree' || kind === 'deleteThread'
+        ? threadDialog(h, m, kind)
+        : kind === 'acp'
+          ? providers(h, m)
+          : kind === 'settings'
+            ? settings(h, m)
+            : kind === 'meta'
+              ? meta(h, m)
+              : kind === 'deps'
+                ? deps(h, m)
+                : kind === 'terminal'
+                  ? terminal(h, m)
+                  : h.div
+                      .class('rw-stack')
                       .children(
-                        h.small(
-                          '~' +
-                            fmt(estimateTokens(m.preview)) +
-                            ' tokens including rules'
-                        ),
-                        m.legacyClipboardEnabled &&
-                          button(
-                            h,
-                            'Copy preview',
-                            M.CopyText({ text: m.preview }),
-                            Clipboard,
-                            'brand'
+                        h.pre.class('rw-output').children(m.preview),
+                        h.div
+                          .class('rw-line')
+                          .children(
+                            h.small(
+                              '~' +
+                                fmt(estimateTokens(m.preview)) +
+                                ' tokens including rules'
+                            ),
+                            m.legacyClipboardEnabled &&
+                              button(
+                                h,
+                                'Copy preview',
+                                M.CopyText({ text: m.preview }),
+                                Clipboard,
+                                'brand'
+                              )
                           )
-                      )
-                  );
+                      );
   return h.div.class('contents').children(
     confirmationDialog(h, m),
     ChangeDetails(h, m),
@@ -974,7 +959,9 @@ export function Modals(h: H, m: AppModel) {
                     ),
                   d
                     .content(h.div.class('rw-drawer-body'))
-                    .children(kind === 'evo' ? recordsView(h, m) : answer(h, m))
+                    .children(
+                      kind === 'evo' ? recordsView(h, m) : AgentOutput(h, m)
+                    )
                 )
               )
             )
@@ -996,7 +983,14 @@ export function Modals(h: H, m: AppModel) {
               DialogBackdrop(h, d),
               DialogViewport(h, d).children(
                 DialogPopup(h, d, {
-                  size: kind === 'settings' ? 'default' : 'lg',
+                  size: [
+                    'settings',
+                    'worktree',
+                    'thread',
+                    'deleteThread',
+                  ].includes(kind)
+                    ? 'default'
+                    : 'lg',
                   class: 'rw-dialog rw-dialog-' + kind,
                 }).children(
                   DialogTitle(h, d).children(titles[kind]),

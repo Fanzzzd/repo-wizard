@@ -17,7 +17,7 @@ import {
 import { fileIcon } from './FileIcon';
 import { splitter } from './Splitter';
 import { formatTokenCount as fmt } from '#lib/token_estimator';
-import { railHidden, filesButton } from './ChangeNavigator';
+import { rightDrawer } from '../state/threads';
 import { getLanguageForFilePath } from '#lib/language_service';
 import { AttachMonacoEditor } from '#lib/monaco_mount';
 import type { FileNode } from '../../types';
@@ -149,11 +149,12 @@ export function Sidebar(h: H, m: AppModel) {
       : tree(m.fileTree?.children ?? [], 0);
   return h.aside
     .class('rw-explorer')
-    .attr('aria-label', 'Explorer')
+    .attr('aria-label', 'Files & context')
+    .style({ '--explorer-size': m.rightRailWidth + 'px' })
     .children(
       h.div.class('rw-side-head').children(
         icon(h, Files),
-        h.strong('Explorer'),
+        !rightDrawer(m) && h.strong('Files'),
         h.span.class('grow'),
         h.button
           .attrs({
@@ -193,7 +194,7 @@ export function Sidebar(h: H, m: AppModel) {
                 )
         ),
       SelectedFiles(h, m),
-      !railHidden(m) && splitter(h, 'explorer'),
+      !rightDrawer(m) && splitter(h, 'explorer'),
       h.div
         .class('rw-related')
         .children(
@@ -258,12 +259,26 @@ function SelectedFiles(h: H, m: AppModel) {
             )
         )
       ),
-      h.div
-        .class('rw-total')
-        .children(
-          'Estimated tokens',
-          h.strong(m.contextPending ? 'Reading…' : '~' + fmt(sumTokens(m)))
+      h.div.class('rw-total').children(
+        h.button
+          .attr('title', 'Context budget and prompt options')
+          .on('click', M.OpenModal({ modal: 'context' }))
+          .children(
+            h.strong(
+              m.contextPending
+                ? 'Reading…'
+                : '~' + fmt(sumTokens(m)) + ' tokens'
+            )
+          ),
+        button(
+          h,
+          m.contextBusy ? 'Finding…' : 'Auto-select',
+          M.AutoCastContext(),
+          Search,
+          'ghost',
+          m.contextBusy || m.contextPending
         )
+      )
     );
 }
 export function FileViewer(h: H, m: AppModel) {
@@ -274,7 +289,6 @@ export function FileViewer(h: H, m: AppModel) {
     h.div
       .class('rw-file-toolbar')
       .children(
-        railHidden(m) && filesButton(h, m.files.length),
         path
           ? [
               fileIcon(h, path),
@@ -294,6 +308,14 @@ export function FileViewer(h: H, m: AppModel) {
                 'title',
                 selected ? 'Remove from context' : 'Add to context'
               ),
+              selected &&
+                button(
+                  h,
+                  m.skeletonFilePaths.includes(path) ? 'Outline' : 'Full',
+                  M.ToggleSkeleton({ path }),
+                  undefined,
+                  'outline'
+                ).attr('title', 'Switch between full content and outline'),
               iconButton(h, 'Close file', M.CloseFile()),
             ]
           : h.strong('File preview')

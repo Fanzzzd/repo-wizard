@@ -83,6 +83,36 @@ async function execute(job: Job) {
 }
 
 describe('comparison lifecycle', () => {
+  it('tucks Files per split view, honors manual peeks, and restores the Workbench preference', () => {
+    const a = step(sample('workspace'), M.SetView({ view: 'arena' }));
+    expect(a.rightRailOpen).toBe(false);
+    const peek = step(
+      a,
+      M.ToggleRightRail(),
+      M.OpenComparisonFile({ path: 'src/retry.js' })
+    );
+    expect(peek.rightRailOpen).toBe(true);
+    const review = step(
+      { ...peek, reviewBusy: true },
+      M.ReviewReady({ review: sample('review').review! })
+    );
+    expect(review.rightRailOpen).toBe(false);
+    expect(
+      step(review, M.ToggleRightRail(), M.StepReviewChange({ delta: 1 }))
+        .rightRailOpen
+    ).toBe(true);
+    expect(step(review, M.ToggleDiff()).rightRailOpen).toBe(true);
+    const workbench = step(review, M.SetView({ view: 'workspace' }));
+    expect(workbench.rightRailOpen).toBe(true);
+    expect(
+      step(
+        workbench,
+        M.ToggleRightRail(),
+        M.SetView({ view: 'arena' }),
+        M.SetView({ view: 'workspace' })
+      ).rightRailOpen
+    ).toBe(false);
+  });
   it('reuses the lowest free letter without relabeling existing sources', () => {
     const c = step(
       initialModel(),
@@ -299,7 +329,7 @@ describe('comparison lifecycle', () => {
     );
     expect(m.autoVerify).toBe(false);
     expect(m.taskMode).toBe('single');
-    expect(taskAction(m).label).toBe('Run agent');
+    expect(taskAction(m).label).toBe('Generate patch');
     expect(
       step(m, M.CastTarot({ path: 'a', instructions: 'fix', mode: 'edit' }))
         .taskMode

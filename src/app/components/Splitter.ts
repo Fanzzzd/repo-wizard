@@ -1,24 +1,34 @@
-import { Effect, Schema } from 'effect';
+import { Effect, Schema, Queue, Stream } from 'effect';
 import { Mount } from 'effect/ui';
-import type { H } from '../types';
+import { M, type AppMessage, type H } from '../types';
 
-const parts = Schema.Literals(['explorer', 'composer', 'selection']);
+const parts = Schema.Literals(['explorer', 'threads', 'selection']);
 type Part = typeof parts.Type;
 
 // Keep drag frames local to the grid. Monaco already observes its container.
-export const ResizePane = Mount.make(
+export const ResizePane = Mount.makeStream(
   'ResizePane',
   { args: { part: parts } },
   (handle: HTMLElement, { part }) =>
-    Effect.acquireRelease(
-      Effect.sync(() => {
+    Stream.callback<AppMessage>(
+      Effect.fnUntraced(function* (queue) {
         const panel = handle.parentElement!;
         const css = '--' + part + '-size',
           key = 'repo-wizard.' + part;
         const vertical = part === 'selection',
-          sign = part === 'explorer' ? 1 : -1;
+          sign = part === 'threads' ? 1 : -1;
         const size = () => (vertical ? panel.offsetHeight : panel.offsetWidth);
         const store = () => {
+          if (!vertical) {
+            Queue.offerUnsafe(
+              queue,
+              M.ResizeRail({
+                rail: part === 'threads' ? 'left' : 'right',
+                width: size(),
+              })
+            );
+            return;
+          }
           try {
             localStorage.setItem(key, panel.style.getPropertyValue(css));
           } catch {
@@ -32,7 +42,7 @@ export const ResizePane = Mount.make(
         };
         try {
           const saved = localStorage.getItem(key);
-          if (saved && /^\d+px$/.test(saved))
+          if (vertical && saved && /^\d+px$/.test(saved))
             panel.style.setProperty(css, saved);
         } catch {
           /* Use responsive defaults. */
@@ -49,7 +59,8 @@ export const ResizePane = Mount.make(
             apply(origin + sign * pos(e));
         };
         const reset = () => {
-          panel.style.removeProperty(css);
+          if (vertical) panel.style.removeProperty(css);
+          else apply(part === 'threads' ? 228 : 268);
           store();
         };
         const press = (e: KeyboardEvent) => {
@@ -79,17 +90,18 @@ export const ResizePane = Mount.make(
         handle.addEventListener('lostpointercapture', store);
         handle.addEventListener('dblclick', reset);
         handle.addEventListener('keydown', press);
-        return () => {
-          observer.disconnect();
-          handle.removeEventListener('pointerdown', down);
-          handle.removeEventListener('pointermove', move);
-          handle.removeEventListener('lostpointercapture', store);
-          handle.removeEventListener('dblclick', reset);
-          handle.removeEventListener('keydown', press);
-        };
-      }),
-      dispose => Effect.sync(dispose)
-    ).pipe(Effect.andThen(Effect.never))
+        yield* Effect.addFinalizer(() =>
+          Effect.sync(() => {
+            observer.disconnect();
+            handle.removeEventListener('pointerdown', down);
+            handle.removeEventListener('pointermove', move);
+            handle.removeEventListener('lostpointercapture', store);
+            handle.removeEventListener('dblclick', reset);
+            handle.removeEventListener('keydown', press);
+          })
+        );
+      })
+    )
 );
 export const splitter = (h: H, part: Part) =>
   h.div

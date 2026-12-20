@@ -1,5 +1,18 @@
 import { isDemoPath } from '#lib/demo_sentinel';
 import { Schema as S } from 'effect';
+import { Command } from 'effect/ui';
+import {
+  eventOwner,
+  hasPendingSessions,
+  hydrate,
+  leftDrawer,
+  projectPath,
+  restoreThreads,
+  rightDrawer,
+  syncThread,
+  updateThreads,
+  wideDiff,
+} from './threads';
 import { getSpellById } from '#lib/spellbook';
 import type { MetaPromptDefinition } from '../../types';
 import {
@@ -51,7 +64,17 @@ const preferences = (m: AppModel) =>
     theme: m.savedTheme ?? m.theme,
     dark: m.savedDark ?? m.dark,
   });
-export const projectData = S.decodeUnknownSync(Project);
+const decodeProject = S.decodeUnknownSync(Project);
+export const projectData = (m: AppModel) =>
+  decodeProject({
+    ...m,
+    threads: isDemoPath(m.rootPath)
+      ? []
+      : m.threads.filter(
+          s => s.projectRoot === projectPath(m) && !isDemoPath(s.projectRoot)
+        ),
+    activeThreadId: isDemoPath(m.rootPath) ? null : m.activeThreadId,
+  });
 const prefKeys = Object.keys(Preferences.fields) as (keyof Preferences)[];
 const projectKeys = Object.keys(Project.fields) as (keyof Project)[];
 export const projectChanged = (a: AppModel, b: AppModel) =>
@@ -82,7 +105,39 @@ export function transition(previous: AppModel, message: AppMessage) {
       toasts.push({ title, type });
     },
   };
-  t.send(message);
+  const owner = eventOwner(model, message);
+  if (owner && owner !== model.activeThreadId) {
+    const s = model.threads.find(s => s.id === owner);
+    if (s) {
+      const foreground = model;
+      model = {
+        ...foreground,
+        ...hydrate(foreground, s),
+        activeThreadId: owner,
+        loading: false,
+        preparing: null,
+        preparingComparison: null,
+        worktreeBusy: false,
+      };
+      t.send(message);
+      syncThread(t, previous, message);
+      model = { ...foreground, threads: model.threads };
+      return {
+        model,
+        toasts,
+        jobs: jobs.map(job =>
+          Command.map(job, result =>
+            '_tag' in result &&
+            (result._tag === 'ReviewReady' ||
+              (result._tag === 'Failed' && result.scope === 'review'))
+              ? { ...result, owner }
+              : result
+          )
+        ),
+      };
+    }
+  } else t.send(message);
+  syncThread(t, previous, message);
   if (model.confirmation) t.patch({ menu: null, modal: null, drawer: null });
   if (model.modal || model.drawer) t.patch({ menu: null });
   if (
@@ -229,11 +284,68 @@ function update(t: Transition, msg: AppMessage, confirmed = false): void {
       lastEditTaskMode: edit,
     };
   }
+  if (
+    m.worktreeBusy &&
+    [
+      'OpenProject',
+      'LoadDemoWorkspace',
+      'CloseModal',
+      'RefreshFiles',
+      'RunAcpDuel',
+      'RunAcpSingle',
+      'StartReviewFromOps',
+      'StartReviewFromMarkdown',
+      'CloseWindow',
+    ].includes(msg._tag)
+  )
+    return;
   switch (msg._tag) {
+    case 'ToggleLeftRail':
+      if (leftDrawer(m))
+        send(
+          M.SetDrawer({ drawer: m.drawer === 'threads' ? null : 'threads' })
+        );
+      else patch({ leftRailOpen: !m.leftRailOpen });
+      break;
+    case 'ToggleRightRail':
+      if (rightDrawer(m))
+        send(
+          M.SetDrawer({ drawer: m.drawer === 'inspector' ? null : 'inspector' })
+        );
+      else
+        patch({
+          rightRailOpen: !m.rightRailOpen,
+          ...(!wideDiff(m) ? { workbenchFilesOpen: !m.rightRailOpen } : {}),
+        });
+      break;
+    case 'ResizeRail':
+      if (msg.rail === 'left')
+        patch({ leftRailWidth: Math.max(196, Math.min(300, msg.width)) });
+      else patch({ rightRailWidth: Math.max(220, Math.min(360, msg.width)) });
+      break;
+    case 'ToggleSpec':
+      patch({ specCollapsed: !m.specCollapsed, panel: 'compose' });
+      break;
+    case 'SelectThread':
+    case 'NewThreadInWorktree':
+    case 'NewThread':
+    case 'EditThread':
+    case 'RenameThread':
+    case 'DeleteThread':
+    case 'StartNewRound':
+    case 'CreateWorktreeThread':
+    case 'WorktreeCreated':
+    case 'WorktreeRemoved':
+      return updateThreads(t, msg);
     case 'SetDrawer':
       patch({ drawer: msg.drawer, menu: null, modal: null });
       break;
     case 'SetPaneWidth':
+      if (
+        (m.drawer === 'threads' && msg.width >= 960) ||
+        (m.drawer === 'inspector' && msg.width >= 1120)
+      )
+        patch({ drawer: null });
       if (msg.width !== m.paneWidth) patch({ paneWidth: msg.width });
       break;
     case 'RequestConfirmation':
@@ -288,7 +400,7 @@ function update(t: Transition, msg: AppMessage, confirmed = false): void {
       else send(M.DiscoverAcp());
       break;
     case 'LoadDemoWorkspace':
-      if (!isIdle(m) || session || m.terminalBusy)
+      if (!isIdle(m) || session || m.terminalBusy || hasPendingSessions(m))
         return warn('Finish the current turn or review first.');
       if (!m.loading) {
         patch({
@@ -302,7 +414,8 @@ function update(t: Transition, msg: AppMessage, confirmed = false): void {
       }
       break;
     case 'DemoWorkspaceLoaded': {
-      if (!isIdle(m) || session || m.terminalBusy) break;
+      if (!isIdle(m) || session || m.terminalBusy || hasPendingSessions(m))
+        break;
       const prefs = msg.preferences ?? preferences(m);
       const submitted = msg.patch.submittedComparison;
       patch({
@@ -349,12 +462,21 @@ function update(t: Transition, msg: AppMessage, confirmed = false): void {
       break;
     case 'OpenProject': {
       if (m.loading) return warn('A repository is loading.');
-      if (m.reviewBusy || session)
+      if (
+        m.reviewBusy ||
+        session ||
+        m.threads.some(s => s.review || s.reviewBusy)
+      )
         return warn('Finish the current review before changing folders.');
-      if (!isIdle(m) || m.terminalBusy)
+      if (!isIdle(m) || m.terminalBusy || hasPendingSessions(m))
         return warn('Stop the active turn before changing folders.');
       if (rootPath && !isDemoPath(rootPath))
-        issue(cmd.SaveProject.make({ rootPath, data: projectData(m) }));
+        issue(
+          cmd.SaveProject.make({
+            rootPath: projectPath(m),
+            data: projectData(m),
+          })
+        );
       patch({
         loading: true,
         openingPath: msg.rootPath,
@@ -382,6 +504,22 @@ function update(t: Transition, msg: AppMessage, confirmed = false): void {
         return;
       send(M.RefreshFiles());
       break;
+    case 'ReloadThreadFiles':
+      if (selected.length) {
+        const files = new Set(m.files);
+        select(
+          selected.filter(path => files.has(path)),
+          skeleton,
+          true
+        );
+      }
+      if (m.activeFilePath) {
+        if (m.files.includes(m.activeFilePath)) {
+          patch({ fileLoading: true, fileVersion: serial });
+          issue(cmd.ReadFile.make({ path: m.activeFilePath, version: serial }));
+        } else send(M.CloseFile());
+      }
+      break;
     case 'RefreshFiles':
       if (!rootPath) return send(M.OpenFolder());
       if (m.loading) break;
@@ -390,8 +528,7 @@ function update(t: Transition, msg: AppMessage, confirmed = false): void {
       break;
     case 'LoadedWorkspace': {
       if (msg.version !== m.graphVersion) break;
-      const files = listFiles(msg.tree),
-        valid = new Set(files);
+      const files = listFiles(msg.tree);
       if (msg.project) {
         const switched = !!m.rootPath && m.rootPath !== msg.rootPath;
         const nextWorkspaceVersion = switched ? serial : m.workspaceVersion;
@@ -400,6 +537,12 @@ function update(t: Transition, msg: AppMessage, confirmed = false): void {
           paneWidth: m.paneWidth,
           ...preferences(m),
           ...msg.project,
+          threads: [],
+          activeThreadId: null,
+          leftRailWidth: m.leftRailWidth,
+          rightRailWidth: m.rightRailWidth,
+          leftRailOpen: m.leftRailOpen,
+          workbenchFilesOpen: m.workbenchFilesOpen,
           legacyClipboardEnabled: m.legacyClipboardEnabled,
           lastEditTaskMode: msg.project.lastEditTaskMode ?? 'compare',
           taskMode:
@@ -425,7 +568,19 @@ function update(t: Transition, msg: AppMessage, confirmed = false): void {
           harness: null,
           pendingVerification: null,
         });
+        restoreThreads(t, msg.project, msg.worktrees ?? []);
         send(M.DiscoverAcp());
+        if (t.model.rootPath !== msg.rootPath) {
+          patch({ loading: false, workspaceVersion: serial });
+          send(M.RefreshFiles());
+          issue(
+            cmd.DetectVerify.make({
+              rootPath: t.model.rootPath,
+              version: serial,
+            })
+          );
+          break;
+        }
         issue(
           cmd.DetectVerify.make({
             rootPath: msg.rootPath,
@@ -433,13 +588,31 @@ function update(t: Transition, msg: AppMessage, confirmed = false): void {
           })
         );
       }
-      patch({ files, fileTree: msg.tree, loading: false });
-      if (t.model.selectedFilePaths.length) {
-        const allowed = new Set(files);
-        const kept = t.model.selectedFilePaths.filter(p => allowed.has(p));
-        select(kept, t.model.skeletonFilePaths, true);
+      if (!msg.project && msg.worktrees?.length && !isDemoPath(rootPath)) {
+        const trees = msg.worktrees;
+        patch({
+          worktrees: trees,
+          threads: t.model.threads.map(s => {
+            const w = trees.find(w => w.path === s.worktreePath);
+            return w && w.branch && w.branch !== s.branch
+              ? { ...s, branch: w.branch }
+              : s;
+          }),
+        });
       }
-      if (msg.project) {
+      patch({
+        files,
+        fileTree: msg.tree,
+        gitStatus: msg.gitStatus ?? null,
+        loading: false,
+      });
+      const focusDefault =
+        ((!msg.project && !m.fileTree) ||
+          (msg.project && !msg.project.threads?.length)) &&
+        !t.model.activeFilePath &&
+        t.model.view === 'workspace';
+      send(M.ReloadThreadFiles());
+      if (focusDefault) {
         const path =
           t.model.selectedFilePaths[0] ??
           files.find(f => /^readme\.md$/i.test(relative(t.model, f))) ??
@@ -447,12 +620,6 @@ function update(t: Transition, msg: AppMessage, confirmed = false): void {
             /^src\/(main|index|lib|app)\.\w+$/i.test(relative(t.model, f))
           );
         if (path) send(M.ReadFile({ path }));
-      }
-      if (m.activeFilePath && !msg.project) {
-        if (valid.has(m.activeFilePath)) {
-          patch({ fileVersion: serial, fileLoading: true, fileError: '' });
-          issue(cmd.ReadFile.make({ path: m.activeFilePath, version: serial }));
-        } else send(M.CloseFile());
       }
       send(M.LoadConstellation());
       break;
@@ -711,6 +878,14 @@ function update(t: Transition, msg: AppMessage, confirmed = false): void {
       });
       break;
     case 'OpenModal':
+      if (msg.modal === 'worktree')
+        patch({
+          branchName: '',
+          baseRef: '',
+          worktreeError: '',
+          forceRequired: false,
+          threadTarget: null,
+        });
       patch({
         modal: msg.modal,
         drawer: null,
@@ -727,13 +902,18 @@ function update(t: Transition, msg: AppMessage, confirmed = false): void {
       if (msg.modal === 'acp' && !m.agents.length) send(M.DiscoverAcp());
       break;
     case 'CloseModal':
-      patch({ modal: null, menu: null });
+      patch({
+        modal: null,
+        menu: null,
+        forceRequired: false,
+        threadTarget: null,
+      });
       break;
     case 'Menu':
       patch({ menu: msg.menu });
       break;
     case 'Panel':
-      patch({ panel: msg.panel });
+      patch({ panel: msg.panel, specCollapsed: false });
       break;
     case 'TogglePalette':
       send(
@@ -779,6 +959,23 @@ function update(t: Transition, msg: AppMessage, confirmed = false): void {
       break;
     case 'SetField':
       if (msg.field === 'legacy' && !m.legacyClipboardEnabled) break;
+      if (msg.field === 'instructions') {
+        const title = (value: string) =>
+          value.trim().split('\n')[0].slice(0, 64) || 'New thread';
+        const active = m.threads.find(s => s.id === m.activeThreadId);
+        if (
+          active &&
+          active.rounds.length === 1 &&
+          (active.title === 'New thread' ||
+            active.title === title(m.instructions))
+        ) {
+          patch({
+            threads: m.threads.map(s =>
+              s === active ? { ...s, title: title(msg.value) } : s
+            ),
+          });
+        }
+      }
       patch({
         [msg.field]: msg.value,
         ...(msg.field === 'paletteQuery'
@@ -823,7 +1020,27 @@ function update(t: Transition, msg: AppMessage, confirmed = false): void {
       break;
     case 'ToggleLegacyClipboard':
       if (m.modal !== 'settings') break;
-      if (m.legacyClipboardEnabled) leaveLegacy();
+      if (m.legacyClipboardEnabled) {
+        leaveLegacy();
+        patch({
+          threads: m.threads.map(s => ({
+            ...s,
+            legacy: '',
+            ...(s.taskMode === 'clipboard'
+              ? { taskMode: s.lastEditTaskMode, composerMode: 'edit' as const }
+              : {}),
+            contestants: s.contestants.map(c =>
+              c.rawMarkdown
+                ? {
+                    ...contestant(c.id),
+                    acpAgentId: c.acpAgentId,
+                    acpModelId: c.acpModelId,
+                  }
+                : c
+            ),
+          })),
+        });
+      }
       patch({ legacyClipboardEnabled: !m.legacyClipboardEnabled });
       break;
     case 'SaveSettings':
@@ -1054,10 +1271,19 @@ function update(t: Transition, msg: AppMessage, confirmed = false): void {
       patch({ cliStatus: msg.status });
       break;
     case 'CloseWindow':
-      if (!rootPath || m.loading || !isIdle(m) || session || m.terminalBusy)
+      if (
+        !rootPath ||
+        m.loading ||
+        !isIdle(m) ||
+        session ||
+        m.terminalBusy ||
+        hasPendingSessions(m)
+      )
         return warn('Finish the current task or review before closing.');
       patch({ menu: null });
-      issue(cmd.CloseWindow.make({ rootPath, data: projectData(m) }));
+      issue(
+        cmd.CloseWindow.make({ rootPath: projectPath(m), data: projectData(m) })
+      );
       break;
     case 'NewWindow':
       issue(cmd.NewWindow.make());
@@ -1074,7 +1300,8 @@ function update(t: Transition, msg: AppMessage, confirmed = false): void {
             ? msg
             : null;
       if (!rootPath) return send(M.OpenFolder());
-      if (m.loading) return warn('A repository is loading.');
+      if (m.loading && msg._tag !== 'ReviewAgentResponse')
+        return warn('A repository is loading.');
       if (!isIdle(m) || session)
         return warn('Finish the current turn or review first.');
       const items = mergedOperations(m);
@@ -1259,6 +1486,14 @@ function update(t: Transition, msg: AppMessage, confirmed = false): void {
                 : m.graphVersion)
       )
         break;
+      if (scope === 'create-worktree' || scope === 'remove-worktree')
+        patch({
+          worktreeBusy: false,
+          worktreeError: msg.error,
+          forceRequired:
+            scope === 'remove-worktree' &&
+            /uncommitted changes/i.test(msg.error),
+        });
       if (scope === 'workspace' || scope === 'demo') patch({ loading: false });
       if (scope === 'file') patch({ fileLoading: false, fileError: msg.error });
       if (['workspace', 'demo', 'open', 'init'].includes(scope))

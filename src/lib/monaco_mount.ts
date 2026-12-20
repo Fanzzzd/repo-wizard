@@ -143,6 +143,7 @@ function diffOptions(props: Diff) {
     originalAriaLabel: props.originalAriaLabel,
     modifiedAriaLabel: props.modifiedAriaLabel,
     renderSideBySide: props.renderSideBySide,
+    diffWordWrap: props.renderSideBySide ? ('off' as const) : ('on' as const),
     renderIndicators,
     lineDecorationsWidth: renderIndicators ? 18 : 8,
   };
@@ -294,7 +295,6 @@ export function createDiff(api: MonacoApi, node: HTMLElement, initial: Diff) {
     renderOverviewRuler: false,
     renderMarginRevertIcon: false,
     renderGutterMenu: false,
-    diffWordWrap: 'on',
     enableSplitViewResizing: false,
     useInlineViewWhenSpaceIsLimited: false,
     ignoreTrimWhitespace: false,

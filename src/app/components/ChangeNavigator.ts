@@ -1,4 +1,4 @@
-import { ListChecks, RotateCcw, WandSparkles } from 'lucide';
+import { ChevronDown, ListChecks, RotateCcw, WandSparkles } from 'lucide';
 import { Effect } from 'effect';
 import { Mount } from 'effect/ui';
 import { M, type H, type AppModel, type Slot } from '../types';
@@ -10,18 +10,46 @@ import {
   reviewCounts,
   type ComparisonFile,
 } from '../state/domain';
+import {
+  activeThread,
+  activeRound,
+  leftDrawer,
+  rightDrawer,
+} from '../state/threads';
 import { fileIcon } from './FileIcon';
 import { SourceMark } from './SourceMark';
 import { button, icon } from './controls';
 import { titleCase } from './CommandPalette';
 
+const centerWidth = (m: AppModel) =>
+  m.paneWidth -
+  (m.leftRailOpen && !leftDrawer(m) ? m.leftRailWidth : 0) -
+  (m.rightRailOpen && !rightDrawer(m) ? m.rightRailWidth : 0);
 export const railHidden = (m: AppModel) =>
-  !!m.paneWidth && m.paneWidth < (m.view === 'workspace' ? 960 : 1120);
-export const compactCode = (m: AppModel) => !!m.paneWidth && m.paneWidth < 760;
+  !!m.paneWidth && centerWidth(m) < 760;
+export const compactCode = railHidden;
+export function originalTask(h: H, m: AppModel) {
+  const s = activeThread(m),
+    round = s && activeRound(s);
+  const text =
+    round?.instructions || m.submittedComparison?.taskText || m.instructions;
+  return h.details
+    .class('rw-original')
+    .children(
+      h.summary(
+        icon(h, WandSparkles, 14),
+        h.strong('Original task'),
+        h.span.class('truncate grow').children(text),
+        h.span.class('rw-round').children('Round ' + (round?.number ?? 1)),
+        icon(h, ChevronDown, 14)
+      ),
+      h.p(text)
+    );
+}
 export const filesButton = (h: H, n: number) =>
   button(
     h,
-    'Files (' + n + ')',
+    'Changes (' + n + ')',
     M.SetDrawer({ drawer: 'files' }),
     undefined,
     'outline'
@@ -182,31 +210,33 @@ export function ChangeNavigator(h: H, m: AppModel, files = comparisonFiles(m)) {
         h.small(files.filter(f => f.winner).length + ' chosen')
       ),
       h.div.class('rw-change-list').children(
-        (Object.keys(groupLabels) as ComparisonFile['kind'][]).map(kind => {
-          const rows = files.filter(f => f.kind === kind),
-            remaining = rows.filter(f => !f.winner).length;
-          if (!rows.length) return null;
-          const open =
-            kind !== 'identical' ||
-            rows.length <= 3 ||
-            files.length === rows.length ||
-            rows.some(f => f.path === m.arenaComparePath);
-          return h.details
-            .key(kind)
-            .attr('open', open ? '' : undefined)
-            .children(
-              h.summary(groupLabels[kind] + ' · ' + rows.length),
-              kind === 'identical' &&
-                remaining > 1 &&
-                !m.review &&
-                button(
-                  h,
-                  'Include ' + remaining + ' identical files',
-                  M.IncludeIdentical()
-                ),
-              rows.map(render)
-            );
-        })
+        m.drawer !== 'files'
+          ? files.map(render)
+          : (Object.keys(groupLabels) as ComparisonFile['kind'][]).map(kind => {
+              const rows = files.filter(f => f.kind === kind),
+                remaining = rows.filter(f => !f.winner).length;
+              if (!rows.length) return null;
+              const open =
+                kind !== 'identical' ||
+                rows.length <= 3 ||
+                files.length === rows.length ||
+                rows.some(f => f.path === m.arenaComparePath);
+              return h.details
+                .key(kind)
+                .attr('open', open ? '' : undefined)
+                .children(
+                  h.summary(groupLabels[kind] + ' · ' + rows.length),
+                  kind === 'identical' &&
+                    remaining > 1 &&
+                    !m.review &&
+                    button(
+                      h,
+                      'Include ' + remaining + ' identical files',
+                      M.IncludeIdentical()
+                    ),
+                  rows.map(render)
+                );
+            })
       ),
       m.submittedComparison?.taskText &&
         h.section

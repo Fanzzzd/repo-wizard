@@ -55,7 +55,7 @@ const projectKey = (path: string) => {
   try {
     return 'project-' + btoa(path) + '.json';
   } catch {
-    return 'project-' + path.replace(/[^a-zA-Z0-9]/g, '_') + '.json';
+    return 'project-utf8-' + encodeURIComponent(path) + '.json';
   }
 };
 const local = 'app-settings.json';
@@ -301,14 +301,23 @@ export const RefreshFiles = Command.make(
           });
         }
         if (!api.hasTauriIpc()) throw Error(DESKTOP_ONLY);
-        const [tree, saved] = await Promise.all([
+        const [tree, saved, worktrees, gitStatus] = await Promise.all([
           api.listDirectoryRecursive(rootPath, settings),
-          restore ? load(projectKey(rootPath)).catch(() => ({})) : null,
+          restore
+            ? writes
+                .catch(() => {})
+                .then(() => load(projectKey(rootPath)))
+                .catch(() => ({}))
+            : null,
+          api.listWorktrees(rootPath).catch(() => null),
+          api.getGitStatus(rootPath).catch(() => null),
         ]);
         return M.LoadedWorkspace({
           rootPath,
           version,
           tree,
+          gitStatus,
+          ...(Array.isArray(worktrees) ? { worktrees } : {}),
           project: restore
             ? Option.getOrElse(
                 S.decodeUnknownOption(Project)({ ...project, ...saved }),
@@ -319,6 +328,33 @@ export const RefreshFiles = Command.make(
       },
       version
     )
+);
+export const CreateWorktree = Command.make(
+  'CreateWorktree',
+  { args: { repoPath: str, branchName: str, baseRef: S.NullOr(str) } },
+  ({ repoPath, branchName, baseRef }) =>
+    task('create-worktree', async () => {
+      if (isDemoPath(repoPath) || !api.hasTauriIpc()) throw Error(DESKTOP_ONLY);
+      return M.WorktreeCreated({
+        worktree: await api.createWorktree(
+          repoPath,
+          branchName,
+          baseRef ?? undefined
+        ),
+      });
+    })
+);
+export const RemoveWorktree = Command.make(
+  'RemoveWorktree',
+  { args: { repoPath: str, worktreePath: str, id: str, force: S.Boolean } },
+  ({ repoPath, worktreePath, id, force }) =>
+    task('remove-worktree', async () => {
+      if (isDemoPath(repoPath) || !api.hasTauriIpc()) throw Error(DESKTOP_ONLY);
+      if (repoPath === worktreePath)
+        throw Error('Cannot remove the project root.');
+      await api.removeWorktree(repoPath, worktreePath, force);
+      return M.WorktreeRemoved({ id });
+    })
 );
 export const ReadFile = Command.make(
   'ReadFile',

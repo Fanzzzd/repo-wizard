@@ -12,6 +12,8 @@ import {
 import { ARCANE_SPELLBOOK } from '#lib/spellbook';
 import {
   ArrowDown,
+  GitFork,
+  Plus,
   Clipboard,
   ArrowUp,
   CornerDownLeft,
@@ -183,7 +185,19 @@ export function paletteItems(m: AppModel) {
     }
     add('Find relevant files', SearchCode, M.AutoCastContext());
     add('Dependencies', Network, M.SummonDeps());
-    add('Task', Layers, M.SetView({ view: 'workspace' }), 'View');
+    add('Workbench', Layers, M.SetView({ view: 'workspace' }), 'View');
+    if (m.activeThreadId) {
+      add('New thread', Plus, M.NewThread());
+      add('New worktree thread', GitFork, M.OpenModal({ modal: 'worktree' }));
+      for (const s of m.threads)
+        if (s.id !== m.activeThreadId)
+          add(
+            s.title + ' · ' + s.branch,
+            GitFork,
+            M.SelectThread({ id: s.id }),
+            'View'
+          );
+    }
     add('Dependency map', Orbit, M.SetView({ view: 'constellation' }), 'View');
     add(
       'Repository signals',

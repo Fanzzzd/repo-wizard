@@ -210,7 +210,8 @@ describe('Workspace', () => {
     const m = sample(),
       path = m.activeFilePath!;
     const sorted = next(m, M.SortContext());
-    expect(sorted.tokenSort).toBe(true);
+    expect(m.tokenSort).toBe(true);
+    expect(sorted.tokenSort).toBe(false);
     expect(sorted.selectedFilePaths).toBe(m.selectedFilePaths);
     const outlined = (await complete(sorted, M.ToggleSkeleton({ path }))).model;
     expect(outlined.context[0].tokens).toBeLessThan(m.context[0].tokens);
@@ -295,7 +296,7 @@ describe('Workspace', () => {
       'RunHarness'
     );
     expect(taskAction(next(active, M.ToggleAutoVerify())).label).toBe(
-      'Run agent'
+      'Generate patch'
     );
     expect(taskAction(next(active, M.SetTaskMode({ mode: 'ask' }))).label).toBe(
       'Ask agent'

@@ -95,6 +95,25 @@ export function initialModel(): AppModel {
   return {
     ...settings,
     ...project,
+    threads: [],
+    activeThreadId: null,
+    projectRoot: '',
+    worktrees: [],
+    gitStatus: null,
+    leftRailOpen: true,
+    rightRailOpen: true,
+    workbenchFilesOpen: true,
+    leftRailWidth: 228,
+    rightRailWidth: 268,
+    specCollapsed: false,
+    threadFilter: '',
+    threadTitle: '',
+    threadTarget: null,
+    branchName: '',
+    baseRef: '',
+    worktreeBusy: false,
+    worktreeError: '',
+    forceRequired: false,
     view: 'workspace',
     panel: 'compose',
     modal: null,
@@ -119,7 +138,7 @@ export function initialModel(): AppModel {
     deps: [],
     contextBusy: false,
     selectedOnly: false,
-    tokenSort: false,
+    tokenSort: true,
     constellation: null,
     archaeology: null,
     starPath: null,
@@ -345,7 +364,7 @@ export function taskAction(m: AppModel) {
         ? 'Ask agent'
         : harnessArmed(m)
           ? 'Run & Verify'
-          : 'Run agent',
+          : 'Generate patch',
     message: M.RunAcpSingle(),
   };
 }

@@ -18,11 +18,14 @@ import {
   Plus,
   RefreshCw,
   Search,
-  Settings2,
+  SlidersHorizontal,
+  PanelLeft,
+  PanelRight,
   Sun,
   Terminal,
 } from 'lucide';
 import { M, themes, type H, type AppModel, type ViewMode } from '../types';
+import { leftDrawer, rightDrawer, projectPath } from '../state/threads';
 import { basename, reviewCounts } from '../state/domain';
 import {
   icon,
@@ -74,7 +77,7 @@ export function Header(h: H, m: AppModel) {
     height: '30',
   });
   const phases: { id: ViewMode; name: string }[] = [
-    { id: 'workspace', name: 'Workspace' },
+    { id: 'workspace', name: 'Workbench' },
   ];
   if (m.submittedComparison || m.preparingComparison)
     phases.push({ id: 'arena', name: 'Patch Arena' });
@@ -89,9 +92,17 @@ export function Header(h: H, m: AppModel) {
     });
   }
   const tool = m.view === 'constellation' || m.view === 'tarot';
-  const repo = sample ? 'outbox' : basename(m.rootPath);
+  const repo = sample ? 'outbox' : basename(projectPath(m));
   return h.header.class('rw-top').children(
     h.div.class('rw-identity').children(
+      m.rootPath &&
+        !tool &&
+        iconButton(h, 'Threads', M.ToggleLeftRail(), PanelLeft).attr(
+          'aria-pressed',
+          (leftDrawer(m) ? m.drawer === 'threads' : m.leftRailOpen)
+            ? 'true'
+            : 'false'
+        ),
       mark,
       h.strong.class('rw-product').children('Repo Wizard'),
       m.rootPath &&
@@ -135,7 +146,7 @@ export function Header(h: H, m: AppModel) {
                       row(h, 'Open repository', M.OpenFolder(), FolderOpen),
                     desktop &&
                       m.recentProjects
-                        .filter(p => p !== m.rootPath)
+                        .filter(p => p !== projectPath(m))
                         .slice(0, 8)
                         .map(rootPath =>
                           row(
@@ -193,6 +204,25 @@ export function Header(h: H, m: AppModel) {
                   )
               ))
     ),
+    m.rootPath &&
+      !tool &&
+      h.button
+        .class('rw-files-toggle')
+        .attrs({
+          'aria-pressed': (
+            rightDrawer(m) ? m.drawer === 'inspector' : m.rightRailOpen
+          )
+            ? 'true'
+            : 'false',
+          title: 'Files & context',
+          'aria-label': 'Files (' + m.selectedFilePaths.length + ')',
+        })
+        .on('click', M.ToggleRightRail())
+        .children(
+          icon(h, PanelRight),
+          h.span('Files'),
+          h.span.class('rw-count').children(String(m.selectedFilePaths.length))
+        ),
     h.button
       .class('rw-commands')
       .attr('aria-label', 'Commands')
@@ -201,12 +231,22 @@ export function Header(h: H, m: AppModel) {
     desktop &&
       m.rootPath &&
       iconButton(h, 'Terminal', M.OpenModal({ modal: 'terminal' }), Terminal),
-    iconButton(h, 'Settings', M.OpenModal({ modal: 'settings' }), Settings2),
+    iconButton(
+      h,
+      'Settings',
+      M.OpenModal({ modal: 'settings' }),
+      SlidersHorizontal
+    ),
     popover(h, m, 'studio', 'More', Ellipsis, () =>
       h.div(
         !!m.paneWidth &&
           m.paneWidth < 480 &&
-          row(h, 'Settings', M.OpenModal({ modal: 'settings' }), Settings2),
+          row(
+            h,
+            'Settings',
+            M.OpenModal({ modal: 'settings' }),
+            SlidersHorizontal
+          ),
         desktop &&
           m.rootPath &&
           !!m.paneWidth &&

@@ -3,9 +3,6 @@
   --surface-shadow: 0 1px 2px #14102f10, 0 2px 5px #18133906;
   --tint: color-mix(in srgb, var(--brand) 5%, var(--card));
 }
-.rw-shell {
-  grid-template-rows: 56px minmax(0, 1fr);
-}
 .rw-top,
 .rw-identity,
 .rw-top nav,
@@ -25,7 +22,6 @@
 .rw-picked-row,
 .rw-status,
 .rw-total,
-.rw-composer-heading,
 .rw-rules,
 .rw-rules > button,
 .rw-copy {
@@ -212,14 +208,8 @@
   font-family: var(--font-mono);
 }
 /* A drag handle straddles each seam and owns the pointer through release. */
-.rw-task-stage {
-  height: 100%;
-  display: flex;
-  min-height: 0;
-}
 .rw-explorer,
 .rw-file-view,
-.rw-composer,
 .rw-selection {
   position: relative;
   display: flex;
@@ -229,15 +219,9 @@
   height: 100%;
 }
 .rw-explorer {
-  width: clamp(216px, var(--explorer-size, var(--rail)), 31%);
+  width: clamp(220px, var(--explorer-size, 268px), 360px);
   flex: none;
-  border-right: 1px solid var(--border);
-  background: var(--background);
-}
-.rw-composer {
-  width: clamp(316px, var(--composer-size, 30vw), 40%);
   border-left: 1px solid var(--border);
-  flex: none;
   background: var(--background);
 }
 .rw-file-view {
@@ -251,9 +235,6 @@
   cursor: col-resize;
   inset: 0 -4px 0 auto;
   width: 8px;
-}
-.rw-composer > .rw-splitter {
-  inset: 0 auto 0 -4px;
 }
 .rw-selection > .rw-splitter {
   inset: -4px 0 auto;
@@ -276,19 +257,16 @@
   outline: none;
 }
 .rw-side-head,
-.rw-file-toolbar,
-.rw-composer-heading {
+.rw-file-toolbar {
   flex: none;
   height: 46px;
   padding-inline: 16px 10px;
   font-size: 13px;
 }
-.rw-side-head > svg,
-.rw-composer-heading > svg {
+.rw-side-head > svg {
   color: var(--brand);
 }
 .rw-side-head button,
-.rw-composer-heading button,
 .rw-file-toolbar button,
 .rw-group .rw-line button,
 .rw-related button,
@@ -306,8 +284,7 @@
   min-height: 26px;
   color: var(--muted-foreground);
 }
-.rw-file-toolbar,
-.rw-composer-heading {
+.rw-file-toolbar {
   border-bottom: 1px solid var(--border);
 }
 .rw-file-toolbar button[aria-pressed='true'] {
@@ -422,7 +399,7 @@
   font-size: 13px;
 }
 .rw-selection {
-  height: clamp(112px, var(--selection-size, 30%), 55%);
+  height: clamp(140px, var(--selection-size, 28%), 55%);
   flex: none;
   border-top: 1px solid var(--border);
 }
@@ -489,18 +466,6 @@
 }
 .rw-related svg {
   color: var(--brand);
-}
-.rw-composer-heading h1 {
-  font-weight: 650;
-  font-size: 14px;
-  letter-spacing: -0.2px;
-}
-.rw-task-scroll {
-  overflow: auto;
-  min-height: 0;
-  min-width: 0;
-  padding: 16px;
-  flex: 1;
 }
 .rw-form {
   display: flex;
@@ -582,16 +547,6 @@
 .rw-rules button:hover {
   border-color: var(--brand);
 }
-.rw-form textarea {
-  resize: vertical;
-  min-height: 82px;
-  line-height: 21px;
-  padding: 10px 12px;
-  border-radius: 8px;
-}
-.rw-form #instructions {
-  height: clamp(112px, 16vh, 204px);
-}
 .rw-response textarea {
   height: clamp(80px, 12vh, 180px);
   font-family: var(--font-mono);
@@ -618,8 +573,7 @@
 .rw-context summary,
 .rw-automatic,
 .rw-hint,
-.rw-agents > p,
-.rw-task-footer p {
+.rw-agents > p {
   color: var(--muted-foreground);
   overflow-wrap: anywhere;
   font-size: 12px;
@@ -648,8 +602,7 @@
   font-size: 13px;
   gap: 6px;
 }
-.rw-copy button:first-child,
-.rw-task-footer .rw-actions > button:first-child {
+.rw-copy button:first-child {
   flex: 1;
 }
 .rw-app button.bg-brand-soft:enabled {
@@ -659,8 +612,7 @@
   background-image: linear-gradient(#ffffff10, transparent);
 }
 .rw-paste,
-.rw-agents,
-.rw-task-footer {
+.rw-agents {
   display: grid;
   gap: 8px;
   min-width: 0;
@@ -669,7 +621,7 @@
 .rw-paste:not([open]) {
   display: block;
 }
-.rw-form .rw-paste summary,
+.rw-paste summary,
 .rw-popup summary,
 .rw-details summary,
 .rw-dialog summary,
@@ -725,18 +677,9 @@
   overflow-wrap: anywhere;
   border-radius: 8px;
 }
-.rw-task-footer p {
-  user-select: text;
-}
-.rw-files-drawer .rw-explorer {
-  width: 100%;
-}
 @media (max-width: 1119px) {
   .rw-sample span {
     display: none;
-  }
-  .rw-task-scroll {
-    padding: 12px;
   }
   .rw-identity {
     margin-right: 4px;
@@ -790,17 +733,6 @@
   }
 }
 @media (max-width: 699px) {
-  .rw-task-stage {
-    display: grid;
-    grid-template-rows: minmax(156px, 38%) minmax(0, 1fr);
-    overflow: auto;
-  }
-  .rw-composer {
-    width: 100%;
-    border: 0;
-    border-top: 1px solid var(--border);
-    min-height: 200px;
-  }
   .rw-status,
   .rw-example {
     display: none;
@@ -812,9 +744,6 @@
   }
   .rw-file-toolbar button {
     font-size: 11px;
-  }
-  .rw-task-scroll {
-    padding: 12px;
   }
   .rw-top {
     --control-size: 30px;
@@ -838,12 +767,6 @@
 @media (max-height: 740px) {
   .rw-form {
     gap: 10px;
-  }
-  .rw-form #instructions {
-    height: 100px;
-  }
-  .rw-task-scroll {
-    padding-block: 10px;
   }
   .rw-response {
     padding-top: 8px;
@@ -954,27 +877,6 @@
     font-size: 11px;
   }
 }
-.rw-composer > .rw-task-footer,
-.rw-composer > .rw-live-pill {
-  background: var(--card);
-  border-top: 1px solid var(--border);
-  padding: 12px 16px;
-  max-height: 40%;
-  overflow: auto;
-  flex: none;
-}
-.rw-composer > button {
-  margin: 10px 16px 16px;
-}
-.rw-composer:not([data-channel='clipboard']) .rw-form {
-  gap: 10px;
-}
-.rw-composer:not([data-channel='clipboard']) #instructions {
-  height: 94px;
-}
-.rw-composer:not([data-channel='clipboard']) .rw-task-scroll {
-  padding-block: 12px;
-}
 .rw-context .rw-line {
   flex-wrap: wrap;
 }
@@ -998,10 +900,6 @@
   grid-column: 2;
   justify-self: end;
 }
-.rw-task-footer .rw-actions > button {
-  font-size: 13px;
-}
-
 .rw-sample-agents {
   display: grid;
   gap: 8px;
@@ -1057,18 +955,6 @@
   font-size: 12px;
   color: var(--text-secondary);
 }
-.rw-composer[data-channel='compare']:has(.rw-sample-agents) .rw-form {
-  gap: 16px;
-}
-.rw-composer[data-channel='compare']:has(.rw-sample-agents) #instructions {
-  height: clamp(110px, 15vh, 200px);
-}
-.rw-sample-actions .rw-actions > button {
-  --control-size: 38px;
-}
-.rw-sample-actions .rw-actions > button:first-child {
-  flex-direction: row-reverse;
-}
 .rw-agents > .rw-line button {
   --control-size: 26px;
   color: var(--brand);
@@ -1091,9 +977,6 @@
   display: block;
 }
 @media (max-height: 760px) {
-  .rw-composer[data-channel='compare']:has(.rw-sample-agents) .rw-form {
-    gap: 10px;
-  }
   .rw-sample-slot {
     padding-block: 8px;
   }

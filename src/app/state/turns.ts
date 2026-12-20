@@ -263,7 +263,7 @@ export function updateTurn(t: Transition, msg: AppMessage, confirmed = false) {
           return fail('Choose a different model for each agent.');
         if (comparison && !confirmed)
           return patch({ confirmation: Confirmation.ReplaceComparison() });
-        patch({ preparingComparison: submitDraft(), view: 'arena' });
+        patch({ preparingComparison: submitDraft(), view: 'workspace' });
       } else if (
         live &&
         (!agentConfig(m, m.selectedAgentId) || !getProbe(m)?.ok)
@@ -397,7 +397,7 @@ export function updateTurn(t: Transition, msg: AppMessage, confirmed = false) {
         patch({
           view: 'workspace',
           panel: 'compose',
-          modal: 'answer',
+          modal: null,
           singleLabel: active[0].label,
           single: { ...idle, streamStatus: 'Connecting…' },
         });

@@ -15,6 +15,8 @@ import type {
   RepoConstellation,
   ReviewChange,
   SummonedFile,
+  WorktreeInfo,
+  GitStatus,
 } from '../types';
 import type { TarotPosterInput } from '#lib/poster_export';
 
@@ -51,6 +53,10 @@ const Modal = S.Literals([
   'meta',
   'terminal',
   'preview',
+  'worktree',
+  'thread',
+  'deleteThread',
+  'context',
 ]);
 const TaskMode = S.Literals(['clipboard', 'compare', 'single', 'ask']);
 export type TaskMode = typeof TaskMode.Type;
@@ -63,6 +69,10 @@ const Panel = S.Literals(['compose', 'history']);
 const Menu = S.Literals(['studio', 'spells', 'recent', 'actions']);
 const Fields = S.Literals([
   'instructions',
+  'threadFilter',
+  'threadTitle',
+  'branchName',
+  'baseRef',
   'filter',
   'legacy',
   'paletteQuery',
@@ -146,7 +156,7 @@ export const Preferences = S.Struct({
   ),
 });
 export type Preferences = typeof Preferences.Type;
-export const Project = S.Struct({
+const Draft = S.Struct({
   instructions: str,
   composerMode: Mode,
   lastEditTaskMode: S.optionalKey(EditTaskMode),
@@ -163,7 +173,7 @@ export const Project = S.Struct({
     })
   ),
 });
-export type Project = typeof Project.Type;
+
 export const ContextFile = S.Struct({
   path: str,
   content: str,
@@ -299,9 +309,110 @@ export const ReviewSession = S.Struct({
 });
 export type ReviewSessionState = typeof ReviewSession.Type;
 const Pair = S.Tuple([str, str]);
+export type { WorktreeInfo } from '../types';
+export const Worktree = dto<WorktreeInfo>(
+  'path',
+  'branch',
+  'isManaged',
+  'isMain'
+);
+const Status = dto<GitStatus>('hasStagedChanges', 'hasUnstagedChanges');
+export const ThreadRound = S.Struct({
+  id: str,
+  number: num,
+  instructions: str,
+  mode: TaskMode,
+  status: S.Literals(['draft', 'running', 'compared', 'reviewing', 'applied']),
+  summary: str,
+  touchedFiles: paths,
+  addedLines: num,
+  removedLines: num,
+});
+export type ThreadRound = typeof ThreadRound.Type;
+export const ThreadDraft = S.Struct({
+  ...Draft.fields,
+  taskMode: TaskMode,
+  lastEditTaskMode: EditTaskMode,
+  editFormat: Format,
+  selectedAgentId: str,
+  selectedModelId: str,
+  contestants: S.Array(ArenaContestant),
+  submittedComparison: S.NullOr(SubmittedComparison),
+  arenaComparePath: maybe,
+  arenaCompareModels: S.NullOr(Pair),
+  review: S.NullOr(ReviewSession),
+  activeFilePath: maybe,
+  view: ViewMode,
+  legacy: str,
+  single: Frame,
+  singleLabel: str,
+  verifyCmd: str,
+  autoVerify: bool,
+  maxTurns: num,
+  specCollapsed: bool,
+  filter: str,
+  selectedOnly: bool,
+  tokenSort: bool,
+  expanded: paths,
+});
+const SavedThread = S.Struct({
+  ...ThreadDraft.fields,
+  id: str,
+  title: str,
+  projectRoot: str,
+  worktreePath: str,
+  branch: str,
+  isManagedWorktree: bool,
+  createdAt: num,
+  updatedAt: num,
+  rounds: S.Array(ThreadRound),
+  activeRoundId: str,
+});
+// Native runs, context buffers and progress never resume from disk.
+export const ThreadSession = S.Struct({
+  ...SavedThread.fields,
+  runs: S.Array(Run),
+  harness: S.NullOr(HarnessProgress),
+  pendingVerification: S.NullOr(HarnessVerification),
+  reviewBusy: bool,
+  reviewError: str,
+  terminalCommand: str,
+  terminalOutput: str,
+  terminalInput: str,
+  content: str,
+  media: maybe,
+  context: S.Array(ContextFile),
+});
+export type ThreadSession = typeof ThreadSession.Type;
+export const Project = S.Struct({
+  ...Draft.fields,
+  threads: S.optionalKey(S.Array(SavedThread)),
+  activeThreadId: S.optionalKey(maybe),
+});
+export type Project = typeof Project.Type;
+const Rail = S.Literals(['left', 'right']);
 export const AppModel = S.Struct({
   ...Preferences.fields,
-  ...Project.fields,
+  ...Draft.fields,
+  threads: S.Array(ThreadSession),
+  activeThreadId: maybe,
+  projectRoot: str,
+  worktrees: S.Array(Worktree),
+  gitStatus: S.NullOr(Status),
+  leftRailOpen: bool,
+  rightRailOpen: bool,
+  leftRailWidth: num,
+  rightRailWidth: num,
+  workbenchFilesOpen: bool,
+  specCollapsed: bool,
+  threadFilter: str,
+  threadTitle: str,
+  threadTarget: maybe,
+  branchName: str,
+  baseRef: str,
+  worktreeBusy: bool,
+  worktreeError: str,
+  forceRequired: bool,
   view: ViewMode,
   modal: S.NullOr(Modal),
   menu: S.NullOr(Menu),
@@ -374,7 +485,9 @@ export const AppModel = S.Struct({
   lastEditTaskMode: EditTaskMode,
   submittedComparison: S.NullOr(SubmittedComparison),
   preparingComparison: S.NullOr(SubmittedComparison),
-  drawer: S.NullOr(S.Literals(['run', 'file', 'files', 'related'])),
+  drawer: S.NullOr(
+    S.Literals(['run', 'file', 'files', 'related', 'threads', 'inspector'])
+  ),
   confirmation: S.NullOr(Confirmation),
   paneWidth: num,
   savedTheme: S.NullOr(ThemeName),
@@ -402,6 +515,24 @@ const file = { path: str };
 const operation = { id: str, revision: num };
 export const AppMessage = UiSchema.TaggedEnum({
   Initialized: { rootPath: maybe, preferences: Preferences },
+  ToggleLeftRail: {},
+  ToggleRightRail: {},
+  ResizeRail: { rail: Rail, width: num },
+  ToggleSpec: {},
+  StartNewRound: {},
+  NewThread: {},
+  NewThreadInWorktree: { worktreePath: str },
+  SelectThread: id,
+  EditThread: id,
+  RenameThread: { ...id, title: str },
+  DeleteThread: {
+    ...id,
+    removeWorktree: S.optionalKey(bool),
+    force: S.optionalKey(bool),
+  },
+  CreateWorktreeThread: { branchName: str, baseRef: S.optionalKey(str) },
+  WorktreeCreated: { worktree: Worktree },
+  WorktreeRemoved: id,
   OpenFolder: {},
   OpenProject: { rootPath: str },
   LoadedWorkspace: {
@@ -409,8 +540,11 @@ export const AppMessage = UiSchema.TaggedEnum({
     rootPath: str,
     tree: Tree,
     project: S.NullOr(Project),
+    worktrees: S.optionalKey(S.Array(Worktree)),
+    gitStatus: S.optionalKey(S.NullOr(Status)),
   },
   RefreshFiles: {},
+  ReloadThreadFiles: {},
   FileChanged: { rootPath: str },
   ReadFile: file,
   FileLoaded: { ...request, content: str, media: maybe },
@@ -550,7 +684,7 @@ export const AppMessage = UiSchema.TaggedEnum({
   StartReviewFromMarkdown: { markdown: str, sourceModel: str },
   ReviewAgentResponse: {},
   StartReviewFromOps: {},
-  ReviewReady: { review: ReviewSession },
+  ReviewReady: { review: ReviewSession, owner: S.optionalKey(str) },
   SelectChange: id,
   StepReviewChange: { delta: num },
   ToggleDiff: {},
@@ -567,7 +701,12 @@ export const AppMessage = UiSchema.TaggedEnum({
     preferences: S.optionalKey(Preferences),
   },
   Notice: { title: str },
-  Failed: { scope: str, error: str, version: S.optionalKey(num) },
+  Failed: {
+    scope: str,
+    error: str,
+    version: S.optionalKey(num),
+    owner: S.optionalKey(str),
+  },
 });
 export type AppMessage = typeof AppMessage.Type;
 export type H = Html.H<AppMessage>;

@@ -17,6 +17,7 @@ import {
   isIdle,
   relative,
 } from '../state/domain';
+import { ThreadSidebar } from './ThreadSidebar';
 import { Sidebar } from './Sidebar';
 import { fileIcon } from './FileIcon';
 import { ChangeNavigator, ReviewNavigator } from './ChangeNavigator';
@@ -268,6 +269,10 @@ function relatedFiles(h: H, m: AppModel) {
 }
 function drawerContent(h: H, m: AppModel) {
   switch (m.drawer) {
+    case 'threads':
+      return ThreadSidebar(h, m);
+    case 'inspector':
+      return Sidebar(h, m);
     case 'files':
       return m.view === 'workspace'
         ? Sidebar(h, m)
@@ -288,7 +293,8 @@ export function ChangeDetails(h: H, m: AppModel) {
     key: 'details',
     props: {
       open: !!m.drawer,
-      swipeDirection: m.drawer === 'files' ? 'left' : 'right',
+      swipeDirection:
+        m.drawer === 'files' || m.drawer === 'threads' ? 'left' : 'right',
     },
     onEmit: {
       RequestedOpen: () => undefined,
@@ -302,12 +308,16 @@ export function ChangeDetails(h: H, m: AppModel) {
           DrawerBackdrop(h, d),
           DrawerViewport(h, d).children(
             DrawerPopup(h, d, {
-              class: m.drawer === 'files' ? 'rw-files-drawer' : 'rw-details',
+              class: ['files', 'threads', 'inspector'].includes(m.drawer ?? '')
+                ? 'rw-files-drawer'
+                : 'rw-details',
             }).children(
               h.div.class('rw-line p-4 border-b').children(
                 DrawerTitle(h, d).children(
                   m.drawer
                     ? {
+                        threads: 'Threads',
+                        inspector: 'Repository context',
                         file: 'File details',
                         run: 'Run details',
                         related: 'Related files',
@@ -326,7 +336,7 @@ export function ChangeDetails(h: H, m: AppModel) {
                 .content(h.div.class('rw-details-body'))
                 .children(
                   m.view === 'arena' &&
-                    m.drawer !== 'files' &&
+                    (m.drawer === 'run' || m.drawer === 'file') &&
                     h.div
                       .class('rw-actions')
                       .children(

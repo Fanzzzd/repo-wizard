@@ -10,6 +10,7 @@ import {
 } from '../app/types';
 import {
   contestant,
+  initialModel,
   compareReviewChanges,
   getOperationTargetPath,
   mergedOperations,
@@ -23,6 +24,7 @@ import type {
   SummonedFile,
 } from '../types';
 import { estimateTokens } from './token_estimator';
+import { localTree, makeThread, snapshot } from '../app/state/threads';
 import { DEMO_ROOT } from './demo_sentinel';
 export { DEMO_ROOT, isDemoPath } from './demo_sentinel';
 
@@ -462,8 +464,9 @@ export function createDemoWorkspacePatch(
     selectedWinners,
   };
   const path = comparePath(options.compare ?? deliver);
-  return {
+  const patch: Partial<AppModel> = {
     rootPath: DEMO_ROOT,
+    projectRoot: DEMO_ROOT,
     view,
     fileTree: demoTree(),
     files: Object.keys(DEMO_FILES).map(full),
@@ -510,6 +513,87 @@ export function createDemoWorkspacePatch(
     ...(lens ? { lens } : {}),
     ...(theme ? { theme } : {}),
     ...(dark !== undefined ? { dark } : {}),
+  };
+  const sample = { ...initialModel(), ...patch };
+  const main = localTree(DEMO_ROOT);
+  const fix = localTree(
+    full('worktrees/fix-webhook-504'),
+    'wt/fix-webhook-504',
+    true
+  );
+  const jitter = localTree(
+    full('worktrees/backoff-jitter'),
+    'wt/backoff-jitter',
+    true
+  );
+  const first = makeThread(sample, fix, 'Retry webhook on 504', 'sample-retry');
+  function draft(
+    title: string,
+    instructions: string,
+    paths: string[],
+    tree: typeof main,
+    id: string,
+    focus = paths[0]
+  ) {
+    const model = {
+      ...initialModel(),
+      rootPath: DEMO_ROOT,
+      projectRoot: DEMO_ROOT,
+      expanded: sample.expanded,
+      autoVerify: false,
+      instructions,
+      selectedFilePaths: paths.map(full),
+      activeFilePath: full(focus),
+      content: DEMO_FILES[focus],
+      context: paths.map(path => {
+        const content = DEMO_FILES[path],
+          tokens = estimateTokens(content);
+        return {
+          path,
+          content,
+          tokens,
+          originalTokens: tokens,
+          isSkeleton: false,
+        };
+      }),
+    };
+    return snapshot(model, makeThread(model, tree, title, id));
+  }
+  const second = draft(
+    'Add jitter to 503 backoff',
+    'Add bounded exponential backoff with jitter on 503 responses and cover it in retry.test.js.',
+    [retry, 'test/retry.test.js'],
+    jitter,
+    'sample-jitter'
+  );
+  const third = draft(
+    'Reject malformed event IDs',
+    'Validate non-empty event.id before dispatching a webhook request.',
+    [deliver, test],
+    main,
+    'sample-validate',
+    test
+  );
+  return {
+    ...patch,
+    worktrees: [main, fix, jitter],
+    activeThreadId: first.id,
+    threads: [
+      snapshot(sample, first),
+      second,
+      {
+        ...third,
+        rounds: [
+          {
+            ...third.rounds[0],
+            status: 'applied',
+            summary: 'Validated event IDs before dispatch',
+            touchedFiles: [deliver, test],
+            addedLines: 8,
+          },
+        ],
+      },
+    ],
   };
 }
 

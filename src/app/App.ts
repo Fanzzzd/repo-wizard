@@ -15,10 +15,11 @@ import {
 import { liveTurn } from './state/acp';
 import { initialModel } from './state/domain';
 import { Header } from './components/Header';
-import { railHidden } from './components/ChangeNavigator';
-import { Sidebar, FileViewer } from './components/Sidebar';
+import { leftDrawer, rightDrawer, projectPath } from './state/threads';
+import { ThreadSidebar } from './components/ThreadSidebar';
+import { Sidebar } from './components/Sidebar';
 import { Launchpad } from './components/Launchpad';
-import { WorkspaceInspector } from './components/WorkspaceInspector';
+import { WorkbenchCenter } from './components/WorkspaceInspector';
 import { ConstellationView } from './components/ConstellationView';
 import { TarotView } from './components/TarotView';
 import { PatchArenaView } from './components/PatchArenaView';
@@ -30,13 +31,7 @@ function canvas(h: H, m: AppModel) {
   if (!m.rootPath) return Launchpad(h, m);
   switch (m.view) {
     case 'workspace':
-      return h.div
-        .class('rw-task-stage')
-        .children(
-          !railHidden(m) && Sidebar(h, m),
-          FileViewer(h, m),
-          WorkspaceInspector(h, m)
-        );
+      return WorkbenchCenter(h, m);
     case 'review':
       return DiffReviewView(h, m);
     case 'constellation':
@@ -205,10 +200,15 @@ export const Observatory = Html.component({
     if (
       model.rootPath &&
       !isDemoPath(model.rootPath) &&
+      message._tag !== 'AcpChunk' &&
+      message._tag !== 'HarnessProgressed' &&
       projectChanged($.model, model)
     )
       jobs.push(
-        SaveProject.make({ rootPath: model.rootPath, data: projectData(model) })
+        SaveProject.make({
+          rootPath: projectPath(model),
+          data: projectData(model),
+        })
       );
     const base = $.set(model).run(...jobs);
     if (!toasts.length) return base;
@@ -234,13 +234,28 @@ export const Observatory = Html.component({
     isTauri() && instanceEvents,
     isTauri() && !!m.rootPath && !isDemoPath(m.rootPath) && watchProject(m),
     ...m.runs.map(liveTurn),
+    ...m.threads
+      .filter(s => s.id !== m.activeThreadId)
+      .flatMap(s => s.runs.map(liveTurn)),
   ],
   view: (h, m) =>
     h.div
       .class('rw-shell')
       .children(
         Header(h, m),
-        h.main.class('rw-stage').children(canvas(h, m)),
+        h.main
+          .class('rw-stage')
+          .children(
+            !m.rootPath || m.view === 'tarot' || m.view === 'constellation'
+              ? canvas(h, m)
+              : h.div
+                  .class('rw-zones')
+                  .children(
+                    m.leftRailOpen && !leftDrawer(m) && ThreadSidebar(h, m),
+                    h.div.class('rw-center').children(canvas(h, m)),
+                    m.rightRailOpen && !rightDrawer(m) && Sidebar(h, m)
+                  )
+          ),
         CommandPalette(h, m),
         Modals(h, m)
       ),

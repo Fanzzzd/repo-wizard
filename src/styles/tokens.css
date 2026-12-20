@@ -45,7 +45,7 @@
 
 :root {
   --font-sans:
-    system-ui, -apple-system, 'IBM Plex Sans', 'PingFang SC',
+    'IBM Plex Sans', system-ui, -apple-system, 'PingFang SC',
     'Microsoft YaHei UI', system-ui, sans-serif;
   --font-mono: 'IBM Plex Mono', 'SF Mono', Menlo, Consolas, monospace;
   --radius: 6px;
