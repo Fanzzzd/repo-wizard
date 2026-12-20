@@ -51,6 +51,9 @@ import * as cmd from './commands';
 import * as review from './review';
 import { compactVerifyOutput, updateTurn } from './turns';
 
+const checkRunId = (serial: number) =>
+  'check-' + crypto.randomUUID() + '-' + serial;
+
 export interface Transition {
   readonly model: AppModel;
   patch: (changes: Partial<AppModel>) => void;
@@ -1387,7 +1390,7 @@ function update(t: Transition, msg: AppMessage, confirmed = false): void {
           'No check command is set. Set one under Change…, or run your own in the terminal.'
         );
       }
-      const runId = 'check-' + serial;
+      const runId = checkRunId(serial);
       patch({
         checkRun: {
           runId,
@@ -1430,7 +1433,7 @@ function update(t: Transition, msg: AppMessage, confirmed = false): void {
         patch({ menu: 'change', view: 'workspace' });
         return warn('No check command is set. Set one under Change….');
       }
-      const runId = 'check-' + serial;
+      const runId = checkRunId(serial);
       patch({
         checkRun: {
           runId,

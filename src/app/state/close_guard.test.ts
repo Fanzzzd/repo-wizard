@@ -283,4 +283,16 @@ describe('A trial whose file was edited during the check', () => {
     world.disk.delete(files[0].path);
     expect(await folderDrift(root, after.model.review!)).toHaveLength(2);
   });
+
+  it('generates globally unique check runIds so closing a trial never cancels another window', async () => {
+    const first = transition(ready, M.CheckAgain()).model.checkRun!.runId;
+    const second = transition(ready, M.CheckAgain()).model.checkRun!.runId;
+    expect(first).not.toBe(second);
+    expect(first).toMatch(/^check-[0-9a-f-]{36}-\d+$/);
+
+    const reviewA = transition(ready, M.RunReviewCheck()).model.checkRun!.runId;
+    const reviewB = transition(ready, M.RunReviewCheck()).model.checkRun!.runId;
+    expect(reviewA).not.toBe(reviewB);
+    expect(reviewA).toMatch(/^check-[0-9a-f-]{36}-\d+$/);
+  });
 });

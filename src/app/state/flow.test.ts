@@ -612,12 +612,11 @@ describe('Review check', () => {
     const ready = green();
     expect(sheetState(ready)).toBe('Ready');
     const started = transition(ready, M.CheckAgain()).model;
-    const runId = started.checkRun!.runId;
     const back = (m: AppModel, exitCode = 0) =>
       transition(
         m,
         M.TrialChecked({
-          runId,
+          runId: m.checkRun!.runId,
           review: ready.review!,
           outcome: outcome(exitCode),
           error: null,
