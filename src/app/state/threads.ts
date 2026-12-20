@@ -219,13 +219,19 @@ export function threadGroups(m: AppModel) {
   const archived = all.filter(s => s.archived);
   const lists = { active, working, done, settled, archived, all };
   const mode = m.threadFilterMode;
+  // The default view is one list: open work first, finished work after it.
+  // A heading appears only once pinned or running threads split the list.
+  const pinned = active.filter(s => s.pinned),
+    running = working.filter(s => !s.pinned);
   const groups =
     mode === 'active'
       ? [
-          { title: 'Pinned', items: active.filter(s => s.pinned) },
-          { title: 'Working', items: working.filter(s => !s.pinned) },
-          { title: 'Active', items: other },
-          { title: 'Done', items: done.filter(s => !s.pinned) },
+          { title: 'Pinned', items: pinned },
+          { title: 'Working', items: running },
+          {
+            title: pinned.length || running.length ? 'Active' : '',
+            items: [...other, ...done.filter(s => !s.pinned)],
+          },
         ]
       : [{ title: '', items: lists[mode] }];
   return { lists, groups: groups.filter(g => g.items.length) };

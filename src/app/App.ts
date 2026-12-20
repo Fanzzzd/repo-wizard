@@ -53,7 +53,7 @@ function shortcuts(m: AppModel) {
   const inside = { whileTyping: true, whileModal: true };
   const escape = m.confirmation
     ? M.CancelConfirmation()
-    : m.drawer
+    : m.drawer && !m.menu
       ? M.SetDrawer({ drawer: null })
       : m.modal
         ? M.CloseModal()

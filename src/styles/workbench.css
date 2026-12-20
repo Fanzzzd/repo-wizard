@@ -1,5 +1,4 @@
 .rw-top .rw-files-toggle,
-.rw-thread-group,
 .rw-thread-heading,
 .rw-thread-meta,
 .rw-branch,
@@ -60,126 +59,228 @@
 .rw-side-head > strong {
   font-size: 14px;
 }
-.rw-threads .rw-side-head button {
-  color: var(--brand);
-  font-weight: 600;
+/* The thread rail: one project row, then the list. Status reads from a dot
+   and plain ink, so a row never needs a box of its own. */
+.rw-threads {
+  --thread-hover: color-mix(in srgb, var(--accent) 55%, transparent);
 }
-.rw-threads .rw-side-head button:first-of-type {
-  background: var(--brand-wash);
+.rw-threads .rw-side-head {
+  gap: 2px;
+  padding-inline: 16px 8px;
 }
-.rw-thread-filters {
-  display: flex;
-  flex: none;
-  justify-content: space-between;
-  overflow-x: auto;
-  scrollbar-width: thin;
-  margin: 0 6px 10px;
-  font-size: 11px;
-  font-weight: 500;
+.rw-threads .rw-side-head > svg {
   color: var(--muted-foreground);
-  font-variant-numeric: tabular-nums;
 }
-.rw-thread-filters button {
+.rw-threads .rw-side-head > strong {
+  margin-inline: 6px 4px;
+  font-size: 13px;
+  letter-spacing: -0.1px;
+}
+/* The filter popup is drawn inside the head, so only the head's own three
+   controls take the icon-button box. */
+.rw-threads .rw-side-head > button,
+.rw-threads .rw-side-head > div > .rw-menu-trigger {
+  width: 26px;
+  min-width: 26px;
+  height: 26px;
+  min-height: 26px;
+  margin: 0;
+  padding: 0;
+  justify-content: center;
+  border-radius: 6px;
+  color: var(--muted-foreground);
+}
+.rw-threads .rw-side-head > button:hover,
+.rw-threads .rw-side-head > div > .rw-menu-trigger:hover {
+  background: var(--accent);
+  color: var(--foreground);
+}
+.rw-threads
+  .rw-side-head
+  > div
+  > .rw-menu-trigger:is([data-active], [aria-expanded='true']) {
+  color: var(--brand);
+}
+.rw-thread-filtered {
   display: flex;
   align-items: center;
-  gap: 3px;
-  padding: 4px 5px;
-  border-radius: 7px;
-}
-.rw-thread-filters:has(svg) button {
-  padding-inline: 3px;
-}
-.rw-thread-filters button:hover,
-.rw-thread-row:is(:hover, :focus-within) .rw-thread {
-  background: var(--accent);
-}
-.rw-thread-filters [aria-pressed='true'] {
-  color: var(--brand);
+  flex: none;
+  align-self: flex-start;
+  max-width: calc(100% - 30px);
+  margin: 0 15px 8px;
+  padding-left: 8px;
+  border-radius: 6px;
   background: var(--brand-wash);
+  color: var(--brand);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 22px;
+  --control-size: 22px;
 }
-.rw-thread-group {
-  padding: 4px 14px;
+.rw-thread-filtered small {
+  margin-right: 2px;
+  font-size: inherit;
+  font-weight: 400;
+  opacity: 0.72;
+}
+.rw-thread-filtered button {
+  color: inherit;
+  border-radius: 6px;
+}
+.rw-thread-filtered button svg {
+  width: 12px;
+  height: 12px;
+}
+.rw-thread-filter-menu {
+  width: 212px;
+}
+.rw-thread-filter-menu .rw-filter {
+  margin: -2px -6px 4px;
+  padding-inline: 12px 6px;
+  border: 0;
+  border-bottom: 1px solid var(--border);
+  border-radius: 0;
+  background: transparent;
+}
+.rw-thread-filter-menu .rw-filter:focus-within {
+  outline: none;
+  border-color: var(--border);
+}
+.rw-thread-filter-menu .rw-option {
+  min-height: 28px;
+  padding: 4px 6px 4px 8px;
+  gap: 6px;
+  justify-content: flex-start;
   font-size: 13px;
+  font-weight: 400;
   color: var(--text-secondary);
 }
-.rw-thread-group small {
+.rw-thread-filter-menu .rw-option[aria-pressed='true'] {
+  background: transparent;
+  color: var(--foreground);
+  font-weight: 500;
+}
+.rw-thread-filter-menu .rw-option[aria-pressed='true']:hover {
+  background: var(--accent);
+}
+.rw-thread-filter-menu .rw-option small {
   font-size: 11px;
-  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted-foreground);
+}
+.rw-option-check {
+  display: flex;
+  flex: none;
+  width: 14px;
+  color: var(--brand);
 }
 .rw-thread-list {
   flex: 1;
   overflow: auto;
-  padding: 0 8px 12px;
+  padding: 0 6px 12px;
 }
 .rw-thread-list > p {
-  padding: 8px;
+  padding: 6px 9px;
   font-size: 12px;
-  color: var(--text-secondary);
+  line-height: 18px;
+  color: var(--muted-foreground);
 }
 .rw-thread-list .rw-thread-label {
   display: flex;
   align-items: center;
-  gap: 4px;
-  padding: 10px 8px 5px;
+  gap: 5px;
+  padding: 14px 9px 4px;
   font-size: 11px;
   font-weight: 500;
+  line-height: 16px;
   color: var(--muted-foreground);
 }
-button.rw-thread-label:hover {
+.rw-thread-list > div:first-child > .rw-thread-label {
+  padding-top: 2px;
+}
+.rw-thread-list button.rw-thread-label {
+  width: 100%;
+  margin-top: 8px;
+  padding: 6px 9px 6px 6px;
+  border-radius: 6px;
+  text-align: left;
+}
+.rw-thread-list button.rw-thread-label:hover {
+  background: var(--thread-hover);
   color: var(--foreground);
 }
 .rw-thread-row {
   position: relative;
-  margin-bottom: 2px;
-  --status-color: var(--text-secondary);
-  --status-wash: var(--muted);
+  --status-color: var(--muted-foreground);
+}
+.rw-thread-row + .rw-thread-row {
+  margin-top: 1px;
 }
 .rw-thread {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  gap: 4px;
+  gap: 1px;
   width: 100%;
   text-align: left;
-  padding: 8px;
-  border-radius: 7px;
+  padding: 7px 9px 8px;
+  border-radius: 6px;
   font-size: 13px;
 }
-.rw-thread[aria-current] {
-  background: color-mix(in srgb, var(--brand) 9%, var(--card));
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--brand) 18%, transparent);
+.rw-thread-row:is(:hover, :focus-within) .rw-thread {
+  background: var(--thread-hover);
+}
+.rw-thread-row .rw-thread[aria-current] {
+  background: var(--accent);
+}
+.rw-thread-heading {
+  gap: 7px;
+  line-height: 18px;
 }
 .rw-thread-heading strong {
   flex: 1;
   font-weight: 500;
   letter-spacing: -0.15px;
 }
+.rw-thread[aria-current] strong,
+.rw-thread-row[data-unread] strong {
+  font-weight: 550;
+}
+.rw-thread-row[data-settled] strong {
+  color: var(--text-secondary);
+}
 .rw-thread-heading small {
   font-size: 11px;
+  font-variant-numeric: tabular-nums;
   white-space: nowrap;
+  color: var(--muted-foreground);
 }
 .rw-thread-dot {
-  width: 7px;
-  height: 7px;
+  width: 6px;
+  height: 6px;
   flex: none;
   border-radius: 50%;
   background: var(--status-color);
 }
 .rw-thread-row[data-state='idle'] .rw-thread-dot {
   background: transparent;
-  border: 1px solid var(--muted-foreground);
-}
-.rw-thread-row[data-unread] strong {
-  font-weight: 600;
-}
-.rw-thread-row[data-unread] .rw-thread-dot {
-  outline: 1px solid var(--brand);
-  outline-offset: 2px;
+  box-shadow: inset 0 0 0 1px
+    color-mix(in srgb, var(--muted-foreground) 72%, transparent);
 }
 .rw-thread-row[data-state='working'] {
   --status-color: var(--brand);
 }
-.rw-thread-row[data-state='working'] small {
-  color: var(--brand);
+.rw-thread-row[data-state='review'] {
+  --status-color: var(--warning);
+}
+.rw-thread-row[data-state='done'] {
+  --status-color: var(--success);
+}
+.rw-thread-row[data-state='failed'] {
+  --status-color: var(--destructive);
+}
+.rw-thread-row[data-unread] .rw-thread-dot {
+  background: var(--brand);
+  box-shadow: none;
 }
 @media (prefers-reduced-motion: no-preference) {
   .rw-thread-row[data-state='working'] .rw-thread-dot {
@@ -188,17 +289,20 @@ button.rw-thread-label:hover {
 }
 @keyframes thread-pulse {
   to {
-    opacity: 0.4;
+    opacity: 0.35;
   }
 }
 .rw-thread-actions {
   display: flex;
   position: absolute;
-  right: 4px;
-  top: 6px;
+  right: 5px;
+  top: 4px;
   --control-size: 24px;
   opacity: 0;
   pointer-events: none;
+}
+.rw-thread-actions button {
+  color: var(--muted-foreground);
 }
 .rw-thread-row:is(:hover, :focus-within) .rw-thread-actions {
   opacity: 1;
@@ -212,8 +316,25 @@ button.rw-thread-label:hover {
 }
 .rw-thread-meta {
   justify-content: space-between;
-  letter-spacing: -0.15px;
-  gap: 3px;
+  gap: 8px;
+  padding-left: 13px;
+  font-size: 11px;
+  line-height: 16px;
+  color: var(--muted-foreground);
+}
+.rw-thread-branch {
+  font-family: var(--font-mono);
+  letter-spacing: -0.1px;
+}
+/* Only work that waits on a decision, or failed, takes semantic ink. */
+.rw-thread-status {
+  flex: none;
+  white-space: nowrap;
+}
+.rw-thread-row:is([data-state='review'], [data-state='failed'])
+  .rw-thread-status {
+  color: var(--status-color);
+  font-weight: 500;
 }
 .rw-thread-options {
   display: grid;
@@ -232,7 +353,6 @@ button.rw-thread-label:hover {
 .rw-branch svg {
   flex: none;
 }
-.rw-thread-status,
 .rw-round {
   flex: none;
   border-radius: 5px;
@@ -240,34 +360,15 @@ button.rw-thread-label:hover {
   font-weight: 600;
   line-height: 16px;
   white-space: nowrap;
-}
-.rw-round {
   background: var(--muted);
   color: var(--text-secondary);
   padding: 2px 5px;
 }
-.rw-thread-row[data-state='review'] {
-  --status-color: var(--warning);
-  --status-wash: var(--compare-line);
-}
-.rw-thread-row[data-state='done'] {
-  --status-color: var(--success);
-  --status-wash: var(--add-line);
-}
-.rw-thread-row[data-state='failed'] {
-  --status-color: var(--destructive);
-  --status-wash: var(--remove-line);
-}
-.rw-thread-status {
-  color: var(--status-color);
-  background: var(--status-wash);
-  padding: 1px 4px;
-}
 .rw-thread-foot {
   color: var(--muted-foreground);
-  font-size: 12px;
-  padding: 0 16px;
-  line-height: 37px;
+  font-size: 11px;
+  padding: 0 18px;
+  line-height: 32px;
   border-top: 1px solid var(--border);
 }
 .rw-total {
@@ -831,9 +932,6 @@ button.rw-thread-label:hover {
 .rw-files-drawer .rw-side-head {
   height: 42px;
 }
-.rw-files-drawer .rw-threads .rw-side-head .grow {
-  display: none;
-}
 @container (min-width:691px) and (max-width:740px) {
   .rw-spec-heading {
     gap: 4px;
@@ -974,33 +1072,20 @@ body:has(.rw-dialog) [data-side='bottom'][class*='group/toasts'] {
 .rw-run-hint[data-state='failed'] {
   color: var(--destructive);
 }
-.rw-thread-group button {
-  flex: none;
-  --control-size: 24px;
-  padding-inline: 6px;
-  gap: 4px;
-  font-size: 12px;
-  font-weight: 500;
-  color: var(--text-secondary);
-}
-.rw-thread-group button svg {
-  width: 13px;
-  height: 13px;
-}
 .rw-worktree-start {
   display: flex;
   align-items: center;
   gap: 6px;
   width: 100%;
   min-height: 28px;
-  padding: 0 8px;
-  border-radius: 7px;
+  padding: 0 9px 0 6px;
+  border-radius: 6px;
   font: 400 11px/18px var(--font-mono);
-  color: var(--text-secondary);
+  color: var(--muted-foreground);
   text-align: left;
 }
 .rw-worktree-start:hover {
-  background: var(--accent);
+  background: var(--thread-hover);
   color: var(--foreground);
 }
 .rw-worktree-start svg {

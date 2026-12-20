@@ -1982,28 +1982,52 @@ describe('Task, Compare and Review interactions', () => {
         const done = 'Reject malformed event IDs',
           old = 'Drop stale retry headers',
           draft = 'Add jitter to 503 backoff';
+        const clear = button('Clear thread filter');
+        // Status and search sit behind one header icon. Picking a status
+        // closes the menu and leaves a single chip that resets the list.
+        const show = (status: string) =>
+          Effect.gen(function* () {
+            yield* play.click(button('Filter threads'));
+            yield* play.click(button(status));
+            yield* play.expect(button(status)).toBeAbsent();
+          });
         yield* play.expect(button(old)).toBeAbsent();
+        yield* play.expect(button('Working')).toBeAbsent();
+        yield* play.expect(clear).toBeAbsent();
+        yield* play.expect(button('New worktree thread')).toExist();
         yield* play.click(button('Settled (1)'));
         yield* play.expect(button(old)).toExist();
-        yield* play.click(button('Working'));
+        yield* show('Working');
         yield* play.expect(button(draft)).toBeAbsent();
-        yield* play.click(button('Done'));
+        yield* play.expect(clear).toExist();
+        yield* show('Done');
         yield* play.expect(button(done)).toExist();
         yield* play.click(button('Settle ' + done));
         yield* play.expect(button(done)).toBeAbsent();
-        yield* play.click(button('Settled'));
+        yield* show('Settled');
         yield* play.expect(button(old)).toExist();
         yield* play.click(button('Unsettle ' + done));
-        yield* play.click(button('Active'));
+        yield* play.click(clear);
+        yield* play.expect(clear).toBeAbsent();
+        yield* play.expect(button(done)).toExist();
         yield* play.click(button('Manage ' + draft));
         yield* play.click(button('Archive thread'));
         yield* play.expect(button(draft)).toBeAbsent();
-        yield* play.click(button('Archived'));
+        yield* show('Archived');
         yield* play.expect(button(draft)).toExist();
         yield* play.click(button('Manage ' + draft));
         yield* play.click(button('Unarchive thread'));
-        yield* play.click(button('Active'));
+        yield* show('Active');
+        yield* play.expect(clear).toBeAbsent();
         yield* play.expect(button(draft)).toExist();
+        // Search narrows the same list and reports itself in the chip.
+        yield* play.click(button('Filter threads'));
+        yield* play.type(HtmlLocator.label('Search threads…'), 'jitter');
+        yield* play.expect(button(draft)).toExist();
+        yield* play.expect(button(done)).toBeAbsent();
+        yield* play.expect(clear).toExist();
+        yield* play.click(clear);
+        yield* play.expect(button(done)).toExist();
       }).pipe(Effect.provide(TestHost.layer()))
   );
 

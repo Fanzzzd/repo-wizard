@@ -146,7 +146,13 @@ export function transition(previous: AppModel, message: AppMessage) {
   } else t.send(message);
   syncThread(t, previous, message);
   if (model.confirmation) t.patch({ menu: null, modal: null, drawer: null });
-  if (model.modal || model.drawer) t.patch({ menu: null });
+  // The thread filter menu belongs to the thread list, which a narrow window
+  // shows in a drawer. Every other menu closes under a dialog or drawer.
+  if (
+    model.modal ||
+    (model.drawer && !(model.drawer === 'threads' && model.menu === 'threads'))
+  )
+    t.patch({ menu: null });
   if (
     message._tag === 'Initialized' ||
     message._tag === 'DemoWorkspaceLoaded' ||
@@ -340,7 +346,14 @@ function update(t: Transition, msg: AppMessage, confirmed = false): void {
       patch({ settledExpanded: !m.settledExpanded });
       break;
     case 'SetThreadFilterMode':
-      patch({ threadFilterMode: msg.mode });
+      // Picking a status is the whole errand, so the filter menu closes.
+      patch({
+        threadFilterMode: msg.mode,
+        menu: m.menu === 'threads' ? null : m.menu,
+      });
+      break;
+    case 'ResetThreadFilter':
+      patch({ threadFilter: '', threadFilterMode: 'active' });
       break;
     case 'PinThread':
     case 'SettleThread':

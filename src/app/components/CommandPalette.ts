@@ -24,6 +24,7 @@ import {
   FolderOpen,
   Orbit,
   Layers,
+  ListFilter,
   Columns2,
   GalleryVerticalEnd,
   MoonStar,
@@ -50,7 +51,7 @@ import {
   runReadiness,
 } from '../state/domain';
 import { activeThread } from '../state/threads';
-import { threadActions } from './ThreadSidebar';
+import { threadActions, threadFilters } from './ThreadSidebar';
 import { fileIcon } from './FileIcon';
 import { icon, input, key, modKey } from './controls';
 
@@ -207,7 +208,13 @@ export function paletteItems(m: AppModel) {
       if (current)
         for (const { title, node, action } of threadActions(current))
           add(title, node, action);
-      add('Show all threads', Layers, M.SetThreadFilterMode({ mode: 'all' }));
+      for (const mode of threadFilters)
+        if (mode !== m.threadFilterMode)
+          add(
+            'Show ' + mode + ' threads',
+            ListFilter,
+            M.SetThreadFilterMode({ mode })
+          );
       for (const s of m.threads)
         if (s.id !== m.activeThreadId)
           add(

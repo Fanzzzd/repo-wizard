@@ -717,9 +717,12 @@ describe('Thread triage', () => {
       threadGroups(pinned).groups.map(g => [g.title, g.items.map(s => s.id)])
     ).toEqual([
       ['Pinned', [jitter.id]],
-      ['Active', [retry.id]],
-      ['Done', [validate.id]],
+      ['Active', [retry.id, validate.id]],
     ]);
+    // Without a pinned or running thread the default view is one unlabelled list.
+    expect(
+      threadGroups(m).groups.map(g => [g.title, g.items.map(s => s.id)])
+    ).toEqual([['', [retry.id, jitter.id, validate.id]]]);
     const triaged = step(pinned, settle(validate.id), archive(jitter.id));
     expect(triaged.worktrees).toBe(m.worktrees);
     expect(threadGroups(triaged).lists.active).toEqual([retry]);
@@ -744,6 +747,57 @@ describe('Thread triage', () => {
     expect(
       threadGroups(step(restored, filter('done'))).groups[0].items
     ).toEqual([validate]);
+  });
+
+  it('keeps the filter menu in the thread drawer, closes it on a pick and resets search and status together', () => {
+    const narrow = step(
+      demo(),
+      M.SetPaneWidth({ width: 390 }),
+      M.ToggleLeftRail()
+    );
+    expect(narrow.drawer).toBe('threads');
+    // Any other menu still closes under a drawer.
+    expect(step(narrow, M.Menu({ menu: 'actions' })).menu).toBeNull();
+    const open = step(narrow, M.Menu({ menu: 'threads' }));
+    expect(open.menu).toBe('threads');
+    const searching = step(
+      open,
+      M.SetField({ field: 'threadFilter', value: 'jit' })
+    );
+    expect(searching.menu).toBe('threads');
+    const picked = step(searching, filter('all'));
+    expect(picked).toMatchObject({
+      menu: null,
+      drawer: 'threads',
+      threadFilterMode: 'all',
+      threadFilter: 'jit',
+    });
+    expect(threadGroups(picked).groups[0].items.map(s => s.title)).toEqual([
+      'Add jitter to 503 backoff',
+    ]);
+    expect(step(picked, M.ResetThreadFilter())).toMatchObject({
+      threadFilterMode: 'active',
+      threadFilter: '',
+      drawer: 'threads',
+    });
+    // A pick from the palette leaves an unrelated menu alone.
+    expect(step(demo(), M.Menu({ menu: 'actions' }), filter('done')).menu).toBe(
+      'actions'
+    );
+    const shown = (m: AppModel) =>
+      paletteItems(m)
+        .filter(item => item.action._tag === 'SetThreadFilterMode')
+        .map(item => item.title);
+    expect(shown(demo())).toEqual([
+      'Show working threads',
+      'Show done threads',
+      'Show settled threads',
+      'Show archived threads',
+      'Show all threads',
+    ]);
+    expect(shown(step(demo(), filter('settled')))).toContain(
+      'Show active threads'
+    );
   });
 
   it('targets the selected thread in the palette and reverses the same actions', () => {

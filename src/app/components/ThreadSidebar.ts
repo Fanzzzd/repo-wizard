@@ -10,12 +10,15 @@ import {
   PinOff,
   Undo2,
   GitBranch,
-  GitFork,
+  GitBranchPlus,
+  ListFilter,
   Plus,
   Search,
   FolderGit2,
   X,
 } from 'lucide';
+import { Popover } from 'effect/ui/kit';
+import { PopoverPopup, PopoverPositioner } from '#ui/popover';
 import { isDemoPath } from '#lib/demo_sentinel';
 import {
   M,
@@ -32,7 +35,7 @@ import {
   projectPath,
   threadBadge,
 } from '../state/threads';
-import { button, icon, iconButton, input } from './controls';
+import { icon, iconButton, input } from './controls';
 import { splitter } from './Splitter';
 
 export const branchBadge = (h: H, branch: string) =>
@@ -70,6 +73,19 @@ export function threadActions(s: ThreadSession) {
   ];
 }
 
+/** Every status the list can show. `active` is the default view. */
+export const threadFilters: readonly ThreadFilterMode[] = [
+  'active',
+  'working',
+  'done',
+  'settled',
+  'archived',
+  'all',
+];
+export const filterLabel = (mode: ThreadFilterMode) =>
+  mode[0].toUpperCase() + mode.slice(1);
+const headId = 'rw-threads-head';
+
 function activity(updatedAt: number) {
   const minutes = Math.floor((Date.now() - updatedAt) / 60000);
   if (minutes < 1) return 'now';
@@ -82,13 +98,16 @@ function threadRow(h: H, m: AppModel, s: ThreadSession) {
   const { id, title, settled } = s;
   const status = threadStatus(s);
   const badge = threadBadge(s);
-  const time = status === 'working' ? badge : activity(s.updatedAt);
+  // A run takes the time slot. Its agent count, if any, takes the status slot.
+  const [time, detail] =
+    status === 'working' ? badge.split(' · ') : [activity(s.updatedAt), badge];
   return h.div
     .key(id)
     .class('rw-thread-row')
     .attrs({
       'data-state': status,
       'data-unread': s.unread ? 'true' : undefined,
+      'data-settled': settled || s.archived ? 'true' : undefined,
     })
     .children(
       h.button
@@ -120,9 +139,8 @@ function threadRow(h: H, m: AppModel, s: ThreadSession) {
           h.span
             .class('rw-thread-meta')
             .children(
-              branchBadge(h, s.branch),
-              status !== 'working' &&
-                h.span.class('rw-thread-status').children(badge)
+              h.span.class('rw-thread-branch truncate').children(s.branch),
+              detail && h.span.class('rw-thread-status').children(detail)
             )
         ),
       h.div
@@ -140,6 +158,88 @@ function threadRow(h: H, m: AppModel, s: ThreadSession) {
     );
 }
 
+/** Search and status live behind one header icon, so an unfiltered list
+ *  carries no filter chrome at all. */
+function filterMenu(
+  h: H,
+  m: AppModel,
+  lists: ReturnType<typeof threadGroups>['lists']
+) {
+  const query = m.threadFilter.trim(),
+    mode = m.threadFilterMode;
+  return Popover(h, {
+    key: 'threads',
+    props: {
+      open: m.menu === 'threads',
+      side: 'bottom',
+      align: 'start',
+      anchor: headId,
+      sideOffset: 2,
+      alignOffset: 8,
+    },
+    onEmit: {
+      RequestedOpen: () => M.Menu({ menu: 'threads' }),
+      RequestedClose: () =>
+        m.menu === 'threads' ? M.Menu({ menu: null }) : undefined,
+      Settled: () => undefined,
+    },
+    view: p =>
+      h.div.class('flex').children(
+        p
+          .trigger({
+            element: h.button.class('rw-menu-trigger').attrs({
+              title: 'Search and filter threads',
+              'aria-label': 'Filter threads',
+              'data-active': mode !== 'active' || query ? 'true' : undefined,
+            }),
+          })
+          .children(icon(h, ListFilter, 15)),
+        p.portal(h.div)?.children(
+          PopoverPositioner(h, p).children(
+            PopoverPopup(h, p, {
+              class: 'p-1.5 gap-0.5 rw-popup rw-thread-filter-menu',
+            }).children(
+              p.title(h.h2.class('sr-only')).children('Filter threads'),
+              h.div
+                .class('rw-filter')
+                .children(
+                  icon(h, Search, 13),
+                  input(h, m, 'threadFilter', 'Search threads…'),
+                  query &&
+                    iconButton(
+                      h,
+                      'Clear search',
+                      M.SetField({ field: 'threadFilter', value: '' }),
+                      X
+                    )
+                ),
+              threadFilters.map(filter => {
+                const label = filterLabel(filter),
+                  count = lists[filter].length;
+                return h.button
+                  .key(filter)
+                  .class('rw-option')
+                  .attrs({
+                    'aria-pressed': filter === mode ? 'true' : 'false',
+                    'aria-label': label,
+                    title: label + ' (' + count + ')',
+                  })
+                  .on('click', M.SetThreadFilterMode({ mode: filter }))
+                  .children(
+                    h.span.class('grow').children(label),
+                    count > 0 && h.small(String(count)),
+                    h.span
+                      .class('rw-option-check')
+                      .children(filter === mode && icon(h, Check, 14))
+                  );
+              })
+            )
+          )
+        )
+      ),
+  });
+}
+
 export function ThreadSidebar(h: H, m: AppModel) {
   const sample = isDemoPath(m.rootPath),
     query = m.threadFilter.trim(),
@@ -147,10 +247,6 @@ export function ThreadSidebar(h: H, m: AppModel) {
   const { lists, groups } = threadGroups(m);
   const expanded = m.settledExpanded;
   const disclosure = mode === 'active' && lists.settled.length > 0;
-  const filters: ThreadFilterMode[] = ['active', 'working', 'done', 'settled'];
-  if (m.threads.some(s => s.archived) || mode === 'archived')
-    filters.push('archived');
-  if (mode === 'all') filters.push('all');
   const current = m.worktrees.find(w => w.path === m.rootPath);
   const unused = m.worktrees.filter(
     w =>
@@ -166,69 +262,53 @@ export function ThreadSidebar(h: H, m: AppModel) {
     .children(
       h.div
         .class('rw-side-head')
+        .attr('id', headId)
         .children(
-          !leftDrawer(m) && h.strong('Threads'),
-          h.span.class('grow'),
-          button(h, 'New thread', M.NewThread(), Plus).attr(
+          icon(h, FolderGit2, 15),
+          h.strong
+            .class('truncate grow')
+            .attr(
+              'title',
+              sample ? 'outbox · Sample · In memory' : projectPath(m)
+            )
+            .children(sample ? 'outbox' : basename(projectPath(m))),
+          filterMenu(h, m, lists),
+          iconButton(
+            h,
+            'New worktree thread',
+            M.OpenModal({ modal: 'worktree' }),
+            GitBranchPlus
+          ).attr(
+            'title',
+            'New worktree thread: its own branch and folder. ' +
+              m.worktrees.length +
+              (m.worktrees.length === 1 ? ' worktree' : ' worktrees') +
+              ' in this repository.'
+          ),
+          iconButton(h, 'New thread', M.NewThread(), Plus).attr(
             'title',
             'New thread on the current worktree' +
               (current?.branch ? ' (' + current.branch + ')' : '')
           )
         ),
-      h.div
-        .class('rw-thread-filters')
-        .attrs({ role: 'group', 'aria-label': 'Thread status' })
-        .children(
-          filters.map(filter => {
-            const label = filter[0].toUpperCase() + filter.slice(1);
-            const count = lists[filter].length;
-            return h.button
-              .key(filter)
-              .attrs({
-                'aria-pressed': filter === mode ? 'true' : 'false',
-                'aria-label': label,
-                title: label + ' (' + count + ')',
-              })
-              .on('click', M.SetThreadFilterMode({ mode: filter }))
-              .children(
-                filter === 'archived' ? icon(h, Archive, 13) : label,
-                count > 0 && h.span(String(count))
-              );
-          })
-        ),
-      (m.threads.length >= 4 || !!query) &&
+      (mode !== 'active' || !!query) &&
         h.div
-          .class('rw-filter')
+          .class('rw-thread-filtered')
           .children(
-            icon(h, Search, 13),
-            input(h, m, 'threadFilter', 'Filter threads…'),
-            query &&
-              iconButton(
-                h,
-                'Clear thread filter',
-                M.SetField({ field: 'threadFilter', value: '' }),
-                X
-              )
+            h.span
+              .class('truncate')
+              .children(
+                h.small('Filter'),
+                ' ' +
+                  [
+                    mode !== 'active' && filterLabel(mode),
+                    query && `“${query}”`,
+                  ]
+                    .filter(Boolean)
+                    .join(' · ')
+              ),
+            iconButton(h, 'Clear thread filter', M.ResetThreadFilter(), X)
           ),
-      h.div.class('rw-thread-group').children(
-        icon(h, FolderGit2, 15),
-        h.strong
-          .class('truncate grow')
-          .children(sample ? 'outbox' : basename(projectPath(m))),
-        button(
-          h,
-          'Worktree',
-          M.OpenModal({ modal: 'worktree' }),
-          GitFork
-        ).attrs({
-          'aria-label': 'New worktree thread',
-          title:
-            'New thread on its own branch and folder. ' +
-            m.worktrees.length +
-            (m.worktrees.length === 1 ? ' worktree' : ' worktrees') +
-            ' in this repository.',
-        })
-      ),
       h.div.class('rw-thread-list thin-scrollbar').children(
         !groups.length &&
           !disclosure &&
@@ -236,8 +316,10 @@ export function ThreadSidebar(h: H, m: AppModel) {
             query
               ? 'No matching threads'
               : mode === 'active'
-                ? 'No active threads. New thread starts one on this worktree.'
-                : 'No ' + mode + ' threads.'
+                ? 'No active threads. Press + to start one on this worktree.'
+                : mode === 'all'
+                  ? 'No threads.'
+                  : 'No ' + mode + ' threads.'
           ),
         groups.map(({ title, items }) =>
           h.div.key(title || mode).children(

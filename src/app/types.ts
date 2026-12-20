@@ -65,7 +65,7 @@ const Format = S.Literals(['whole', 'diff', 'unified']);
 const Lens = S.Literals(['gravity', 'hotspots', 'ghosts']);
 const Action = S.Literals(['single', 'duel', 'copy', 'preview', 'harness']);
 const Panel = S.Literals(['compose', 'history']);
-const Menu = S.Literals(['studio', 'spells', 'recent', 'actions']);
+const Menu = S.Literals(['studio', 'spells', 'recent', 'actions', 'threads']);
 const Fields = S.Literals([
   'instructions',
   'threadFilter',
@@ -562,6 +562,7 @@ export const AppMessage = UiSchema.TaggedEnum({
   ArchiveThread: { ...id, archived: bool },
   MarkThreadUnread: id,
   SetThreadFilterMode: { mode: ThreadFilterMode },
+  ResetThreadFilter: {},
   ToggleSettled: {},
   ThreadClockTick: {},
   EditThread: id,
