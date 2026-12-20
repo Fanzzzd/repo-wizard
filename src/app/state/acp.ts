@@ -290,7 +290,8 @@ const harnessTurn = (run: Run) =>
           clearInterval(tick);
           finished = true;
           if (result?.finalMarkdown) rawMarkdown = result.finalMarkdown;
-          streamStatus = error ?? (result?.verified ? 'Verified' : 'Complete');
+          streamStatus =
+            error ?? (result?.verified ? 'Candidate passed' : 'Complete');
           Queue.offerUnsafe(
             queue,
             M.HarnessDone({ id, error, result, frame: frame() })
@@ -369,7 +370,9 @@ const harnessTurn = (run: Run) =>
               });
               break;
             case 'done':
-              streamStatus = event.data.verified ? 'Verified' : 'Verify failed';
+              streamStatus = event.data.verified
+                ? 'Candidate passed'
+                : 'Verify failed';
               advance({
                 stage: 'done',
                 turn: event.data.turns,
@@ -378,7 +381,7 @@ const harnessTurn = (run: Run) =>
               break;
             case 'failed':
               // The IPC result follows with the same error and any candidate.
-              failure = event.data || 'The harness run failed.';
+              failure = event.data || 'Run & Verify failed.';
               streamStatus = failure;
               advance({ stage: 'failed' });
               break;
@@ -418,12 +421,12 @@ const harnessTurn = (run: Run) =>
             finish(
               result.success
                 ? null
-                : result.error || failure || 'Harness run failed.',
+                : result.error || failure || 'Run & Verify failed.',
               result
             )
           )
           .catch(error =>
-            finish(errorText(error) || failure || 'Harness run failed.', null)
+            finish(errorText(error) || failure || 'Run & Verify failed.', null)
           );
       })
     )

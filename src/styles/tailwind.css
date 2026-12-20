@@ -60,9 +60,6 @@
 
 @theme {
   --animate-indeterminate: indeterminate 1.4s ease-in-out infinite;
-  --animate-rw-fade-in: rw-fade-in 180ms cubic-bezier(0.16, 1, 0.3, 1);
-  --animate-rw-shimmer: rw-shimmer 1.8s linear infinite;
-
   @keyframes indeterminate {
     from {
       transform: translateX(-100%);
@@ -71,28 +68,7 @@
       transform: translateX(350%);
     }
   }
-
-  @keyframes rw-fade-in {
-    from {
-      opacity: 0;
-      transform: translateY(3px);
-    }
-    to {
-      opacity: 1;
-      transform: translateY(0);
-    }
-  }
-
-  @keyframes rw-shimmer {
-    from {
-      background-position: -200% 0;
-    }
-    to {
-      background-position: 200% 0;
-    }
-  }
 }
-
 @layer base {
   * {
     border-color: var(--border);
@@ -139,13 +115,6 @@
   }
 }
 
-.rw-surface-panel {
-  background: var(--card);
-  border-color: var(--border);
-}
-.rw-observatory-bg {
-  background: var(--background);
-}
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,
@@ -169,14 +138,6 @@
 }
 .thin-scrollbar::-webkit-scrollbar-thumb:hover {
   background-color: color-mix(in oklab, var(--foreground) 32%, transparent);
-}
-
-.hide-scrollbar {
-  -ms-overflow-style: none;
-  scrollbar-width: none;
-}
-.hide-scrollbar::-webkit-scrollbar {
-  display: none;
 }
 
 /* Monaco 0.50 emits compact inline style strings for whole-line decorations. */

@@ -99,7 +99,7 @@ export function analyzePromptContext(params: {
         lockfilePaths[0].split('/').pop() || lockfilePaths[0],
         arcaneQuips
       ),
-      actionLabel: `Purge ${lockfilePaths.length} bloat file(s)`,
+      actionLabel: `Remove ${lockfilePaths.length} files from context`,
       actionType: 'remove-lockfiles',
       targetPaths: lockfilePaths,
     });
@@ -119,10 +119,8 @@ export function analyzePromptContext(params: {
     diagnostics.push({
       id: 'heavy-files',
       severity: 'warn',
-      message: arcaneQuips
-        ? `${heavyFilePaths.length} heavyweight scroll(s) (>4.5k tok) could be Skeletonized to save mana.`
-        : `${heavyFilePaths.length} large file(s) (>4.5k tokens) can be skeletonized to reduce token load.`,
-      actionLabel: 'Skeletonize heavy files',
+      message: `Use outlines for ${heavyFilePaths.length} files over 4.5k tokens to reduce the prompt size.`,
+      actionLabel: 'Use outlines for large files',
       actionType: 'skeletonize-heavy',
       targetPaths: heavyFilePaths,
     });
@@ -133,10 +131,8 @@ export function analyzePromptContext(params: {
     diagnostics.push({
       id: 'lost-in-middle',
       severity: 'info',
-      message: arcaneQuips
-        ? '4+ files without U-shaped attention ordering — enable Lost-in-the-Middle protection.'
-        : 'Enable U-shaped ordering (Liu et al. 2023) to place focus files at prompt edges.',
-      actionLabel: 'Enable U-Order',
+      message: 'Put focus files at prompt edges.',
+      actionLabel: 'Reorder files',
       actionType: 'optimize-order',
     });
   }
@@ -149,9 +145,7 @@ export function analyzePromptContext(params: {
     diagnostics.push({
       id: 'short-instructions',
       severity: 'warn',
-      message: arcaneQuips
-        ? 'Incantation too brief — vague prompts summon vague bugs. Add acceptance criteria.'
-        : 'Instructions are very short; specify target behavior and constraints.',
+      message: 'Describe the expected behavior and how to check it.',
     });
   }
 
@@ -191,20 +185,20 @@ export function recommendEditFormat(
   if (maxLoc >= 120) {
     return {
       recommended: 'unified',
-      reason: `Largest target file is ${maxLoc} LOC — Unified Diff cuts output cost >30% and prevents lazy elisions (AdaEdit / Aider SOTA).`,
+      reason: `The largest file has ${maxLoc} lines. A unified diff limits output to changed sections.`,
       maxLoc,
     };
   }
   if (maxLoc <= 60 && editableFiles.length <= 3) {
     return {
       recommended: 'whole',
-      reason: `Short target files (<= ${maxLoc} LOC) — Whole File avoids diff-framing overhead.`,
+      reason: `These files have at most ${maxLoc} lines. Whole files need no diff headers.`,
       maxLoc,
     };
   }
   return {
     recommended: 'diff',
-    reason: `Medium files (${maxLoc} LOC) — Search/Replace Diff gives clean surgical hunks.`,
+    reason: `Use search and replace for files up to ${maxLoc} lines.`,
     maxLoc,
   };
 }

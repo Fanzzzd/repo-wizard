@@ -107,6 +107,17 @@ export const EmptyWorkspace = (h: H, m: AppModel, label: string) =>
     .class('rw-empty')
     .children(
       h.h2(label),
-      h.p(m.loading ? 'Loading files…' : m.openError || 'No files to show.'),
-      button(h, 'Retry', M.LoadConstellation(), undefined, 'outline', m.loading)
+      h.p(
+        m.loading || m.graphLoading
+          ? 'Loading files…'
+          : m.graphError || 'No files to show.'
+      ),
+      button(
+        h,
+        'Retry',
+        M.LoadConstellation(),
+        undefined,
+        'outline',
+        m.loading || m.graphLoading
+      )
     );

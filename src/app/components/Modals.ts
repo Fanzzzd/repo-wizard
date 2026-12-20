@@ -1,3 +1,5 @@
+import { isTauri } from '@tauri-apps/api/core';
+import { isDemoPath } from '#lib/demo_sentinel';
 import { Dialog, Drawer } from 'effect/ui/kit';
 import {
   DialogBackdrop,
@@ -64,7 +66,7 @@ function providers(h: H, m: AppModel) {
       .children(
         icon(h, ShieldCheck, 17),
         h.span(
-          'Read-only staging · writeTextFile: false. Review proposed patches before applying changes.'
+          'Use trusted local executables. ACP file writes and terminal access are disabled. Providers may charge for runs.'
         )
       ),
     h.div
@@ -169,11 +171,17 @@ function settings(h: H, m: AppModel) {
         .on('input', valueField('systemDraft'))
     ),
     h.details(
-      h.summary('Effect UI Message Log · ' + m.log.length),
+      h.summary('Diagnostics · ' + m.log.length),
       h.div.class('rw-log').children(
         h.p(
           'View ' +
-            m.view +
+            {
+              workspace: 'Task',
+              arena: 'Compare',
+              review: 'Review',
+              tarot: 'Repository signals',
+              constellation: 'Dependency map',
+            }[m.view] +
             ' · ' +
             m.selectedFilePaths.length +
             ' files · ' +
@@ -183,18 +191,53 @@ function settings(h: H, m: AppModel) {
             ' live runs'
         ),
         m.log.map((tag, i) =>
-          h.div(String(i + 1).padStart(2, '0') + '   ' + tag)
+          h.div(
+            String(i + 1).padStart(2, '0') +
+              '   ' +
+              tag
+                .replace(/Arena|Duel/g, 'Comparison')
+                .replace('Tarot', 'Signals')
+                .replace('Spell', 'Template')
+                .replace('Constellation', 'DependencyMap')
+                .replace('AutoCast', 'FindFiles')
+                .replace('Summon', 'Find')
+                .replace('Contestant', 'Agent')
+                .replace('Skeleton', 'Outline')
+                .replace('Quips', 'Preferences')
+          )
         )
       )
     ),
-    h.div
-      .class('rw-line')
-      .children(
-        button(h, m.cliStatus, M.CheckCli(), Terminal, 'secondary'),
-        m.cliStatus === 'not_installed' &&
-          button(h, 'Install CLI', M.InstallCli()),
-        button(h, 'New window', M.NewWindow())
-      ),
+    isTauri() &&
+      !isDemoPath(m.rootPath) &&
+      h.section
+        .class('rw-stack')
+        .children(
+          h.strong('Desktop launcher'),
+          h.p(
+            'repowizard opens a repository in the desktop app. Download the standalone rw CLI separately.'
+          ),
+          m.cliStatus && h.p('Launcher · ' + m.cliStatus.replaceAll('_', ' ')),
+          h.div
+            .class('rw-actions')
+            .children(
+              button(
+                h,
+                'Check desktop launcher',
+                M.CheckCli(),
+                Terminal,
+                'secondary'
+              ),
+              m.cliStatus === 'not_installed' &&
+                button(
+                  h,
+                  'Install desktop launcher',
+                  M.InstallCli(),
+                  undefined,
+                  'outline'
+                )
+            )
+        ),
     button(h, 'Save settings', M.SaveSettings(), Check, 'brand')
   );
 }
@@ -218,7 +261,7 @@ function deps(h: H, m: AppModel) {
           ),
           button(
             h,
-            'Add all skeletons',
+            'Add all outlines',
             M.AddContext({ paths, skeleton: true }),
             Plus,
             'brand'
@@ -251,7 +294,11 @@ function deps(h: H, m: AppModel) {
             undefined,
             'secondary'
           ),
-          button(h, 'Skel', M.AddContext({ paths: [f.path], skeleton: true }))
+          button(
+            h,
+            'Outline',
+            M.AddContext({ paths: [f.path], skeleton: true })
+          )
         )
     )
   );
@@ -277,14 +324,16 @@ function meta(h: H, m: AppModel) {
       .class('flex flex-wrap gap-2')
       .children(
         button(h, 'File tree', M.AddMeta({ kind: 'tree' }), Plus, 'secondary'),
-        button(h, 'Git diff', M.AddMeta({ kind: 'git' }), Plus, 'secondary'),
-        button(
-          h,
-          'Terminal output',
-          M.OpenModal({ modal: 'terminal' }),
-          Terminal,
-          'secondary'
-        )
+        !isDemoPath(m.rootPath) &&
+          button(h, 'Git diff', M.AddMeta({ kind: 'git' }), Plus, 'secondary'),
+        !isDemoPath(m.rootPath) &&
+          button(
+            h,
+            'Terminal output',
+            M.OpenModal({ modal: 'terminal' }),
+            Terminal,
+            'secondary'
+          )
       ),
     h.hr,
     input(h, m, 'metaName', 'Rule name').on('keydown', e =>
@@ -297,7 +346,7 @@ function meta(h: H, m: AppModel) {
       .attrs({
         rows: '4',
         placeholder: 'Instructions for every enabled prompt',
-        'aria-label': 'Meta prompt content',
+        'aria-label': 'Prompt rule content',
       })
       .value(m.metaContent)
       .on('input', valueField('metaContent')),
@@ -314,7 +363,7 @@ function meta(h: H, m: AppModel) {
 function terminal(h: H, m: AppModel) {
   return h.div.class('rw-stack').children(
     h.p(
-      'Runs a local command in this workspace. Review the output before adding it to a prompt.'
+      'This command runs locally and can modify files. Review the command and output before adding it to a prompt.'
     ),
     input(h, m, 'terminalCommand', 'Command')
       .disabled(m.terminalBusy)
@@ -384,7 +433,7 @@ function harnessRail(h: H, p: HarnessProgress, live: boolean) {
   const states = stepStates(p, live);
   const filesMetric = p.files
     ? p.skeletonFiles
-      ? `${p.files} files (${p.skeletonFiles} skel)`
+      ? `${p.files} files (${p.skeletonFiles} outlines)`
       : `${p.files} files`
     : 'Packing…';
   return h.div
@@ -393,7 +442,7 @@ function harnessRail(h: H, p: HarnessProgress, live: boolean) {
     .children(
       h.ol
         .class('rw-rail')
-        .attr('aria-label', 'Closed-loop progress')
+        .attr('aria-label', 'Run & Verify progress')
         .children(
           RAIL.map(([stage, label], i) =>
             h.li
@@ -420,9 +469,9 @@ function harnessRail(h: H, p: HarnessProgress, live: boolean) {
         .children(
           [
             filesMetric,
-            p.promptTokens ? fmt(p.promptTokens) + ' tok' : '',
+            p.promptTokens ? fmt(p.promptTokens) + ' prompt tokens' : '',
             p.skeletonTokensSaved
-              ? '−' + fmt(p.skeletonTokensSaved) + ' skel'
+              ? fmt(p.skeletonTokensSaved) + ' tokens saved by outlines'
               : '',
             p.turn ? 'Turn ' + p.turn + '/' + p.maxTurns : '',
             p.command,
@@ -453,13 +502,13 @@ function answer(h: H, m: AppModel) {
       .children(
         h.strong(m.singleLabel),
         h.small(
-          `${s.elapsed}s · ${s.rawMarkdown.length} chars · ${lines} ${lines === 1 ? 'line' : 'lines'} · ${s.thought.length} thought chars`
+          `${s.elapsed}s · ${s.rawMarkdown.length} chars · ${lines} ${lines === 1 ? 'line' : 'lines'} · ${s.thought.length} agent note chars`
         )
       ),
     h.small(s.streamStatus),
     s.thought &&
       h.details(
-        h.summary('Thought stream'),
+        h.summary('Agent notes'),
         h.pre.class('rw-output').children(s.thought)
       ),
     h.pre
@@ -500,7 +549,7 @@ function answer(h: H, m: AppModel) {
         )
   );
 }
-function grimoire(h: H, m: AppModel) {
+function recordsView(h: H, m: AppModel) {
   const records = m.evo?.records ?? [],
     query = m.evoFilter.trim().toLowerCase();
   const results = records.filter(
@@ -508,7 +557,7 @@ function grimoire(h: H, m: AppModel) {
       (!m.evoCategory || m.evoCategory === r.kind) &&
       [r.id, r.title, r.summary, r.kind].join(' ').toLowerCase().includes(query)
   );
-  return h.div.class('rw-grimoire').children(
+  return h.div.class('rw-evo').children(
     h.div.class('rw-line').children(
       input(h, m, 'evoFilter', 'Search EvoKit…'),
       picker(
@@ -528,7 +577,7 @@ function grimoire(h: H, m: AppModel) {
           h.p(
             records.length
               ? 'No matching entries.'
-              : 'No EvoKit records in this workspace.'
+              : 'No EvoKit records in this repository.'
           ),
         results.map(r =>
           h.button
@@ -562,14 +611,14 @@ function grimoire(h: H, m: AppModel) {
   );
 }
 const titles = {
-  acp: 'ACP Providers',
-  settings: 'Studio settings',
-  meta: 'Meta prompts',
-  deps: 'Summon dependencies',
+  acp: 'Agent setup',
+  settings: 'Settings',
+  meta: 'Prompt rules',
+  deps: 'Dependencies',
   terminal: 'Terminal',
-  answer: 'ACP response',
+  answer: 'Agent response',
   preview: 'Prompt preview',
-  evo: 'EvoKit Grimoire',
+  evo: 'EvoKit records',
 };
 const drawerModals = ['evo', 'answer'] as const;
 const dialogModals = [
@@ -587,16 +636,22 @@ function confirmationDialog(h: H, m: AppModel) {
     excluded = files.filter(f => !f.winner).length;
   const finish = intent?._tag === 'Finish',
     selection = intent?._tag === 'ReviewSelection';
-  const accept = finish
-    ? m.review && reviewCounts(m.review).applied
-      ? 'Keep changes and finish'
-      : 'Close without applying'
-    : selection
-      ? 'Review ' + fileCountLabel(files.length - excluded)
-      : 'Confirm';
+  const accept =
+    intent?._tag === 'ReplaceInstructions'
+      ? 'Replace instructions'
+      : finish && isDemoPath(m.rootPath)
+        ? 'End simulation'
+        : finish
+          ? m.review && reviewCounts(m.review).applied
+            ? 'Keep changes and finish'
+            : 'Close without applying'
+          : selection
+            ? 'Review ' + fileCountLabel(files.length - excluded)
+            : 'Confirm';
   const title =
     intent &&
     {
+      ReplaceInstructions: 'Replace task instructions?',
       ReplaceComparison: 'Replace current comparison?',
       ReplaceResponse: 'Replace current comparison?',
       ClearComparison: 'Clear comparison?',
@@ -610,9 +665,10 @@ function confirmationDialog(h: H, m: AppModel) {
       Finish: 'Finish review?',
     }[intent._tag];
   const details = () => {
+    if (intent?._tag === 'ReplaceInstructions') return intent.instructions;
     if (intent?._tag === 'Finish' && m.review) {
       const counts = reviewCounts(m.review);
-      return m.review.backupId === 'demo-backup'
+      return isDemoPath(m.rootPath)
         ? 'End the simulation and reset sample files.'
         : [
             counts.applied
@@ -665,7 +721,7 @@ function confirmationDialog(h: H, m: AppModel) {
         .join('\n');
     if (intent?._tag === 'SuggestChoices')
       return [
-        'Based on match confidence, strategy, errors and churn. These estimates describe patch matching. Run tests to check behavior.',
+        'Match confidence starts at 95% when unavailable. Exact or unified matches add 8 points, adjusted indentation adds 3. Each parse error costs 15. Changed lines cost 1 point per 40, up to 20. These estimates describe patch matching. Run tests to check behavior.',
         ...autoPick(m.submittedComparison?.slots ?? []).map(
           ([p, id]) =>
             p +
@@ -758,8 +814,7 @@ export function Modals(h: H, m: AppModel) {
               DrawerBackdrop(h, d),
               DrawerViewport(h, d).children(
                 DrawerPopup(h, d, {
-                  class:
-                    kind === 'evo' ? 'rw-grimoire-panel' : 'rw-answer-panel',
+                  class: kind === 'evo' ? 'rw-evo-panel' : 'rw-answer-panel',
                 }).children(
                   h.div
                     .class('rw-line p-5 border-b')
@@ -769,7 +824,7 @@ export function Modals(h: H, m: AppModel) {
                     ),
                   d
                     .content(h.div.class('rw-drawer-body'))
-                    .children(kind === 'evo' ? grimoire(h, m) : answer(h, m))
+                    .children(kind === 'evo' ? recordsView(h, m) : answer(h, m))
                 )
               )
             )
@@ -792,7 +847,7 @@ export function Modals(h: H, m: AppModel) {
               DialogViewport(h, d).children(
                 DialogPopup(h, d, {
                   size: kind === 'settings' ? 'default' : 'lg',
-                  class: 'rw-dialog',
+                  class: 'rw-dialog rw-dialog-' + kind,
                 }).children(
                   DialogTitle(h, d).children(titles[kind]),
                   DialogCloseIcon(h, d),

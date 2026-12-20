@@ -16,12 +16,12 @@ import {
   CornerDownLeft,
   Search,
   type IconNode,
-  WandSparkles,
+  Play,
   FileCode,
   FolderOpen,
   Orbit,
   Layers,
-  Swords,
+  Columns2,
   GalleryVerticalEnd,
   MoonStar,
   Palette,
@@ -29,7 +29,8 @@ import {
   AudioLines,
   Settings2,
   Cpu,
-  Sparkles,
+  Terminal,
+  SearchCode,
   FileCheck,
   Network,
   RefreshCw,
@@ -71,114 +72,44 @@ function score(text: string, q: string) {
   }
   return 300 - cost;
 }
-export function paletteItems(m: AppModel) {
-  const desktop = isTauri() && !isDemoPath(m.rootPath);
-  const items: Item[] = [];
-  function add(
-    title: string,
-    node: IconNode,
-    action: AppMessage,
-    section = 'Action',
-    hint = '',
-    shortcut = false
-  ) {
-    items.push({ title, node, action, section, hint, shortcut });
-  }
-  if (desktop)
-    add(
-      'Open repository',
-      FolderOpen,
-      M.OpenFolder(),
-      'Tools',
-      modKey('O'),
-      true
-    );
-  if (!m.rootPath && !desktop)
-    add('Try sample comparison', Layers, M.LoadDemoWorkspace());
-  if (m.rootPath) {
-    if (!isDemoPath(m.rootPath) && canRunTask(m)) {
-      const run = taskAction(m);
-      add(
-        run.label,
-        WandSparkles,
-        run.message,
-        'Current task',
-        modKey('↵'),
-        true
-      );
+const aliases = new Map([
+  ['Compare', 'arena patch arena wizard duel'],
+  ['Task', 'workspace compose'],
+  ['Dependency map', 'repo constellation gravity ghosts'],
+  ['Repository signals', 'repo tarot reading arcana'],
+  ['Find relevant files', 'auto-cast context auto-summon'],
+  ['Dependencies', 'summon deps'],
+  ['EvoKit records', 'evokit grimoire'],
+  ['Set up agents', 'acp providers'],
+  ['Review', 'risk-first review'],
+  ['Toggle sounds', 'toggle sfx'],
+  ['Fix a bug', 'bug exorcism'],
+  ['Refactor', 'refactor scalpel'],
+  ['Add tests', 'test forge'],
+  ['Optimize performance', 'sota alchemy'],
+  ['Review architecture', 'architecture roast'],
+  ['Explain code flow', 'codebase lore'],
+]);
+type Ranked = { item: Item; rank: number };
+let cache:
+  | {
+      query: string;
+      files: AppModel['files'];
+      selected: AppModel['selectedFilePaths'];
+      root: string;
+      ranked: Ranked[];
     }
-    add('Find relevant files', Sparkles, M.AutoCastContext());
-    add('Dependencies', Network, M.SummonDeps());
-    add('Workspace', Layers, M.SetView({ view: 'workspace' }), 'View');
-    add(
-      'Repo Constellation',
-      Orbit,
-      M.SetView({ view: 'constellation' }),
-      'View'
-    );
-    add(
-      'Repo Tarot Reading',
-      GalleryVerticalEnd,
-      M.SetView({ view: 'tarot' }),
-      'View'
-    );
-    if (m.submittedComparison || m.preparingComparison)
-      add('Compare', Swords, M.SetView({ view: 'arena' }), 'View');
-    if (m.review)
-      add(
-        'Risk-first review',
-        FileCheck,
-        M.SetView({ view: 'review' }),
-        'View'
-      );
-    if (desktop) add('Set up agents', Cpu, M.OpenModal({ modal: 'acp' }));
-    add('Open EvoKit Grimoire', BookOpen, M.OpenModal({ modal: 'evo' }));
-  }
-  add(
-    'Toggle ' + (m.dark ? 'light' : 'dark') + ' mode',
-    MoonStar,
-    M.ToggleDark(),
-    'Theme'
-  );
-  for (const theme of themes)
-    add(
-      'Switch theme to ' + titleCase(theme),
-      Palette,
-      M.SetTheme({ theme }),
-      'Theme'
-    );
-
-  add('Toggle SFX', AudioLines, M.ToggleSfx());
-  add('Settings', Settings2, M.OpenModal({ modal: 'settings' }));
-  if (desktop && m.rootPath) add('Refresh files', RefreshCw, M.RefreshFiles());
-  if (m.rootPath)
-    for (const spell of ARCANE_SPELLBOOK)
-      add(spell.title, BookOpen, M.ApplySpell({ id: spell.id }), 'Spellbook');
-  if (desktop)
-    for (const agent of allAgents(m).filter(a => a.available)) {
-      add('Probe ' + agent.name, Cpu, M.ProbeAcp({ id: agent.id }), 'ACP');
-      add('Use ' + agent.name, Cpu, M.SelectAgent({ id: agent.id }), 'ACP');
-    }
-  if (desktop)
-    for (const option of getProbe(m)?.models ?? [])
-      add(
-        option.name,
-        Cpu,
-        M.SelectModel({ id: option.id }),
-        'Model',
-        option.id
-      );
-  if (desktop)
-    for (const rootPath of m.recentProjects)
-      add(rootPath, FolderOpen, M.OpenProject({ rootPath }), 'Recent');
-  const q = m.paletteQuery.toLowerCase().trim();
-  const filesOnly = q.startsWith('/');
-  const query = filesOnly ? q.slice(1).trim() : q;
-  const ranked = filesOnly
-    ? []
-    : items
-        .map(item => ({ item, rank: score(item.title, query) }))
-        .filter(x => Number.isFinite(x.rank));
+  | undefined;
+function rankFiles(m: AppModel, query: string) {
+  if (
+    cache &&
+    cache.query === query &&
+    cache.root === m.rootPath &&
+    cache.files === m.files &&
+    cache.selected === m.selectedFilePaths
+  )
+    return cache.ranked;
+  const ranked: Ranked[] = [];
   const chosen = new Set(m.selectedFilePaths);
   for (const path of m.files) {
     const title = relative(m, path);
@@ -206,11 +137,189 @@ export function paletteItems(m: AppModel) {
     );
     if (!query && ranked.length >= 120) break;
   }
+
+  const matches = ranked.sort((a, b) => b.rank - a.rank).slice(0, 120);
+  cache = {
+    query,
+    root: m.rootPath,
+    files: m.files,
+    selected: m.selectedFilePaths,
+    ranked: matches,
+  };
+  return matches;
+}
+export function paletteItems(m: AppModel) {
+  const desktop = isTauri() && !isDemoPath(m.rootPath);
+  const items: Item[] = [];
+  function add(
+    title: string,
+    node: IconNode,
+    action: AppMessage,
+    section = 'Action',
+    hint = '',
+    shortcut = false
+  ) {
+    items.push({ title, node, action, section, hint, shortcut });
+  }
+  if (desktop)
+    add(
+      'Open repository',
+      FolderOpen,
+      M.OpenFolder(),
+      'Tools',
+      modKey('O'),
+      true
+    );
+  if (!m.rootPath && !desktop)
+    add('Try sample comparison', Layers, M.LoadDemoWorkspace());
+  if (m.rootPath) {
+    if (!isDemoPath(m.rootPath) && canRunTask(m)) {
+      const run = taskAction(m);
+      add(run.label, Play, run.message, 'Current task', modKey('↵'), true);
+    }
+    add('Find relevant files', SearchCode, M.AutoCastContext());
+    add('Dependencies', Network, M.SummonDeps());
+    add('Task', Layers, M.SetView({ view: 'workspace' }), 'View');
+    add('Dependency map', Orbit, M.SetView({ view: 'constellation' }), 'View');
+    add(
+      'Repository signals',
+      GalleryVerticalEnd,
+      M.SetView({ view: 'tarot' }),
+      'View'
+    );
+    if (m.submittedComparison || m.preparingComparison)
+      add('Compare', Columns2, M.SetView({ view: 'arena' }), 'View');
+    if (m.review)
+      add('Review', FileCheck, M.SetView({ view: 'review' }), 'View');
+    if (desktop) add('Terminal', Terminal, M.OpenModal({ modal: 'terminal' }));
+    add('Prompt rules', BookOpen, M.OpenModal({ modal: 'meta' }));
+    if ((m.view === 'arena' && m.arenaComparePath) || m.view === 'review')
+      add(
+        'File details',
+        FileCode,
+        M.SetDrawer({ drawer: 'file' }),
+        'Current task'
+      );
+    if (m.view === 'arena')
+      add(
+        'Run details',
+        BookOpen,
+        M.SetDrawer({ drawer: 'run' }),
+        'Current task'
+      );
+    if (m.view === 'workspace' && !m.activeFilePath)
+      add('Preview', BookOpen, M.PreviewPrompt(), 'Current task');
+    for (const entry of m.promptHistory.slice(0, 5))
+      add(
+        entry.instructions,
+        BookOpen,
+        M.RestoreHistory({ id: entry.id }),
+        'Recent'
+      );
+    add('EvoKit records', BookOpen, M.OpenModal({ modal: 'evo' }));
+  }
+  add(
+    'Toggle ' + (m.dark ? 'light' : 'dark') + ' mode',
+    MoonStar,
+    M.ToggleDark(),
+    'Theme'
+  );
+  for (const theme of themes)
+    add(
+      'Switch theme to ' + titleCase(theme),
+      Palette,
+      M.SetTheme({ theme }),
+      'Theme'
+    );
+
+  add('Toggle sounds', AudioLines, M.ToggleSfx(), 'Tools');
+  if (desktop) add('Set up agents', Cpu, M.OpenModal({ modal: 'acp' }));
+  add('Settings', Settings2, M.OpenModal({ modal: 'settings' }), 'Tools');
+  if (desktop && m.rootPath) add('Refresh files', RefreshCw, M.RefreshFiles());
+  if (m.rootPath)
+    for (const spell of ARCANE_SPELLBOOK)
+      add(spell.title, BookOpen, M.ApplySpell({ id: spell.id }), 'Templates');
+  if (desktop)
+    for (const agent of allAgents(m).filter(a => a.available)) {
+      add('Probe ' + agent.name, Cpu, M.ProbeAcp({ id: agent.id }), 'ACP');
+      add('Use ' + agent.name, Cpu, M.SelectAgent({ id: agent.id }), 'ACP');
+    }
+  if (desktop)
+    for (const option of getProbe(m)?.models ?? [])
+      add(
+        option.name,
+        Cpu,
+        M.SelectModel({ id: option.id }),
+        'Model',
+        option.id
+      );
+  if (desktop)
+    for (const rootPath of m.recentProjects)
+      add(rootPath, FolderOpen, M.OpenProject({ rootPath }), 'Recent');
+  const q = m.paletteQuery.toLowerCase().trim();
+  const filesOnly = q.startsWith('/');
+  const query = filesOnly ? q.slice(1).trim() : q;
+  if (!q) {
+    const groups = ['Current task', 'Recent', 'Tools'];
+    return items
+      .map(x => ({
+        ...x,
+        section:
+          x.section === 'Recent'
+            ? 'Recent'
+            : ['View', 'Current task', 'Action'].includes(x.section)
+              ? 'Current task'
+              : 'Tools',
+      }))
+      .sort((a, b) => groups.indexOf(a.section) - groups.indexOf(b.section))
+      .slice(0, 120);
+  }
+  const ranked = filesOnly
+    ? []
+    : items
+        .map(item => ({
+          item,
+          rank: Math.max(
+            score(item.title, query),
+            score(
+              (item.section === 'Templates' ? 'spellbook ' : '') +
+                (aliases.get(item.title) ?? ''),
+              query
+            ) - 10
+          ),
+        }))
+        .filter(x => Number.isFinite(x.rank));
+  if (query || filesOnly) ranked.push(...rankFiles(m, query));
   const result = ranked
     .sort((a, b) => b.rank - a.rank)
     .slice(0, 120)
     .map(x => x.item);
   return result;
+}
+// Keep a queued click or Enter bound to the exact label and action that were shown.
+export function paletteChoice(
+  m: AppModel,
+  index: number,
+  item = paletteItems(m)[index]
+) {
+  const run =
+    item?.action._tag === 'RunAcpSingle' || item?.action._tag === 'RunAcpDuel';
+  const expected = JSON.stringify([
+    item?.title,
+    item?.action,
+    run
+      ? [
+          m.taskMode,
+          m.verifyCmd,
+          m.autoVerify,
+          m.maxTurns,
+          m.selectedAgentId,
+          m.selectedModelId,
+          m.contestants.map(c => [c.id, c.acpAgentId, c.acpModelId]),
+        ]
+      : null,
+  ]);
+  return M.ChoosePalette({ index, expected });
 }
 const Reveal = Mount.make('RevealCommand', {}, (node: HTMLElement) =>
   Effect.sync(() => {
@@ -236,7 +345,7 @@ export function CommandPalette(h: H, m: AppModel) {
             DialogPopup(h, d, {
               size: 'lg',
               class:
-                'p-0 gap-0 overflow-hidden max-w-[610px] duration-0 rw-palette',
+                'p-0 gap-0 overflow-hidden max-w-[608px] duration-0 rw-palette',
             }).children(
               DialogTitle(h, d, { class: 'sr-only' }).children(
                 'Command palette'
@@ -249,7 +358,7 @@ export function CommandPalette(h: H, m: AppModel) {
                       h,
                       m,
                       'paletteQuery',
-                      'Search actions, models, spells and files…'
+                      'Search commands, files and agents…'
                     )
                   )
                   .attrs({
@@ -290,21 +399,31 @@ export function CommandPalette(h: H, m: AppModel) {
                         title: item.hint || item.title,
                       })
                       .on('pointerenter', M.SelectPalette({ index }))
-                      .on('click', M.ChoosePalette({ index }));
-                    return (
-                      active ? option.onMount(Reveal({})) : option
-                    ).children(
-                      icon(h, item.node),
-                      h.span.class('grow truncate').children(item.title),
-                      item.hint &&
-                        (item.shortcut
-                          ? key(h, item.hint)
-                          : h.small
-                              .class('font-mono max-w-[140px] truncate')
-                              .children(item.hint)),
-                      h.small(item.section),
-                      active && icon(h, CornerDownLeft, 13)
-                    );
+                      .on('click', paletteChoice(m, index, item));
+                    const heading =
+                      !m.paletteQuery.trim() &&
+                      item.section !== items[index - 1]?.section;
+                    return h.div
+                      .class('rw-command-row')
+                      .children(
+                        heading &&
+                          h.div
+                            .class('rw-group-label')
+                            .attr('role', 'presentation')
+                            .children(item.section),
+                        (active ? option.onMount(Reveal({})) : option).children(
+                          icon(h, item.node),
+                          h.span.class('grow truncate').children(item.title),
+                          item.hint &&
+                            (item.shortcut
+                              ? key(h, item.hint)
+                              : h.small
+                                  .class('font-mono max-w-[140px] truncate')
+                                  .children(item.hint)),
+                          !!m.paletteQuery.trim() && h.small(item.section),
+                          active && icon(h, CornerDownLeft, 13)
+                        )
+                      );
                   })
                 ),
               h.div

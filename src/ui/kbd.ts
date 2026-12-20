@@ -3,10 +3,10 @@ import { cn } from '#lib/cn';
 
 const base =
   'inline-flex h-5 min-w-5 items-center justify-center gap-0.5 rounded-xs border border-border bg-muted px-1 ' +
-  'font-mono text-[11px] leading-none font-medium text-muted-foreground shadow-[inset_0_-1px_0_var(--border)] select-none';
+  'font-mono text-[12px] leading-none font-medium text-muted-foreground shadow-[inset_0_-1px_0_var(--border)] select-none';
 
 const sizes = {
-  sm: 'h-4.5 min-w-4.5 px-0.5 text-[10px]',
+  sm: 'h-4.5 min-w-4.5 px-0.5 text-[12px]',
   default: '',
   lg: 'h-6 min-w-6 px-1.5 text-xs',
 } as const;

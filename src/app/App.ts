@@ -23,7 +23,7 @@ import { ConstellationView } from './components/ConstellationView';
 import { TarotView } from './components/TarotView';
 import { PatchArenaView } from './components/PatchArenaView';
 import { DiffReviewView } from './components/DiffReviewView';
-import { CommandPalette } from './components/CommandPalette';
+import { CommandPalette, paletteChoice } from './components/CommandPalette';
 import { Modals } from './components/Modals';
 
 function canvas(h: H, m: AppModel) {
@@ -90,7 +90,7 @@ export function shortcuts(m: AppModel) {
             },
             {
               key: 'Enter',
-              message: M.ChoosePalette({ index: m.paletteIndex }),
+              message: paletteChoice(m, m.paletteIndex),
               ...inside,
             },
           ]
@@ -99,49 +99,72 @@ export function shortcuts(m: AppModel) {
     { capture: true }
   );
 }
+type ReviewKey = Pick<
+  HtmlSubscription.GlobalPayload<Html.KeyPayload>,
+  | 'key'
+  | 'composing'
+  | 'repeat'
+  | 'editable'
+  | 'defaultPrevented'
+  | 'modal'
+  | 'ctrl'
+  | 'alt'
+  | 'meta'
+  | 'shift'
+>;
+export function reviewShortcut(
+  m: AppModel,
+  e: ReviewKey,
+  target: { closest: (selector: string) => unknown } | null
+) {
+  if (
+    m.view !== 'review' ||
+    m.reviewBusy ||
+    !m.review ||
+    m.modal ||
+    m.menu ||
+    m.drawer ||
+    m.confirmation ||
+    !m.letterShortcutsEnabled ||
+    e.composing ||
+    e.defaultPrevented ||
+    e.editable ||
+    e.modal ||
+    e.ctrl ||
+    e.alt ||
+    e.meta ||
+    e.shift
+  )
+    return;
+  if (
+    !target?.closest('.rw-review') ||
+    target.closest(
+      '.monaco-editor,.find-widget,input,textarea,select,[contenteditable=true],[role=dialog]'
+    )
+  )
+    return;
+  if (e.key === 'j' || e.key === 'k')
+    return M.StepReviewChange({ delta: e.key === 'j' ? 1 : -1 });
+  if (e.repeat) return;
+  if (e.key === 'd') return M.ToggleDiff();
+  const change = m.review.changes.find(c => c.id === m.review!.activeId);
+  if (
+    e.key === 'a' &&
+    change &&
+    (change.status === 'pending' || change.status === 'error')
+  )
+    return M.ApplyChange({ id: change.id });
+  if (e.key === 'r' && change?.status === 'applied')
+    return M.RevertChange({ id: change.id });
+}
 function reviewKeys(m: AppModel) {
-  return HtmlSubscription.onDocument('keydown', e => {
-    if (
-      m.reviewBusy ||
-      !m.review ||
-      m.modal ||
-      m.menu ||
-      m.drawer ||
-      m.confirmation ||
-      !m.letterShortcutsEnabled ||
-      e.composing ||
-      e.defaultPrevented ||
-      e.editable ||
-      e.modal ||
-      e.ctrl ||
-      e.alt ||
-      e.meta ||
-      e.shift
+  return HtmlSubscription.onDocument('keydown', e =>
+    reviewShortcut(
+      m,
+      e,
+      typeof document === 'undefined' ? null : document.activeElement
     )
-      return;
-    const target =
-      typeof document === 'undefined' ? null : document.activeElement;
-    if (
-      !target?.closest('.rw-review') ||
-      target.closest(
-        '.monaco-editor,.find-widget,input,textarea,select,[contenteditable=true],[role=dialog]'
-      )
-    )
-      return;
-    if (e.key === 'j' || e.key === 'k')
-      return M.StepReviewChange({ delta: e.key === 'j' ? 1 : -1 });
-    if (e.repeat) return;
-    if (e.key === 'd') return M.ToggleDiff();
-    const change = m.review.changes.find(c => c.id === m.review!.activeId);
-    if (
-      e.key === 'a' &&
-      change &&
-      (change.status === 'pending' || change.status === 'error')
-    )
-      return M.ApplyChange({ id: change.id });
-    if (e.key === 'r' && change?.status === 'applied')
-      return M.RevertChange({ id: change.id });
-  });
+  );
 }
 function closeFileEscape(m: AppModel) {
   return HtmlSubscription.onDocument('keydown', e => {

@@ -14,7 +14,7 @@ import {
 } from '../services/reviewService';
 import * as api from '../services/tauriApi';
 import { FocusCurrent } from './components/ChangeNavigator';
-import { App, Observatory } from './App';
+import { App, Observatory, reviewShortcut } from './App';
 import { M, type AppModel } from './types';
 import {
   initialModel,
@@ -26,7 +26,7 @@ import {
 } from './state/domain';
 import { transition } from './state/AppStore';
 import { liveTurn } from './state/acp';
-import { paletteItems } from './components/CommandPalette';
+import { paletteChoice, paletteItems } from './components/CommandPalette';
 import type {
   AcpDiscoveredAgent,
   AcpProbeResult,
@@ -418,7 +418,7 @@ describe('Arena review preconditions', () => {
   });
 });
 
-describe('Arena verdicts', () => {
+describe('Match details', () => {
   function patch(
     strategy: MatchStrategy,
     confidence: number,
@@ -464,6 +464,10 @@ describe('Arena verdicts', () => {
             curseLevel: 'cursed',
             suspiciousLines: [],
           },
+        });
+        analyzed.operations.forEach(op => {
+          if ('matchInfo' in op && op.matchInfo)
+            op.matchInfo.warnings.push('Inspect offset');
         });
         for (const arcaneQuipsEnabled of [false, true]) {
           const inspection = yield* HtmlScene.make(Observatory, {});
@@ -513,6 +517,7 @@ describe('Arena verdicts', () => {
               /Fuzzy.*1 hunk.*ab12cd34ef56ab78.*Line surprisal · z 2\.35/
             );
           inspection.expect(Locator.text('Cursed')).toHaveCount(0);
+          inspection.expect(Locator.text('Inspect offset')).toHaveCount(1);
         }
       })
   );
@@ -583,11 +588,11 @@ describe('Observatory', () => {
       scene
         .subscription(key, chunk('one', 1))
         .expect(drawer)
-        .toHaveText(/1s · 3 chars · 1 line · 4 thought chars/);
+        .toHaveText(/1s · 3 chars · 1 line · 4 agent note chars/);
       scene
         .subscription(key, chunk('one\ntwo\nthree', 2))
         .expect(drawer)
-        .toHaveText(/2s · 13 chars · 3 lines · 4 thought chars/);
+        .toHaveText(/2s · 13 chars · 3 lines · 4 agent note chars/);
     })
   );
 
@@ -651,50 +656,48 @@ describe('Observatory', () => {
           .toHaveCount(2);
       })
   );
-  it.effect(
-    'renders the staggered Tarot articles with inline score explanations',
-    () =>
-      Effect.gen(function* () {
-        const scene = yield* HtmlScene.make(Observatory, {});
-        const nodes = ['a.ts', 'b.ts', 'c.ts'].map(name => ({
-          id: name,
-          name,
-          path: '/repo/' + name,
-          relativePath: name,
-          group: 'src',
-          language: 'typescript',
-          tokens: 10,
-          fanIn: 0,
-          fanOut: 0,
-          x: 0,
-          y: 0,
-          archetype: 'hermit',
-        }));
-        scene.given({
-          ...initialModel(),
-          rootPath: '/repo',
-          view: 'tarot',
-          constellation: {
-            nodes,
-            edges: [],
-            totalFiles: 3,
-            totalEdges: 0,
-            totalTokens: 30,
-            mostHauntedFanIn: 0,
-            biggestWhaleTokens: 10,
-            hermitCount: 3,
-          },
-        });
-        const cards = Locator.and(
-          Locator.tag('article'),
-          Locator.className('rw-arcana')
-        );
-        scene.expect(cards).toHaveCount(3);
-        scene
-          .expect(Locator.inside(cards, Locator.className('rw-score-basis')))
-          .toHaveCount(2);
-        scene.click('Shuffle Spread').expect(cards).toHaveCount(3);
-      })
+  it.effect('renders three repository signals with metric explanations', () =>
+    Effect.gen(function* () {
+      const scene = yield* HtmlScene.make(Observatory, {});
+      const nodes = ['a.ts', 'b.ts', 'c.ts'].map(name => ({
+        id: name,
+        name,
+        path: '/repo/' + name,
+        relativePath: name,
+        group: 'src',
+        language: 'typescript',
+        tokens: 10,
+        fanIn: 0,
+        fanOut: 0,
+        x: 0,
+        y: 0,
+        archetype: 'hermit',
+      }));
+      scene.given({
+        ...initialModel(),
+        rootPath: '/repo',
+        view: 'tarot',
+        constellation: {
+          nodes,
+          edges: [],
+          totalFiles: 3,
+          totalEdges: 0,
+          totalTokens: 30,
+          mostHauntedFanIn: 0,
+          biggestWhaleTokens: 10,
+          hermitCount: 3,
+        },
+      });
+      const cards = Locator.and(
+        Locator.tag('article'),
+        Locator.className('rw-signal')
+      );
+      scene.expect(cards).toHaveCount(3);
+      scene
+        .expect(Locator.inside(cards, Locator.className('rw-signal-basis')))
+        .toHaveCount(3);
+      scene.click('Show other files').expect(cards).toHaveCount(3);
+    })
   );
   it.effect(
     'opens the real palette from a focused field and dismisses with Escape',
@@ -702,7 +705,7 @@ describe('Observatory', () => {
       Effect.gen(function* () {
         const play = yield* HtmlPlay.make(App, {});
         const palette = HtmlLocator.role('combobox', {
-          name: 'Search actions, models, spells and files…',
+          name: 'Search commands, files and agents…',
         });
         yield* play.click(
           HtmlLocator.role('button', { name: 'Try sample comparison' })
@@ -1200,7 +1203,10 @@ describe('Closed-loop harness', () => {
       scene
         .expect(Locator.text('Context will be selected automatically'))
         .toHaveCount(1);
-      scene.expect(Locator.className('rw-cauldron')).toHaveCount(0);
+      scene.expect(Locator.className('rw-context')).toHaveCount(0);
+      scene
+        .expect(Locator.className('rw-automatic'))
+        .toHaveText(/saved for manual runs/);
       scene
         .expect(
           Locator.and(
@@ -1252,7 +1258,9 @@ describe('Closed-loop harness', () => {
       scene.expect(Locator.className('rw-rail-repair')).toHaveCount(1);
       scene
         .expect(Locator.className('rw-harness-metrics'))
-        .toHaveText(/5 files \(2 skel\) · 4\.2k tok · −3\.4k skel · Turn 2\/2/);
+        .toHaveText(
+          /5 files \(2 outlines\) · 4\.2k prompt tokens · 3\.4k tokens saved by outlines · Turn 2\/2/
+        );
       scene
         .expect(Locator.className('rw-harness-diagnostic'))
         .toHaveText(/expected 2, got 3/);
@@ -1329,6 +1337,12 @@ describe('Closed-loop harness', () => {
           .expectMount(FocusCurrent({}))
           .expect(badge('verified'))
           .toHaveText(/^Candidate passed pnpm test$/);
+        scene
+          .click('Details')
+          .expect(Locator.className('rw-details-body'))
+          .toHaveText(
+            /840ms · 1 turn.*4200 prompt tokens · 3400 tokens saved by outlines/
+          );
         // Each review mounts Monaco, so the failed case gets its own scene.
         const failed = yield* HtmlScene.make(Observatory, {});
         failed
@@ -1517,7 +1531,9 @@ describe('UX Craft, State Reliability & Demo Mode', () => {
         base,
         M.CastTarot({ path: '/repo/a.ts', instructions: 'Audit', mode: 'qa' })
       );
-      assert.strictEqual(res.toasts.length, 1);
+      assert.deepEqual(res.toasts, [
+        { title: 'File added to your task', type: 'success' },
+      ]);
       const play = yield* HtmlPlay.make(App, {});
       yield* play.expect(HtmlLocator.role('main')).toExist();
     }).pipe(Effect.provide(TestHost.layer()))
@@ -1693,7 +1709,7 @@ describe('UX Craft, State Reliability & Demo Mode', () => {
   });
 
   it.effect(
-    'exposes ARIA semantics on partial folders, Constellation stars, and Tarot meters',
+    'exposes partial folders, dependency map controls and defined signal meters',
     () =>
       Effect.gen(function* () {
         const { createDemoWorkspacePatch } = yield* Effect.promise(
@@ -1715,14 +1731,14 @@ describe('UX Craft, State Reliability & Demo Mode', () => {
           .expect(
             Locator.and(
               Locator.attr('role', 'group'),
-              Locator.attr('aria-label', 'Repository Constellation')
+              Locator.attr('aria-label', 'Dependency map')
             )
           )
           .toHaveCount(1);
         constellation
           .expect(
             Locator.and(
-              Locator.className('rw-star'),
+              Locator.className('rw-node'),
               Locator.attr('role', 'button'),
               Locator.attr('tabindex', '0')
             )
@@ -1733,7 +1749,7 @@ describe('UX Craft, State Reliability & Demo Mode', () => {
         tarot
           .given({ ...demoModel, view: 'tarot' })
           .expect(Locator.attr('role', 'meter'))
-          .toHaveCount(3);
+          .toHaveCount(2);
       })
   );
 
@@ -1858,5 +1874,528 @@ describe('UX Craft, State Reliability & Demo Mode', () => {
       [20, 20, 20]
     );
     assert.isEmpty(transition(ready, M.StartReviewFromOps()).jobs);
+  });
+});
+
+describe('Task, Compare and Review interactions', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+  async function sample(view: AppModel['view'] = 'arena') {
+    const { createDemoWorkspacePatch } = await import('#lib/demo_workspace');
+    return transition(
+      initialModel(),
+      M.DemoWorkspaceLoaded({ patch: createDemoWorkspacePatch({ view }) })
+    ).model;
+  }
+  async function complete(m: AppModel, message: typeof M.Type) {
+    const next = transition(m, message);
+    const job = next.jobs[0];
+    if (job?._tag !== 'Effect')
+      throw Error('Expected an effect for ' + message._tag);
+    const result = await Effect.runPromise(job.effect);
+    if (!Schema.is(M)(result)) throw Error('Expected an application message');
+    return transition(next.model, result);
+  }
+
+  it.effect(
+    'opens a standalone browser launch screen and shows the failed repository with Retry',
+    () =>
+      Effect.gen(function* () {
+        const scene = yield* HtmlScene.make(Observatory, {});
+        scene
+          .given(initialModel())
+          .expect(Locator.text('Try sample comparison'))
+          .toHaveCount(1)
+          .expect(Locator.className('rw-composer'))
+          .toHaveCount(0)
+          .expect(Locator.className('rw-explorer'))
+          .toHaveCount(0)
+          .expect(Locator.text('Open repository'))
+          .toHaveCount(0);
+        scene
+          .given({
+            ...initialModel(),
+            openingPath: '/tmp/example',
+            loading: true,
+          })
+          .expect(Locator.text('Opening example…'))
+          .toHaveCount(1);
+        scene
+          .given({ ...initialModel(), openError: 'Permission denied' })
+          .expect(Locator.text('Permission denied'))
+          .toHaveCount(1)
+          .expect(Locator.text('Retry'))
+          .toHaveCount(1);
+      })
+  );
+
+  it.effect(
+    'chooses A, B and the shared retry file, then simulates apply and revert without native IPC',
+    () =>
+      Effect.gen(function* () {
+        yield* Effect.promise(() => import('#lib/demo_workspace'));
+        const ipc = vi.spyOn(api, 'hasTauriIpc');
+        const write = vi.spyOn(api, 'writeFileContent');
+        const backup = vi.spyOn(api, 'backupFiles');
+        const play = yield* HtmlPlay.make(App, {});
+        const button = (name: string) => HtmlLocator.role('button', { name });
+        const tick = () =>
+          Effect.promise(
+            () => new Promise<void>(resolve => setTimeout(resolve, 20))
+          );
+        yield* play.click(button('Try sample comparison'));
+        yield* tick();
+        ipc.mockClear();
+        yield* play.click(button('Use A'));
+        yield* play.click(
+          button('test/deliver.test.js · Different · Unchosen')
+        );
+        yield* play.click(button('Use B'));
+        yield* play.click(button('src/retry.js · Identical · Unchosen'));
+        yield* play.click(button('Use shared version'));
+        yield* play.click(button('Review 3 files'));
+        yield* tick();
+        yield* play.expect(button('Simulate apply')).toExist();
+        yield* play.click(button('Simulate apply'));
+        yield* tick();
+        yield* play.click(button('Task'));
+        yield* play.click(button('Resume review'));
+        yield* play.click(button('src/deliver.js · A · Applied'));
+        yield* play.click(button('Simulate revert'));
+        yield* tick();
+        yield* play.expect(button('Simulate apply')).toExist();
+        yield* play.click(button('Finish review…'));
+        yield* play.click(button('Continue review'));
+        yield* play.expect(button('Simulate apply')).toExist();
+        expect(ipc).not.toHaveBeenCalled();
+        expect(write).not.toHaveBeenCalled();
+        expect(backup).not.toHaveBeenCalled();
+      }).pipe(Effect.provide(TestHost.layer()))
+  );
+
+  it('blocks repeated writes, composition, editing, unrelated focus and every overlay', async () => {
+    const model = await sample('review');
+    const focus = { closest: (s: string) => s === '.rw-review' };
+    const press = {
+      key: 'a',
+      repeat: false,
+      composing: false,
+      ctrl: false,
+      shift: false,
+      alt: false,
+      meta: false,
+      editable: false,
+      defaultPrevented: false,
+      modal: false,
+    };
+    expect(reviewShortcut(model, press, focus)).toEqual(
+      M.ApplyChange({ id: model.review!.activeId })
+    );
+    for (const event of [
+      { repeat: true },
+      { composing: true },
+      { editable: true },
+      { defaultPrevented: true },
+      { modal: true },
+      { ctrl: true },
+      { shift: true },
+      { alt: true },
+      { meta: true },
+    ])
+      expect(
+        reviewShortcut(model, { ...press, ...event }, focus)
+      ).toBeUndefined();
+    for (const patch of [
+      { reviewBusy: true },
+      { letterShortcutsEnabled: false },
+      { modal: 'palette' },
+      { menu: 'actions' },
+      { drawer: 'file' },
+      { confirmation: { _tag: 'Finish' } },
+      { view: 'workspace' },
+    ] as const)
+      expect(
+        reviewShortcut({ ...model, ...patch }, press, focus)
+      ).toBeUndefined();
+    for (const selector of [
+      '.find-widget',
+      'input',
+      'textarea',
+      'select',
+      '.monaco-editor',
+      '[role=dialog]',
+    ])
+      expect(
+        reviewShortcut(model, press, {
+          closest: s => s === '.rw-review' || s.includes(selector),
+        })
+      ).toBeUndefined();
+    expect(reviewShortcut(model, press, null)).toBeUndefined();
+    for (const key of ['j', 'k'])
+      expect(
+        reviewShortcut(model, { ...press, key, repeat: true }, focus)
+      ).toEqual(M.StepReviewChange({ delta: key === 'j' ? 1 : -1 }));
+    expect(reviewShortcut(model, { ...press, key: 'd' }, focus)).toEqual(
+      M.ToggleDiff()
+    );
+    const applied = await complete(
+      model,
+      M.ApplyChange({ id: model.review!.activeId })
+    );
+    const back = transition(
+      applied.model,
+      M.SelectChange({ id: model.review!.activeId })
+    ).model;
+    expect(reviewShortcut(back, { ...press, key: 'r' }, focus)).toEqual(
+      M.RevertChange({ id: model.review!.activeId })
+    );
+    expect(
+      reviewShortcut(back, { ...press, key: 'r', repeat: true }, focus)
+    ).toBeUndefined();
+  });
+
+  it('dispatches only the current labeled task action and retains manual context when Compare is selected', () => {
+    const active = startTurn('duel');
+    const m: AppModel = {
+      ...active,
+      view: 'workspace',
+      runs: [],
+      submittedComparison: null,
+      verifyCmd: 'pnpm test',
+      autoVerify: true,
+      context: [
+        {
+          path: 'source.ts',
+          tokens: 1,
+          originalTokens: 1,
+          isSkeleton: false,
+          content: 'manual source',
+        },
+      ],
+    };
+    const primary = (model: AppModel) =>
+      paletteItems(model).filter(x => x.action._tag.startsWith('RunAcp'));
+    expect(primary(m).map(i => i.title)).toEqual(['Run 2 agents']);
+    const choice = paletteChoice(
+      m,
+      paletteItems(m).findIndex(i => i.title === 'Run 2 agents')
+    );
+    const chosen = transition({ ...m, modal: 'palette' }, choice);
+    expect(chosen.model.preparing).toBe('duel');
+    expect(chosen.jobs.map(j => j.name)).toEqual(['RunAcpDuel']);
+    expect(chosen.jobs[0]).toMatchObject({
+      args: { input: { files: m.context } },
+    });
+    const single = transition(m, M.SetTaskMode({ mode: 'single' })).model;
+    expect(primary(single).map(i => i.title)).toEqual(['Run & Verify']);
+    expect(
+      transition({ ...single, modal: 'palette' }, choice).jobs
+    ).toHaveLength(0);
+    const unarmed = { ...single, autoVerify: false };
+    const stale = paletteChoice(
+      unarmed,
+      paletteItems(unarmed).findIndex(i => i.title === 'Generate patch')
+    );
+    expect(
+      transition({ ...single, modal: 'palette' }, stale).jobs
+    ).toHaveLength(0);
+    expect(primary({ ...single, autoVerify: false }).map(i => i.title)).toEqual(
+      ['Generate patch']
+    );
+    expect(
+      primary(transition(single, M.SetTaskMode({ mode: 'ask' })).model).map(
+        i => i.title
+      )
+    ).toEqual(['Ask agent']);
+    for (const view of ['review', 'arena', 'constellation', 'tarot'] as const)
+      expect(primary({ ...m, view })).toEqual([]);
+    expect(primary({ ...m, probes: [] })).toEqual([]);
+    expect(primary({ ...m, activeFilePath: 'source.ts' })).toEqual([]);
+    expect(
+      paletteItems({ ...m, paletteQuery: 'spellbook' }).filter(
+        x => x.section === 'Templates'
+      )
+    ).toHaveLength(6);
+  });
+
+  it('discloses excluded paths, acknowledges bulk actions and preserves review identity across navigation', async () => {
+    const m = await sample();
+    expect(transition(m, M.StartReviewFromOps()).jobs).toEqual([]);
+    const prompt = transition(m, M.PickAll({ id: 'B' })).model;
+    expect(prompt.submittedComparison?.selectedWinners).toEqual([]);
+    const all = transition(prompt, M.Confirm()).model;
+    expect(all.submittedComparison?.selectedWinners).toHaveLength(3);
+    const some = transition(m, M.IncludeIdentical()).model;
+    const partial = transition(some, M.StartReviewFromOps()).model;
+    expect(partial.confirmation?._tag).toBe('ReviewSelection');
+    const ready = (await complete(partial, M.Confirm())).model;
+    expect(ready.review?.changes).toHaveLength(1);
+    const away = transition(ready, M.SetView({ view: 'arena' })).model;
+    expect(transition(away, M.StartReviewFromOps()).jobs).toEqual([]);
+    expect(transition(away, M.IncludeIdentical()).model.review).toBe(
+      ready.review
+    );
+    expect(transition(away, M.SetView({ view: 'review' })).model.review).toBe(
+      ready.review
+    );
+  });
+
+  it('recovers a partial batch, preserves failed reverts and retries failed backup cleanup', async () => {
+    const m = await sample('review'),
+      s = m.review!;
+    const native: AppModel = {
+      ...m,
+      rootPath: '/repo',
+      review: { ...s, backupId: 'real-backup' },
+    };
+    const originals = new Map(s.originals),
+      paths = s.changes.map(
+        c => '/repo/' + ('filePath' in c.operation ? c.operation.filePath : '')
+      );
+    const files = new Map(
+      paths.map((p, i) => [p, originals.get(s.changes[i].id)!])
+    );
+    vi.spyOn(api, 'hasTauriIpc').mockReturnValue(true);
+    vi.spyOn(api, 'readFileContent').mockImplementation(
+      async p => files.get(p)!
+    );
+    let fail = true;
+    vi.spyOn(api, 'writeFileContent').mockImplementation(async (p, text) => {
+      if (p === paths[1] && fail) throw Error('Blocked write');
+      files.set(p, text);
+    });
+    const restore = vi.spyOn(api, 'revertFileFromBackup').mockResolvedValue();
+    const cleanup = vi
+      .spyOn(api, 'deleteBackup')
+      .mockRejectedValueOnce(Error('Busy backup'))
+      .mockResolvedValue();
+    const batch = await complete(
+      transition(native, M.ApplyAllChanges()).model,
+      M.Confirm()
+    );
+    expect(batch.model.review?.changes.map(c => c.status)).toEqual([
+      'applied',
+      'error',
+      'pending',
+    ]);
+    expect(batch.model.review?.activeId).toBe(s.changes[1].id);
+    expect(batch.toasts).toEqual([{ title: 'Blocked write', type: 'error' }]);
+    fail = false;
+    const fixed = await complete(
+      batch.model,
+      M.ApplyChange({ id: s.changes[1].id })
+    );
+    const revert = M.RevertChange({ id: s.changes[0].id });
+    restore.mockRejectedValueOnce(Error('Busy file'));
+    const failed = await complete(fixed.model, revert);
+    expect(failed.model.review?.changes[0].status).toBe('applied');
+    expect(failed.model.review?.errorChangeId).toBe(s.changes[0].id);
+    const reverted = await complete(failed.model, revert);
+    expect(reverted.model.review?.changes[0].status).toBe('pending');
+    const finish = (model: AppModel) =>
+      complete(transition(model, M.FinishReview()).model, M.Confirm());
+    const blocked = await finish(reverted.model);
+    expect(blocked.model.review).toBe(reverted.model.review);
+    expect(blocked.model.reviewError).toContain('Busy backup');
+    const done = await finish(blocked.model);
+    expect(done.model.review).toBeNull();
+    expect(transition(done.model, M.FinishReview()).jobs).toHaveLength(0);
+    expect(cleanup).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps legacy comparison aliases and rejects filenames without proposals', async () => {
+    const { createDemoWorkspacePatch, parseDemoUrlParams } = await import(
+      '#lib/demo_workspace'
+    );
+    for (const [path, target] of [
+      ['src/app/state/turns.ts', 'test/deliver.test.js'],
+      ['src-tauri/src/harness.rs', 'src/deliver.js'],
+      ['package.json', 'src/deliver.js'],
+      ['toString', 'src/deliver.js'],
+    ])
+      expect(
+        createDemoWorkspacePatch(
+          parseDemoUrlParams('?demo=1&view=arena&compare=' + path)
+        ).arenaComparePath
+      ).toBe(target);
+  });
+
+  it('exports escaped signal evidence and omits an unmeasured age', async () => {
+    const m = await sample('tarot');
+    const { deal } = await import('./components/TarotView');
+    const { buildTarotPosterSvg } = await import('#lib/poster_export');
+    const data = deal(m, m.constellation!)!;
+    expect(data.cards[0].card.title).toBe('High fan-out');
+    expect(data.cards[2].percent).toBeNull();
+    const svg = buildTarotPosterSvg({ ...data.poster, repoName: '<a & b>' });
+    expect(svg).toContain('width="1200" height="720"');
+    expect(svg).toContain('&lt;a &amp; b&gt;');
+    expect(svg).not.toMatch(/Tarot|Arcana|100\/100/);
+    for (const c of data.cards)
+      expect(svg).toContain('<title>' + c.card.targetPath + '</title>');
+  });
+
+  it.effect(
+    'confirms replacement of a signal task and preserves the draft after cancel',
+    () =>
+      Effect.gen(function* () {
+        const scene = yield* HtmlScene.make(Observatory, {});
+        const initial = yield* Effect.promise(() => sample('tarot'));
+        scene
+          .given(initial)
+          .click('Prepare question')
+          .expect(Locator.text('Replace task instructions?'))
+          .toHaveCount(1)
+          .click('Cancel');
+        scene
+          .expect(Locator.text('Replace task instructions?'))
+          .toHaveCount(0)
+          .click('Back to task')
+          .expectMount(FocusCurrent({}))
+          .expect(Locator.attr('id', 'instructions'))
+          .toHaveValue(initial.instructions);
+        const next = transition(initial, M.ShuffleTarot()).model;
+        const { deal } = yield* Effect.promise(
+          () => import('./components/TarotView')
+        );
+        assert.notDeepEqual(
+          deal(initial, initial.constellation!)?.poster.cards,
+          deal(next, next.constellation!)?.poster.cards
+        );
+      })
+  );
+
+  it('does not call Git when previewing saved prompt rules in the sample', async () => {
+    const model = await sample('workspace');
+    const git = vi.spyOn(api, 'getGitDiff');
+    const preview = await complete(
+      {
+        ...model,
+        enabledMetaPromptIds: ['git'],
+        metaPrompts: [
+          {
+            id: 'git',
+            name: 'Git diff',
+            mode: 'edit',
+            promptType: 'magic',
+            magicType: 'git-diff',
+            gitDiffConfig: { type: 'staged', hash: null },
+            content: '{GIT_DIFF_CONTENT}',
+          },
+        ],
+      },
+      M.PreviewPrompt()
+    );
+    expect(preview.model.modal).toBe('preview');
+    expect(preview.model.preview).toContain(model.instructions);
+    expect(git).not.toHaveBeenCalled();
+  });
+
+  it('keeps context and templates ready when Run & Verify packs its own files', () => {
+    const base = startTurn('single');
+    const manual = {
+      ...base,
+      runs: [],
+      modal: null,
+      taskMode: 'single' as const,
+      verifyCmd: 'node --test',
+      contextPending: true,
+      context: [
+        {
+          path: 'x',
+          content: 'MANUAL',
+          tokens: 3,
+          originalTokens: 3,
+          isSkeleton: false,
+        },
+      ],
+    };
+    const next = transition(manual, M.RunAcpSingle());
+    expect(next.jobs).toHaveLength(1);
+    expect(next.jobs[0]).toMatchObject({
+      name: 'RunHarness',
+      args: { prompt: manual.instructions },
+    });
+    expect(next.model.context).toBe(manual.context);
+    expect(
+      transition({ ...manual, autoVerify: false }, M.RunAcpSingle()).jobs
+    ).toEqual([]);
+  });
+
+  it.effect('computes a mixed folder checkbox with Windows separators', () =>
+    Effect.gen(function* () {
+      const scene = yield* HtmlScene.make(Observatory, {});
+      const a = {
+        path: 'C:\\repo\\src\\a.ts',
+        name: 'a.ts',
+        isDirectory: false,
+      };
+      const b = { ...a, path: 'C:\\repo\\src\\b.ts', name: 'b.ts' };
+      const folder = {
+        path: 'C:\\repo\\src',
+        name: 'src',
+        isDirectory: true,
+        children: [a, b],
+      };
+      const root = {
+        path: 'C:\\repo',
+        name: 'repo',
+        isDirectory: true,
+        children: [folder],
+      };
+      scene
+        .given({
+          ...initialModel(),
+          rootPath: root.path,
+          fileTree: root,
+          files: [a.path, b.path],
+          selectedFilePaths: [a.path],
+        })
+        .expectMount(FocusCurrent({}))
+        .expect(Locator.attr('aria-checked', 'mixed'))
+        .toHaveCount(1);
+    })
+  );
+
+  it('does not read remote or desktop tools from the browser palette', async () => {
+    const m = await sample('workspace');
+    expect(paletteItems(m).map(x => x.action._tag)).not.toContain('RunAcpDuel');
+    const actions = paletteItems(m)
+      .map(x => x.title)
+      .join(' ');
+    expect(actions).not.toMatch(
+      /launcher|Terminal|Probe|Set up agents|Open repository|Grimoire|Cauldron|Patch Arena|Spellbook|Tarot|Wizard Duel/
+    );
+    expect(paletteItems({ ...m, paletteQuery: 'arena' })[0].title).toBe(
+      'Compare'
+    );
+    expect(paletteItems({ ...m, paletteQuery: 'tarot' })[0].title).toBe(
+      'Repository signals'
+    );
+  });
+
+  it('suggests changes only after consent and keeps the active pair independent of choices', () => {
+    const seed = startTurn('duel'),
+      result = seed.submittedComparison!;
+    const m = {
+      ...seed,
+      runs: [],
+      submittedComparison: {
+        ...result,
+        slots: result.slots.map(c => ({
+          ...c,
+          isStreaming: false,
+          analysis: analysis(c.id),
+        })),
+      },
+    };
+    const request = transition(m, M.AutoPick()).model;
+    expect(request.confirmation?._tag).toBe('SuggestChoices');
+    expect(request.submittedComparison?.selectedWinners).toHaveLength(0);
+    const picked = transition(request, M.Confirm()).model;
+    expect(picked.submittedComparison?.selectedWinners).toHaveLength(2);
+    expect(picked.arenaCompareModels).toBe(m.arenaCompareModels);
   });
 });

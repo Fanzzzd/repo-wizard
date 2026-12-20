@@ -80,11 +80,23 @@ function fileDetails(h: H, m: AppModel) {
   const review = m.view === 'review' ? m.review : null,
     c = review?.changes.find(x => x.id === review.activeId),
     v = review?.harnessVerification;
+  const proposal =
+    review?.origin === 'compare' &&
+    review.comparisonGeneration === m.submittedComparison?.generation &&
+    c
+      ? comparisonFiles(m).find(
+          f => f.path === getOperationTargetPath(c.operation)
+        )
+      : undefined;
   if (c)
     return h.div
       .class('rw-stack')
       .children(
         h.strong(c.sourceModel || 'Snapshot comparison'),
+        proposal?.kind === 'identical' &&
+          h.p(
+            'Identical · ' + proposal.sources.map(s => s.slot.id).join(' and ')
+          ),
         match(h, c.operation),
         h.details(
           h.summary('Why this order?'),
@@ -224,7 +236,12 @@ export function ChangeDetails(h: H, m: AppModel) {
                         file: 'File details',
                         run: 'Run details',
                         related: 'Related files',
-                        files: 'Files',
+                        files:
+                          m.view === 'workspace'
+                            ? 'Explorer'
+                            : m.view === 'review'
+                              ? 'Review'
+                              : 'Compare',
                       }[m.drawer]
                     : ''
                 ),

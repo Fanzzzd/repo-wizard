@@ -319,20 +319,23 @@ export function WorkspaceInspector(h: H, m: AppModel) {
           ),
           instructions
             .onMount(FocusCurrent({}))
-            .on('keydown', e =>
-              canRun &&
-              !m.modal &&
-              !m.menu &&
-              !m.drawer &&
-              !m.confirmation &&
-              e.key === 'Enter' &&
-              (e.meta || e.ctrl) &&
-              !e.alt &&
-              !e.shift &&
-              !e.composing &&
-              !e.repeat
-                ? run.message
-                : undefined
+            .on(
+              'keydown',
+              e =>
+                canRun &&
+                !m.modal &&
+                !m.menu &&
+                !m.drawer &&
+                !m.confirmation &&
+                e.key === 'Enter' &&
+                (e.meta || e.ctrl) &&
+                !e.alt &&
+                !e.shift &&
+                !e.composing &&
+                !e.repeat
+                  ? run.message
+                  : undefined,
+              { preventDefault: true }
             ),
           armed
             ? h.div
@@ -351,6 +354,12 @@ export function WorkspaceInspector(h: H, m: AppModel) {
               )
             : AgentInputs(h, m),
           !sample && m.taskMode === 'single' && verifyRow(h, m, busy),
+          !m.review &&
+            m.reviewError &&
+            h.p
+              .class('rw-warning')
+              .attr('role', 'alert')
+              .children(m.reviewError),
           h.details.class('rw-advanced').children(
             h.summary('Advanced', armed ? ' · Saved for manual runs' : ''),
             m.composerMode === 'edit' &&

@@ -1,6 +1,6 @@
 {
   "name": "repo-wizard",
-  "description": "Local-first desktop codebase workbench with closed-loop verify harness, import constellation, git archaeology tarot, and multi-model patch arena.",
+  "description": "Compare coding agents’ patches file by file, then review the combined changes. Includes the rw CLI for context packing and checks.",
   "license": "Apache-2.0",
   "repository": {
     "type": "git",

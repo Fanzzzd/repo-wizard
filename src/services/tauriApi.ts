@@ -270,7 +270,7 @@ export const getCliStatus = async (): Promise<CliStatusResult> => {
   try {
     return await invoke('get_cli_status');
   } catch (err) {
-    throw new AppError('Failed to check CLI status', err);
+    throw new AppError('Failed to check desktop launcher status', err);
   }
 };
 
@@ -278,7 +278,7 @@ export const installCliShim = async (): Promise<CliInstallResult> => {
   try {
     return await invoke('install_cli_shim');
   } catch (err) {
-    throw new AppError('Failed to install CLI shim', err);
+    throw new AppError('Failed to install desktop launcher', err);
   }
 };
 
@@ -326,7 +326,7 @@ export const summonRelatedContext = async (
       limit,
     });
   } catch (err) {
-    throw new AppError('Failed to summon related context files', err);
+    throw new AppError('Failed to find related files', err);
   }
 };
 
@@ -336,7 +336,7 @@ export const skeletonizeFile = async (
   try {
     return await invoke('skeletonize_file', { path });
   } catch (err) {
-    throw new AppError(`Failed to skeletonize file: ${path}`, err);
+    throw new AppError(`Failed to outline file ${path}`, err);
   }
 };
 
@@ -366,7 +366,7 @@ export const castIncantationContext = async (
       maxSkeleton,
     });
   } catch (err) {
-    throw new AppError('Failed to cast incantation context', err);
+    throw new AppError('Failed to find relevant files', err);
   }
 };
 
@@ -382,7 +382,7 @@ export const getRepoConstellation = async (
       maxNodes,
     });
   } catch (err) {
-    throw new AppError('Failed to build repo constellation', err);
+    throw new AppError('Failed to build dependency map', err);
   }
 };
 
@@ -452,7 +452,7 @@ export const runHarnessLoop = async (
   try {
     return await invoke('run_harness_loop', { req, onEvent });
   } catch (err) {
-    throw new AppError(`Harness run failed for ${req.config.name}`, err);
+    throw new AppError(`Run & Verify failed for ${req.config.name}`, err);
   }
 };
 

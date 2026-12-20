@@ -65,6 +65,9 @@ export function ReviewNavigator(h: H, m: AppModel) {
             .attrs({
               'aria-current': current ? 'true' : undefined,
               title: [path, c.sourceModel].filter(Boolean).join(' · '),
+              'aria-label': [path, letter ?? c.sourceModel, titleCase(c.status)]
+                .filter(Boolean)
+                .join(' · '),
             })
             .on('click', M.SelectChange({ id: c.id }));
           return (

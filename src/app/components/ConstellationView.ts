@@ -1,28 +1,9 @@
-import {
-  Crosshair,
-  FileCode,
-  Flame,
-  Ghost,
-  Network,
-  Orbit,
-  RefreshCw,
-} from 'lucide';
+import { RefreshCw } from 'lucide';
 import { M, type H, type AppModel } from '../types';
 import type { ConstellationNode, FileHotspot } from '../../types';
-import { formatTokenCount as fmt } from '#lib/token_estimator';
-import { basename } from '../state/domain';
-import { button, icon, input, iconButton } from './controls';
+import { basename, relative } from '../state/domain';
+import { button, input, iconButton } from './controls';
 import { EmptyWorkspace } from './Launchpad';
-import { titleCase } from './CommandPalette';
-
-const palette = [
-  '#818cf8',
-  '#38bdf8',
-  '#34d399',
-  '#fbbf24',
-  '#fb7185',
-  '#c084fc',
-];
 const slots = [
   [0, -1],
   [0, 1],
@@ -38,7 +19,7 @@ interface Star {
   node: ConstellationNode;
   radius: number;
   extent: number;
-  color: string;
+
   focused: boolean;
   selected: boolean;
   skeleton: boolean;
@@ -259,8 +240,8 @@ function labelLayer(
         width: String(p.width),
         height: String(p.height),
         rx: '4',
-        fill: 'var(--chart-pill-bg)',
-        stroke: p.focused ? 'var(--brand)' : 'var(--chart-pill-border)',
+        fill: 'var(--card)',
+        stroke: p.focused ? 'var(--brand)' : 'none',
         'stroke-width': p.focused ? '1' : '0.75',
       }),
       h.svgText
@@ -292,353 +273,117 @@ function ghostPath(a: ConstellationNode, b: ConstellationNode) {
   return `M ${a.x} ${a.y} Q ${cx} ${cy} ${b.x} ${b.y}`;
 }
 
-function drawStar(h: H, star: Star, lens: AppModel['lens']) {
-  const { node, color, radius, selected, skeleton, focused, hit, endpoint } =
-    star;
-  const heat = hit && hit.dangerScore >= 70 ? '#fb923c' : '#fbbf24';
+function marker(h: H, s: Star, lens: AppModel['lens']) {
+  const { node, radius: r, focused, selected, skeleton } = s;
+  const select = M.SelectStar({ path: node.path });
   return h.g
-    .class('pointer-events-none')
-    .attr('transform', `translate(${node.x} ${node.y})`)
+    .class('rw-node')
+    .attrs({
+      role: 'button',
+      tabindex: '0',
+      'aria-label': node.relativePath,
+      'aria-pressed': focused ? 'true' : 'false',
+      transform: 'translate(' + node.x + ' ' + node.y + ')',
+    })
+    .on('click', select)
+    .on('keydown', e =>
+      e.key === 'Enter' || e.key === ' ' ? select : undefined
+    )
     .children(
-      hit &&
-        h.circle.style({ filter: `drop-shadow(0 0 5px ${heat})` }).attrs({
-          r: String(radius + 8),
-          fill: heat,
-          'fill-opacity': '0.13',
-          stroke: heat,
-          'stroke-width': lens === 'hotspots' ? '2.5' : '1.5',
-          opacity: lens === 'gravity' ? '0.65' : '1',
-        }),
-      focused &&
-        h.circle.class('motion-safe:animate-pulse').attrs({
-          r: String(radius + 13),
-          fill: 'var(--brand)',
-          'fill-opacity': '0.14',
+      h.el('title').children(node.relativePath),
+      h.circle.attrs({ r: '20', fill: 'transparent' }),
+      h.circle.attrs({
+        r: String(r),
+        fill: focused ? 'var(--brand)' : 'var(--muted-foreground)',
+      }),
+      selected &&
+        h.circle.attrs({
+          r: String(r + 4),
+          fill: 'none',
           stroke: 'var(--brand)',
           'stroke-width': '2',
+          'vector-effect': 'non-scaling-stroke',
+          'stroke-dasharray': skeleton ? '4 3' : undefined,
         }),
-      (selected || skeleton) &&
-        h.circle.attrs({
-          r: String(radius + 4),
-          fill: 'none',
-          stroke: skeleton ? 'var(--brand)' : 'var(--foreground)',
-          'stroke-width': '2',
-          'stroke-dasharray': skeleton ? '4 3' : 'none',
-        }),
-      h.circle.style({ filter: `drop-shadow(0 0 4px ${color}66)` }).attrs({
-        r: String(radius),
-        fill: color,
-        stroke: focused
-          ? 'var(--foreground)'
-          : endpoint
-            ? '#d946ef'
-            : 'color-mix(in oklab, var(--foreground) 32%, transparent)',
-        'stroke-width': focused || endpoint ? '1.8' : '0.8',
-      }),
-      h.circle.attrs({ r: String(radius), fill: 'url(#star-light)' })
-    );
-}
-
-function danger(star: Star) {
-  return star.hit ? String(Math.round(star.hit.dangerScore)) : '—';
-}
-
-function coChangeLabel(star: Star) {
-  return `${star.coChanges} co-change link${star.coChanges === 1 ? '' : 's'}`;
-}
-
-// Keep hit targets above the label layer so even a crowded hub has a clear
-// readout. The tooltip itself never intercepts clicks on neighbouring stars.
-function starProbe(h: H, star: Star, basenameCounts: Map<string, number>) {
-  const { node, radius, color, hit } = star;
-  const stats = `Fan-in ${node.fanIn} · Fan-out ${node.fanOut} · ${fmt(node.tokens)} tokens`;
-  const history = `Danger ${danger(star)} · ${coChangeLabel(star)}`;
-  const title = [
-    node.relativePath,
-    stats,
-    history,
-    hit && `${hit.commitCount} commits · ${hit.totalChurn} lines of churn`,
-  ]
-    .filter(Boolean)
-    .join('\n');
-  const lines = [labelText(node, basenameCounts), stats, history];
-  const width = Math.max(...lines.map(text => pillSize(text, 15).width)) + 14;
-  const height = 78;
-  const left = Math.max(8, Math.min(node.x - width / 2, 992 - width));
-  const gap = Math.max(12, star.extent) + 7;
-  const top = node.y > height + gap + 8 ? node.y - gap - height : node.y + gap;
-  return h.g
-    .class('rw-star')
-    .attrs({
-      transform: `translate(${node.x} ${node.y})`,
-      tabindex: '0',
-      role: 'button',
-      'aria-label': title,
-      'aria-pressed': star.focused ? 'true' : 'false',
-    })
-    .on('click', M.SelectStar({ path: node.path }))
-    .on('keydown', e =>
-      e.key === 'Enter' || e.key === ' '
-        ? M.SelectStar({ path: node.path })
-        : undefined
-    )
-    .children(
-      h.el('title').children(title),
-      h.circle.class('rw-star-target').attrs({
-        r: String(Math.max(12, radius + 4)),
-        fill: 'transparent',
-      }),
-      h.g
-        .class('rw-star-tip')
-        .attrs({
-          transform: `translate(${left - node.x} ${top - node.y})`,
-          'aria-hidden': 'true',
+      lens === 'hotspots' &&
+        s.hit &&
+        h.path.attrs({
+          d: 'M -6 -18 L 0 -29 L 6 -18 Z',
+          fill: 'var(--warning)',
         })
-        .children(
-          h.rect.attrs({
-            width: String(width),
-            height: String(height),
-            rx: '10',
-            stroke: color,
-          }),
-          lines.map((text, index) =>
-            h.svgText
-              .attrs({
-                x: '14',
-                y: String(21 + index * 22),
-                fill: [
-                  'var(--foreground)',
-                  'var(--muted-foreground)',
-                  'var(--brand)',
-                ][index],
-                'font-weight': index ? '400' : '600',
-                textLength: String(pillSize(text, 15).textWidth),
-                lengthAdjust: 'spacingAndGlyphs',
-              })
-              .children(text)
-          )
-        )
     );
 }
-
-function starHud(h: H, star: Star) {
-  const { node, color } = star;
-  const stat = (label: string, value: string | number) =>
-    h.span
-      .class('whitespace-nowrap')
-      .children(label + ' ', h.strong(String(value)));
-  return h.div.class('rw-map-readout').children(
-    h.span('Click or press Enter on any star to inspect · Hover for details'),
-    h.div
-      .class('rw-star-hud')
-      .attr('aria-label', 'Active Star')
-      .children(
-        h.div
-          .class('flex items-center gap-2')
-          .children(
-            dot(h, color),
-            h.strong
-              .class('truncate font-mono text-xs')
-              .attr('title', node.relativePath)
-              .children(basename(node.relativePath)),
-            h.span
-              .class(
-                'ml-auto inline-flex shrink-0 items-center gap-1 text-brand'
-              )
-              .children(icon(h, Ghost, 12), coChangeLabel(star))
-          ),
-        h.div
-          .class('flex flex-wrap justify-between gap-x-3')
-          .children(
-            stat('Fan-in', node.fanIn),
-            stat('Fan-out', node.fanOut),
-            stat('Tokens', fmt(node.tokens)),
-            stat('Danger', danger(star))
-          )
-      )
-  );
-}
-
-function sky(h: H) {
-  return h.g
-    .class('pointer-events-none')
-    .attrs({ 'aria-hidden': 'true' })
-    .children(
-      h.defs.children(
-        h.radialGradient
-          .attrs({ id: 'star-light', cx: '36%', cy: '28%', r: '78%' })
-          .children(
-            h.stop.attrs({
-              offset: '0%',
-              'stop-color': 'white',
-              'stop-opacity': '0.72',
-            }),
-            h.stop.attrs({
-              offset: '64%',
-              'stop-color': 'white',
-              'stop-opacity': '0',
-            }),
-            h.stop.attrs({
-              offset: '100%',
-              'stop-color': '#020617',
-              'stop-opacity': '0.24',
-            })
-          )
-      ),
-      h.g
-        .attrs({
-          transform: 'translate(500 320)',
-          fill: 'none',
-          stroke: 'var(--muted-foreground)',
-        })
-        .children(
-          [90, 180, 270].map(r =>
-            h.ellipse.attrs({
-              rx: String(r * 1.45),
-              ry: String(r * 0.96),
-              opacity: '0.18',
-              'stroke-dasharray': r === 270 ? 'none' : '3 6',
-            })
-          ),
-          h.path.attrs({
-            d: 'M-465 0H465 M0 -298V298',
-            opacity: '0.14',
-            'stroke-dasharray': '2 6',
-          }),
-          h.path.attrs({
-            d: 'M-8 0H8M0 -8V8M-392 -6v12M392 -6v12M-6 -259h12M-6 259h12',
-            opacity: '0.45',
-          })
-        )
-    );
-}
-
-function legend(h: H) {
-  return h.div
-    .class(
-      'mx-3 mb-3 flex w-fit flex-wrap items-center gap-x-4 gap-y-1 rounded-lg border border-border bg-popover/85 px-3 py-1.5 text-[11px] text-foreground backdrop-blur-sm'
-    )
-    .children(
-      [
-        ['Selected', 'size-2.5 rounded-full border-2 border-foreground'],
-        ['Skeleton', 'size-2.5 rounded-full border border-dashed border-brand'],
-        ['Hotspot', 'size-2 rounded-full bg-warning'],
-        ['Co-Change Ghost', 'w-4 border-t-2 border-dashed border-fuchsia-500'],
-      ].map(([name, mark]) =>
-        h.span
-          .class('inline-flex items-center gap-1.5')
-          .children(h.span.class(mark), name)
-      ),
-      h.span.class('text-muted-foreground').children('Size = Tokens')
-    );
-}
-
-function dot(h: H, color: string) {
-  return h.span
-    .class('size-2 shrink-0 rounded-full')
-    .style({ backgroundColor: color });
-}
-
 function inspector(
   h: H,
-  m: AppModel,
   stars: Star[],
   current: Star | undefined,
   paths: string[]
 ) {
-  const active = current?.node;
-  const hit = current?.hit;
-  const stat = (label: string, value: string | number) =>
-    h.span
-      .class(
-        'flex items-baseline gap-1.5 rounded-md bg-muted px-2 py-1 text-[11px] text-muted-foreground'
-      )
-      .children(
-        label,
-        h.strong
-          .class('text-xs text-foreground tabular-nums')
-          .children(String(value))
-      );
-  return h.aside.class('rw-map-side rw-stack overflow-y-auto').children(
-    current &&
+  const active = current?.node,
+    hit = current?.hit;
+  return h.aside
+    .class('rw-map-side')
+    .attr('aria-label', 'File inspector')
+    .children(
       active &&
-      h.div
-        .class('grid shrink-0 gap-3 border-b pb-4')
-        .children(
-          h.div
-            .class('grid gap-1')
-            .children(
-              h.div
-                .class(
-                  'flex items-center gap-1.5 text-xs text-muted-foreground'
-                )
-                .children(icon(h, Crosshair, 14), 'Active Star'),
-              h.h2
-                .class('flex items-center gap-2')
-                .children(dot(h, current.color), active.name),
-              h.small
-                .class('font-mono select-text')
-                .children(active.relativePath)
-            ),
-          h.div
-            .class('flex flex-wrap gap-1.5')
-            .children(
-              stat('Fan-In', active.fanIn),
-              stat('Fan-Out', active.fanOut),
-              stat('Tokens', fmt(active.tokens)),
-              hit && stat('Danger', Math.round(hit.dangerScore)),
-              hit && stat('Commits', hit.commitCount)
-            ),
+        current &&
+        h.section.class('rw-stack').children(
+          h.strong('Selected file'),
+          h.code(active.relativePath),
+          h.p(
+            'Fan-in ' +
+              active.fanIn +
+              ' · Fan-out ' +
+              active.fanOut +
+              ' · ~' +
+              active.tokens +
+              ' tokens'
+          ),
           hit &&
-            h.small
-              .class('flex items-center gap-1.5')
-              .children(
-                icon(h, Flame, 14),
-                hit.bossName + ' · ' + hit.totalChurn + ' lines of churn'
-              ),
+            h.p(
+              hit.commitCount +
+                ' commits · ' +
+                hit.totalChurn +
+                ' lines of churn · Churn score ' +
+                hit.dangerScore
+            ),
+          current.coChanges > 0 &&
+            h.p('Changed together with ' + current.coChanges + ' files'),
           h.div
-            .class('grid grid-cols-3 gap-1.5')
+            .class('rw-actions')
             .children(
+              button(h, 'Open', M.ReadFile({ path: active.path })),
               button(
                 h,
-                'Open',
-                M.ReadFile({ path: active.path }),
-                FileCode,
-                'secondary'
-              ),
-              button(
-                h,
-                current.selected ? 'Unselect' : 'Select',
+                current.selected ? 'Remove' : 'Select',
                 M.ToggleFile({ path: active.path }),
                 undefined,
-                'brand'
+                'outline'
               ),
               button(
                 h,
-                current.skeleton ? 'Full' : 'Skeleton',
-                M.ToggleSkeleton({ path: active.path }),
-                undefined,
-                'outline'
+                current.skeleton ? 'Full' : 'Outline',
+                M.ToggleSkeleton({ path: active.path })
               )
             ),
-          button(
-            h,
-            'Summon Accomplices (' + paths.length + ')',
-            M.AddContext({ paths: [active.path, ...paths], skeleton: false }),
-            Network,
-            'outline',
-            !paths.length
-          )
+          !!paths.length &&
+            button(
+              h,
+              'Add file and ' +
+                paths.length +
+                ' related ' +
+                (paths.length === 1 ? 'file' : 'files'),
+              M.AddContext({
+                paths: [active.path, ...paths],
+                skeleton: false,
+              }),
+              undefined,
+              'outline'
+            )
         ),
-    h.div
-      .class('rw-line')
-      .children(h.strong('Stars · ' + stars.length), h.small('Fan-In')),
-    input(h, m, 'starSearch', 'Find a star…').key('star-search'),
-    h.div
-      .class('rw-record-list')
-      .style({ minHeight: '92px' })
-      .children(
-        stars.map(({ node, color, focused }) =>
+      h.strong('Files · ' + stars.length),
+      h.nav.attr('aria-label', 'Map files').children(
+        stars.map(({ node, focused }) =>
           h.button
             .key(node.id)
             .attrs({
@@ -646,44 +391,21 @@ function inspector(
               title: node.relativePath,
             })
             .on('click', M.SelectStar({ path: node.path }))
-            .children(
-              h.span
-                .class('flex items-center gap-2')
-                .children(
-                  dot(h, color),
-                  h.span
-                    .class('min-w-0 grow')
-                    .children(
-                      h.span.class('block font-medium').children(node.name),
-                      h.small
-                        .class('block font-mono')
-                        .children(node.relativePath)
-                    ),
-                  h.span
-                    .class(
-                      'shrink-0 rounded bg-secondary px-1.5 py-0.5 text-[11px] text-secondary-foreground tabular-nums'
-                    )
-                    .children(String(node.fanIn))
-                )
-            )
+            .children(node.relativePath)
         ),
-        !stars.length &&
-          h.small('No matching stars. Try another file or sector.')
+        !stars.length && h.p('No matching files.')
       )
-  );
+    );
 }
 
 export function ConstellationView(h: H, m: AppModel) {
   const g = m.constellation;
-  if (!g) return EmptyWorkspace(h, m, 'Repo Constellation');
+  if (!g) return EmptyWorkspace(h, m, 'Dependency map');
   if (!g.nodes.length)
-    return h.div
-      .class('rw-empty')
-      .children(
-        'No supported source files found.',
-        button(h, 'Open folder', M.OpenFolder())
-      );
-
+    return h.div.class('rw-empty').children('No supported source files found.');
+  const history =
+    !!m.archaeology?.isGitRepo && m.archaeology.commitsScanned > 0;
+  const lens = history ? m.lens : 'gravity';
   const basenameCounts = new Map<string, number>();
   const sectors = new Map<string, number>();
   for (const node of g.nodes) {
@@ -693,9 +415,6 @@ export function ConstellationView(h: H, m: AppModel) {
   }
   const groups = [...sectors.keys()].sort(
     (a, b) => sectors.get(b)! - sectors.get(a)! || a.localeCompare(b)
-  );
-  const colors = new Map(
-    groups.map((group, i) => [group, palette[i % palette.length]])
   );
   const query = m.starSearch.trim().toLowerCase();
   const sector = groups.find(group => group.toLowerCase() === query);
@@ -711,7 +430,7 @@ export function ConstellationView(h: H, m: AppModel) {
       coChanges.set(file, (coChanges.get(file) ?? 0) + 1);
   }
   const beams =
-    m.lens === 'gravity'
+    lens !== 'ghosts'
       ? []
       : pairs.flatMap(pair => {
           const a = byId.get(pair.fileA),
@@ -721,8 +440,8 @@ export function ConstellationView(h: H, m: AppModel) {
   const endpoints = new Set(beams.flatMap(({ a, b }) => [a.id, b.id]));
   const active =
     nodes.find(n => n.path === m.starPath) ??
-    (m.lens === 'ghosts' ? beams[0]?.a : undefined) ??
-    (m.lens === 'hotspots'
+    (lens === 'ghosts' ? beams[0]?.a : undefined) ??
+    (lens === 'hotspots'
       ? m.archaeology?.hotspots.map(x => byId.get(x.relativePath)).find(Boolean)
       : undefined) ??
     nodes.find(n => n.relativePath === g.mostHauntedHub) ??
@@ -734,7 +453,7 @@ export function ConstellationView(h: H, m: AppModel) {
     const focused = node === active;
     const radius = Math.max(
       5,
-      Math.min(18, 4.5 + Math.sqrt(node.tokens) * 0.19)
+      Math.min(11, 4.5 + Math.sqrt(node.tokens) * 0.19)
     );
     const chosen = selected.has(node.path),
       skel = skeleton.has(node.path);
@@ -745,152 +464,146 @@ export function ConstellationView(h: H, m: AppModel) {
       hit,
       selected: chosen,
       skeleton: skel,
-      color: colors.get(node.group)!,
+
       endpoint: endpoints.has(node.id),
       coChanges: coChanges.get(node.id) ?? 0,
-      extent: radius + (focused ? 15 : hit ? 10 : chosen || skel ? 6 : 4),
+      extent: radius + (focused ? 15 : hit ? 30 : chosen || skel ? 6 : 4),
     };
   });
   const current = stars.find(s => s.focused);
-  const paths = pairs
-    .filter(x => x.fileA === active?.id || x.fileB === active?.id)
-    .map(x => (x.fileA === active.id ? x.fileB : x.fileA))
-    .map(
-      p =>
-        g.nodes.find(n => n.id === p)?.path ??
-        hot.get(p)?.path ??
-        m.rootPath + '/' + p
-    );
 
-  const filter = (value: string) => M.SetField({ field: 'starSearch', value });
+  const available = new Map(m.files.map(p => [relative(m, p), p]));
+  const paths = [
+    ...new Set(
+      pairs
+        .filter(p => p.fileA === active?.id || p.fileB === active?.id)
+        .flatMap(p => {
+          const key = p.fileA === active.id ? p.fileB : p.fileA;
+          const path = available.get(key);
+          return path ? [path] : [];
+        })
+    ),
+  ];
   const connected = (a: string, b: string) =>
     a === active?.id || b === active?.id;
-  return h.section.class('rw-full rw-observatory-bg').children(
-    h.div.class('rw-toolbar').children(
-      h.h2('Repo Constellation'),
-      h.div.class('rw-mini-tabs').children(
-        (['gravity', 'hotspots', 'ghosts'] as const).map(lens =>
-          h.button
-            .attr('aria-pressed', m.lens === lens ? 'true' : 'false')
-            .on('click', M.SetLens({ lens }))
-            .children(
-              icon(
-                h,
-                { gravity: Orbit, hotspots: Flame, ghosts: Ghost }[lens],
-                14
-              ),
-              titleCase(lens)
-            )
+  return h.section.class('rw-map').children(
+    h.div.class('rw-utility-head').children(
+      h.h2('Dependency map'),
+      h.div.class('rw-actions').children(
+        (['gravity', 'hotspots', 'ghosts'] as const).map(id =>
+          button(
+            h,
+            {
+              gravity: 'Imports',
+              hotspots: 'Hotspots',
+              ghosts: 'Co-changes',
+            }[id],
+            M.SetLens({ lens: id }),
+            undefined,
+            'ghost',
+            !history && id !== 'gravity',
+            { pressed: lens === id }
+          )
         )
       ),
-      h.div
-        .class('rw-line')
-        .children(
-          h.small(g.nodes.length + ' stars · ' + g.totalEdges + ' imports'),
-          iconButton(h, 'Reload map', M.LoadConstellation(), RefreshCw)
-        )
+      input(h, m, 'starSearch', 'Find a file…'),
+      iconButton(h, 'Reload map', M.LoadConstellation(), RefreshCw)
     ),
-    h.div.class('rw-chart').children(
-      h.div.class('flex min-h-0 min-w-0 flex-col gap-3 p-3 lg:p-4').children(
-        h.div
-          .class('flex max-h-24 shrink-0 flex-wrap gap-1.5 overflow-y-auto')
-          .children(
-            ['', ...groups].map(group =>
-              h.button
-                .class(
-                  'inline-flex items-center gap-1.5 rounded-md border bg-card px-2.5 py-1 text-xs hover:bg-accent aria-pressed:border-brand aria-pressed:bg-brand-wash'
+    h.div.class('rw-map-body').children(
+      h.div.class('rw-map-canvas').children(
+        h.div.class('rw-actions').children(
+          h.small(
+            g.totalFiles >= nodes.length && g.totalFiles
+              ? 'Showing ' + nodes.length + ' of ' + g.totalFiles + ' files'
+              : nodes.length + ' files'
+          ),
+          !history && h.span('No Git history available. Showing imports.'),
+          lens === 'ghosts' &&
+            !beams.length &&
+            h.span('No co-changes found for these files.'),
+          groups.length > 1 &&
+            h.label.class('rw-select').children(
+              h.select
+                .attr('aria-label', 'Directory group')
+                .value(sector ?? '')
+                .on('change', e =>
+                  M.SetField({ field: 'starSearch', value: e.value })
                 )
-                .attr(
-                  'aria-pressed',
-                  (group ? group === sector : !query) ? 'true' : 'false'
-                )
-                .on('click', filter(group))
                 .children(
-                  group && dot(h, colors.get(group)!),
-                  h.span.class('wrap-anywhere').children(group || 'All'),
-                  h.span
-                    .class('text-[11px] text-muted-foreground tabular-nums')
-                    .children(String(sectors.get(group) ?? g.nodes.length))
+                  h.option.attr('value', '').children('All directories'),
+                  groups.map(group =>
+                    h.option.attr('value', group).children(group)
+                  )
                 )
             )
-          ),
-        h.div
-          .class(
-            'rw-chart-canvas relative flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border shadow-sm'
-          )
+        ),
+        h.svg
+          .attrs({
+            viewBox: '0 0 1000 640',
+            'aria-label': 'Dependency map',
+            role: 'group',
+          })
           .children(
-            current && starHud(h, current),
-            h.svg
-              .class('min-h-0 w-full flex-1')
-              .attrs({
-                viewBox: '0 0 1000 640',
-                'aria-label': 'Repository Constellation',
-                role: 'group',
-              })
-              .children(
-                sky(h),
-                g.edges.map(({ source, target }) => {
-                  const a = byId.get(source),
-                    b = byId.get(target);
-                  if (!a || !b) return null;
-                  const lit = connected(source, target);
-                  return h.line.attrs({
-                    x1: String(a.x),
-                    y1: String(a.y),
-                    x2: String(b.x),
-                    y2: String(b.y),
-                    stroke: lit ? 'var(--brand)' : 'var(--muted-foreground)',
-                    opacity: lit ? '0.88' : '0.22',
-                    'stroke-width': lit ? '1.8' : '1',
-                  });
-                }),
-                beams.map(({ a, b, pair }) => {
-                  const lit = connected(a.id, b.id);
-                  return h.path
-                    .class('rw-ghost-arc')
-                    .attrs({
-                      d: ghostPath(a, b),
-                      fill: 'none',
-                      stroke: '#d946ef',
-                      'stroke-dasharray': '5 4',
-                      'stroke-width': lit ? '2.6' : '1.8',
-                      opacity: lit
-                        ? '0.92'
-                        : m.lens === 'ghosts'
-                          ? '0.78'
-                          : '0.58',
-                    })
+            g.edges.map(({ source, target }) => {
+              const a = byId.get(source),
+                b = byId.get(target);
+              if (!a || !b) return null;
+              const lit = connected(source, target);
+              return h.line
+                .attrs({
+                  x1: String(a.x),
+                  y1: String(a.y),
+                  x2: String(b.x),
+                  y2: String(b.y),
+                  stroke: 'var(--muted-foreground)',
+                  opacity: lit ? '1' : '0.32',
+                  'stroke-width': lit ? '2' : '1',
+                  'vector-effect': 'non-scaling-stroke',
+                })
+                .children(
+                  h
+                    .el('title')
+                    .children(a.relativePath + ' imports ' + b.relativePath)
+                );
+            }),
+            beams.map(({ a, b, pair }) => {
+              const lit = connected(a.id, b.id);
+              return h.path
+                .attrs({
+                  d: ghostPath(a, b),
+                  fill: 'none',
+                  stroke: 'var(--brand)',
+                  'stroke-dasharray': '5 4',
+                  'stroke-width': lit ? '2' : '1',
+                  'vector-effect': 'non-scaling-stroke',
+                  opacity: lit ? '1' : '0.5',
+                })
+                .children(
+                  h
+                    .el('title')
                     .children(
-                      h
-                        .el('title')
-                        .children(
-                          `${a.name} + ${b.name} · ${pair.coCommits} shared commits`
-                        )
-                    );
-                }),
-                stars.map(star => drawStar(h, star, m.lens)),
-                labelLayer(
-                  h,
-                  g,
-                  stars,
-                  basenameCounts,
-                  m.lens,
-                  query,
-                  active?.id
-                ),
-                stars.map(star => starProbe(h, star, basenameCounts))
-              ),
-            !nodes.length &&
-              h.button
-                .class(
-                  'absolute inset-0 m-auto h-fit w-fit rounded-lg border border-border bg-popover px-3 py-2 text-foreground hover:bg-accent'
-                )
-                .on('click', filter(''))
-                .children('Show all stars'),
-            legend(h)
-          )
+                      a.name +
+                        ' + ' +
+                        b.name +
+                        ' · ' +
+                        pair.coCommits +
+                        ' shared commits'
+                    )
+                );
+            }),
+            stars.map(s => marker(h, s, lens)),
+            labelLayer(h, g, stars, basenameCounts, lens, query, active?.id)
+          ),
+        h.small(
+          'Size · Estimated tokens. Blue ring · In context. Dashed ring · Outline.',
+          lens === 'hotspots'
+            ? ' Triangle · High churn.'
+            : lens === 'ghosts'
+              ? ' Dashed lines · Changed together.'
+              : ' Solid lines · Imports.'
+        )
       ),
-      inspector(h, m, stars, current, paths)
+      inspector(h, stars, current, paths)
     )
   );
 }

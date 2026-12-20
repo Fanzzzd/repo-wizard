@@ -264,6 +264,7 @@ const SubmittedComparison = S.Struct({
 });
 export type SubmittedComparison = typeof SubmittedComparison.Type;
 export const Confirmation = UiSchema.TaggedEnum({
+  ReplaceInstructions: { path: str, instructions: str, mode: Mode },
   ReplaceComparison: {},
   ReplaceResponse: { id: Slot },
   ClearComparison: {},
@@ -317,6 +318,8 @@ export const AppModel = S.Struct({
   reviewError: S.optionalKey(str),
   workspaceVersion: num,
   graphVersion: num,
+  graphLoading: S.optionalKey(bool),
+  graphError: S.optionalKey(str),
   deps: Deps,
   contextBusy: bool,
   selectedOnly: bool,
@@ -431,7 +434,7 @@ export const AppMessage = UiSchema.TaggedEnum({
   FindFile: {},
   MovePalette: { delta: num },
   SelectPalette: { index: num },
-  ChoosePalette: { index: num },
+  ChoosePalette: { index: num, expected: str },
   OpenModal: { modal: Modal },
   CloseModal: {},
   Menu: { menu: S.NullOr(Menu) },

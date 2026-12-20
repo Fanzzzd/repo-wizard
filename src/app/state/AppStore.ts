@@ -12,7 +12,7 @@ import {
   type Sound,
   type ToastItem,
 } from '../types';
-import { paletteItems } from '../components/CommandPalette';
+import { paletteChoice, paletteItems } from '../components/CommandPalette';
 import {
   ignore,
   isIdle,
@@ -121,7 +121,7 @@ function update(t: Transition, msg: AppMessage, confirmed = false): void {
   const warn = (title: string) => notice(title, 'warning');
   function contextCounts() {
     const skel = t.model.skeletonFilePaths.length;
-    return `${t.model.selectedFilePaths.length - skel} full · ${skel} skel`;
+    return `${t.model.selectedFilePaths.length - skel} full · ${skel} outlines`;
   }
   function select(
     paths: readonly string[],
@@ -221,6 +221,14 @@ function update(t: Transition, msg: AppMessage, confirmed = false): void {
       patch({ confirmation: null });
       const accept = (action: AppMessage) => update(t, action, true);
       switch (intent._tag) {
+        case 'ReplaceInstructions':
+          return accept(
+            M.CastTarot({
+              path: intent.path,
+              mode: intent.mode,
+              instructions: intent.instructions,
+            })
+          );
         case 'ReplaceComparison':
           return accept(M.RunAcpDuel());
         case 'ReplaceResponse':
@@ -297,7 +305,7 @@ function update(t: Transition, msg: AppMessage, confirmed = false): void {
       issue(cmd.OpenFolder.make());
       break;
     case 'OpenProject': {
-      if (m.loading) return warn('A workspace is loading.');
+      if (m.loading) return warn('A repository is loading.');
       if (m.reviewBusy || session)
         return warn('Finish the current review before changing folders.');
       if (!isIdle(m) || m.terminalBusy)
@@ -385,7 +393,7 @@ function update(t: Transition, msg: AppMessage, confirmed = false): void {
       }
       if (m.activeFilePath && !msg.project) {
         if (valid.has(m.activeFilePath)) {
-          patch({ fileVersion: serial, fileLoading: true });
+          patch({ fileVersion: serial, fileLoading: true, fileError: '' });
           issue(cmd.ReadFile.make({ path: m.activeFilePath, version: serial }));
         } else send(M.CloseFile());
       }
@@ -404,7 +412,7 @@ function update(t: Transition, msg: AppMessage, confirmed = false): void {
       break;
     case 'LoadConstellation':
       if (rootPath && !m.loading) {
-        patch({ graphVersion: serial });
+        patch({ graphVersion: serial, graphError: '', graphLoading: true });
         issue(
           cmd.LoadConstellation.make(scan),
           cmd.LoadArchaeology.make({ rootPath, version: serial }),
@@ -413,7 +421,12 @@ function update(t: Transition, msg: AppMessage, confirmed = false): void {
       }
       break;
     case 'LoadedConstellation':
-      if (msg.version === m.graphVersion) patch({ constellation: msg.graph });
+      if (msg.version === m.graphVersion)
+        patch({
+          constellation: msg.graph,
+          graphError: '',
+          graphLoading: false,
+        });
       break;
     case 'LoadedArchaeology':
       if (msg.version === m.graphVersion) patch({ archaeology: msg.data });
@@ -487,7 +500,12 @@ function update(t: Transition, msg: AppMessage, confirmed = false): void {
     }
     case 'FileLoaded':
       if (msg.version === m.fileVersion)
-        patch({ content: msg.content, media: msg.media, fileLoading: false });
+        patch({
+          content: msg.content,
+          media: msg.media,
+          fileLoading: false,
+          fileError: '',
+        });
       break;
     case 'EditorChanged':
       patch({ content: msg.content });
@@ -575,7 +593,7 @@ function update(t: Transition, msg: AppMessage, confirmed = false): void {
       } else {
         if (!m.instructions.trim()) {
           patch({ view: 'workspace', panel: 'compose' });
-          return warn('Add instructions so Auto-Cast can rank relevant files.');
+          return warn('Add task instructions to find relevant files.');
         }
         issue(cmd.AutoCastContext.make({ ...scan, prompt: m.instructions }));
       }
@@ -602,7 +620,7 @@ function update(t: Transition, msg: AppMessage, confirmed = false): void {
         return warn('No source matches. Try a filename or symbol.');
       const added = t.model.selectedFilePaths.length - selected.length;
       notice(
-        `${contextCounts()} in context (+${added} summoned)` +
+        `${contextCounts()} in context (+${added} added)` +
           (msg.terms.length ? ' · ' + msg.terms.slice(0, 4).join(', ') : '')
       );
       sound('summon');
@@ -682,7 +700,11 @@ function update(t: Transition, msg: AppMessage, confirmed = false): void {
     }
     case 'ChoosePalette': {
       const item = paletteItems(m)[msg.index];
-      if (item) {
+      if (
+        m.modal === 'palette' &&
+        item &&
+        msg.expected === paletteChoice(m, msg.index, item).expected
+      ) {
         patch({ modal: null });
         send(item.action);
       }
@@ -875,7 +897,7 @@ function update(t: Transition, msg: AppMessage, confirmed = false): void {
     case 'StartReviewFromMarkdown':
     case 'StartReviewFromOps': {
       if (!rootPath) return send(M.OpenFolder());
-      if (m.loading) return warn('A workspace is loading.');
+      if (m.loading) return warn('A repository is loading.');
       if (!isIdle(m) || session)
         return warn('Finish the current turn or review first.');
       const items = mergedOperations(m);
@@ -1064,6 +1086,8 @@ function update(t: Transition, msg: AppMessage, confirmed = false): void {
       if (scope === 'file') patch({ fileLoading: false, fileError: msg.error });
       if (['workspace', 'demo', 'open', 'init'].includes(scope))
         patch({ openError: msg.error });
+      if (scope === 'graph' && !m.constellation)
+        patch({ graphLoading: false, graphError: msg.error });
       if (scope === 'evo') patch({ evoLoading: false });
       if (scope === 'review')
         patch({

@@ -1,53 +1,6 @@
-/* Theme tokens from tokens.css drive surfaces in both light and dark modes. */
-html[data-theme] {
-  --wash: color-mix(in oklab, var(--brand) 12%, var(--card));
-  --line: color-mix(in oklab, var(--brand) 28%, var(--border));
-  --dim: var(--muted-foreground);
-  --panel-width: clamp(206px, 19vw, 295px);
-  --inspector-width: clamp(292px, 26vw, 390px);
-  --chart-bg: radial-gradient(
-    ellipse at 48% 46%,
-    color-mix(in oklab, var(--brand) 7%, var(--card)) 0%,
-    var(--muted) 62%,
-    color-mix(in oklab, var(--muted) 88%, var(--border)) 100%
-  );
-  --chart-hud-bg: color-mix(in oklab, var(--popover) 92%, transparent);
-  --chart-pill-bg: color-mix(in oklab, var(--popover) 96%, transparent);
-  --chart-pill-border: var(--border);
-  --tarot-plate: linear-gradient(
-    155deg,
-    var(--card),
-    color-mix(in oklab, var(--muted) 65%, var(--card)) 82%
-  );
-  --tarot-well: var(--muted);
-  --tarot-hairline: color-mix(in oklab, var(--foreground) 12%, transparent);
-  --tarot-btn-fg: #ffffff;
-}
-html[data-theme].dark {
-  --chart-bg: radial-gradient(
-    ellipse at 48% 46%,
-    color-mix(in oklab, var(--brand) 15%, var(--card)) 0%,
-    var(--card) 58%,
-    var(--background) 100%
-  );
-  --chart-hud-bg: color-mix(in oklab, var(--popover) 84%, transparent);
-  --chart-pill-bg: color-mix(in oklab, var(--background) 92%, transparent);
-  --chart-pill-border: color-mix(in oklab, var(--foreground) 16%, transparent);
-  --tarot-plate: linear-gradient(
-    155deg,
-    color-mix(in oklab, var(--card) 92%, var(--foreground) 8%),
-    var(--background) 78%
-  );
-  --tarot-well: var(--background);
-  --tarot-hairline: color-mix(in oklab, var(--foreground) 13%, transparent);
-  --tarot-btn-fg: #111321;
-}
 .rw-app,
 .rw-shell,
 .rw-stage,
-.rw-workspace,
-.rw-inspector-tabs,
-.rw-full,
 .rw-review {
   height: 100%;
   min-height: 0;
@@ -62,13 +15,13 @@ html[data-theme].dark {
   font-weight: 600;
 }
 .rw-shell h2 {
-  font-size: 16px;
-  letter-spacing: -0.035em;
+  font-size: 18px;
+  line-height: 24px;
 }
 .rw-shell small,
 .rw-dialog small,
 .rw-drawer-body small {
-  color: var(--dim);
+  color: var(--muted-foreground);
   font-size: 12px;
   line-height: 1.45;
   font-variant-numeric: tabular-nums;
@@ -98,14 +51,10 @@ pre,
 article {
   user-select: text;
 }
-.rw-line,
-.rw-toolbar,
-.rw-picks,
-.rw-review-bar,
-.rw-viewer-bar {
+.rw-line {
   display: flex;
   align-items: center;
-  gap: 9px;
+  gap: 8px;
   min-width: 0;
 }
 .rw-line {
@@ -123,8 +72,7 @@ article {
   flex-shrink: 0;
 }
 .rw-field,
-.rw-select select,
-.rw-instructions {
+.rw-select select {
   display: block;
   width: 100%;
   min-width: 0;
@@ -161,13 +109,12 @@ textarea.rw-field {
 .rw-select svg {
   position: absolute;
   pointer-events: none;
-  right: 9px;
+  right: 8px;
   top: calc(50% - 6px);
-  color: var(--dim);
+  color: var(--muted-foreground);
 }
 .rw-field:focus,
 .rw-select select:focus,
-.rw-instructions:focus-within,
 .rw-filter:focus-within {
   outline: 2px solid var(--ring);
   outline-offset: 2px;
@@ -207,14 +154,14 @@ textarea.rw-field {
 .rw-option {
   width: 100%;
   min-height: var(--control-size);
-  padding: 6px 9px;
+  padding: 6px 8px;
   text-align: left;
   font-size: 14px;
   border-radius: 6px;
 }
 .rw-option > svg,
 .rw-file > svg {
-  color: var(--dim);
+  color: var(--muted-foreground);
 }
 .rw-switch {
   margin-left: auto;
@@ -271,8 +218,8 @@ textarea.rw-field {
   align-items: center;
   justify-content: center;
   gap: 8px;
-  color: var(--dim);
-  font-size: 12.5px;
+  color: var(--muted-foreground);
+  font-size: 14px;
   background: var(--background);
 }
 /* Live four-stage pipeline in the ACP drawer. */
@@ -294,9 +241,9 @@ textarea.rw-field {
   padding: 5px 0;
   border-radius: 6px;
   text-align: center;
-  font-size: 11.5px;
-  font-weight: 560;
-  color: var(--dim);
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--muted-foreground);
   background: var(--muted);
   border: 1px solid transparent;
 }
@@ -304,7 +251,6 @@ textarea.rw-field {
   color: var(--foreground);
   border-color: var(--brand);
   background: var(--brand-wash);
-  animation: rw-rail-pulse 1.4s ease-in-out infinite;
 }
 .rw-rail-step[data-state='done'] {
   color: var(--success);
@@ -317,24 +263,14 @@ textarea.rw-field {
 .rw-rail-repair {
   flex: none;
   padding: 3px 7px;
-  border-radius: 999px;
-  font-size: 10.5px;
+  border-radius: 998px;
+  font-size: 12px;
   font-weight: 600;
   color: var(--warning);
   border: 1px solid color-mix(in oklab, var(--warning) 45%, transparent);
 }
-@keyframes rw-rail-pulse {
-  50% {
-    border-color: color-mix(in oklab, var(--brand) 35%, transparent);
-  }
-}
-@media (prefers-reduced-motion: reduce) {
-  .rw-rail-step[data-state='active'] {
-    animation: none;
-  }
-}
 .rw-harness-metrics {
-  color: var(--dim);
+  color: var(--muted-foreground);
   font-variant-numeric: tabular-nums;
 }
 .rw-harness-diagnostic summary {
@@ -381,19 +317,20 @@ textarea.rw-field {
   color: var(--foreground);
 }
 .rw-dialog {
-  max-height: calc(100vh - 64px);
+  border-radius: 10px;
+  max-height: calc(100dvh - 32px);
 }
 .rw-dialog-body {
-  padding: 4px 6px;
-  margin: 0 -6px;
-  font-size: 13px;
+  padding: 4px;
+  margin: 0 -4px;
+  font-size: 14px;
   flex: 0 1 auto;
 }
 .rw-provider {
   display: flex;
   align-items: center;
-  gap: 9px;
-  padding: 11px 0;
+  gap: 8px;
+  padding: 12px 0;
   border-bottom: 1px solid var(--border);
 }
 .rw-provider small {
@@ -401,9 +338,9 @@ textarea.rw-field {
   overflow-wrap: anywhere;
 }
 .rw-banner {
-  padding: 11px;
-  background: var(--wash);
-  border: 1px solid var(--line);
+  padding: 12px;
+  background: var(--brand-wash);
+  border: 1px solid var(--border);
   border-radius: 8px;
   font-size: 12px;
 }
@@ -411,68 +348,72 @@ textarea.rw-field {
   color: var(--brand);
 }
 .rw-palette {
-  max-height: min(68vh, 560px);
+  max-width: min(608px, 100vw - 32px);
+  max-height: 86dvh;
 }
 .rw-palette-search {
-  padding: 16px;
+  height: 52px;
+  flex: none;
+  padding-inline: 16px;
   border-bottom: 1px solid var(--border);
   gap: 12px;
-  color: var(--dim);
+  color: var(--muted-foreground);
 }
 .rw-palette-search input {
   font-size: 15px;
 }
 .rw-results {
+  max-height: min(396px, 55dvh);
   overflow: auto;
   min-height: 0;
   padding: 7px;
 }
 .rw-result {
   gap: 10px;
-  min-height: 36px;
+  min-height: 44px;
   width: 100%;
   border-radius: 6px;
   text-align: left;
   padding: 8px 10px;
-  font-size: 13px;
+  font-size: 14px;
 }
 .rw-result small,
 .rw-result svg,
 .rw-palette-footer {
-  color: var(--dim);
+  color: var(--muted-foreground);
 }
 .rw-result:hover {
   background: var(--muted);
 }
 .rw-result[aria-selected='true'] {
-  background: var(--wash);
+  background: var(--brand-wash);
   color: var(--brand);
 }
 .rw-palette-footer {
-  padding: 11px 16px;
-  font-size: 11px;
+  padding: 12px 16px;
+  font-size: 12px;
   border-top: 1px solid var(--border);
 }
 .rw-palette-footer kbd {
   margin-left: 10px;
 }
-.rw-grimoire-panel {
-  width: min(860px, 96vw);
+.rw-evo-panel {
+  width: min(800px, 100vw);
 }
 .rw-answer-panel {
-  width: min(570px, 96vw);
+  width: min(480px, 100vw);
 }
 .rw-drawer-body {
-  padding: 16px 20px 25px;
-  font-size: 13px;
+  padding: 24px;
+  font-size: 14px;
 }
-.rw-grimoire {
+.rw-evo {
   display: flex;
   flex-direction: column;
   gap: 16px;
   height: 100%;
 }
-.rw-grimoire .rw-select {
+.rw-evo .rw-select {
   flex: 0 0 145px;
 }
 .rw-records {
@@ -486,15 +427,14 @@ textarea.rw-field {
   display: block;
   text-align: left;
   width: 100%;
-  padding: 9px 11px;
+  padding: 8px 12px;
   font-size: 12px;
   border-radius: 7px;
   overflow-wrap: anywhere;
 }
 .rw-markdown,
 .rw-output,
-.rw-log,
-.rw-stream {
+.rw-log {
   user-select: text;
   font: 12px/1.6 var(--font-mono);
   white-space: pre-wrap;
@@ -505,7 +445,7 @@ textarea.rw-field {
   overflow: auto;
 }
 .rw-markdown h3 {
-  margin-block: 13px 8px;
+  margin-block: 14px 8px;
   font: 600 16px var(--font-sans);
 }
 .rw-log {
@@ -515,170 +455,262 @@ textarea.rw-field {
   max-height: 60vh;
 }
 
-/* Full-canvas workspaces */
-.rw-full {
+.rw-shell .rw-utility-head h2 {
+  letter-spacing: 0;
+  font-size: 18px;
+  font-weight: 600;
+}
+.rw-map,
+.rw-signals {
+  height: 100%;
   display: flex;
   flex-direction: column;
-  overflow: auto;
-}
-.rw-toolbar,
-.rw-review-bar {
-  flex: none;
-  min-height: 54px;
-  padding: 10px 20px;
-  gap: 16px;
-  flex-wrap: wrap;
-}
-.rw-toolbar {
+  min-height: 0;
   background: var(--card);
 }
-.rw-chart {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) var(--inspector-width);
-  flex: 1;
-  min-height: 0;
-}
-.rw-chart > svg {
-  width: 100%;
-  height: 100%;
-}
-.rw-chart-canvas {
-  background: var(--chart-bg);
-  border-color: var(--border);
-}
-.rw-map-readout {
+.rw-utility-head {
+  min-height: 48px;
+  padding: 3px 16px;
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  flex: none;
-  gap: 6px 16px;
-  padding: 12px 12px 0;
-  color: var(--muted-foreground);
-  font-size: 11px;
+  gap: 4px 12px;
+  border-bottom: 1px solid var(--border);
+  background: var(--background);
 }
-.rw-star-hud {
+.rw-utility-head h2 {
+  margin-right: auto;
+}
+.rw-utility-head .rw-field {
+  width: min(240px, 100%);
+}
+.rw-utility-head button[aria-pressed='true'],
+.rw-map-side nav button[aria-pressed='true'],
+.rw-record-list button[aria-pressed='true'] {
+  color: var(--brand);
+  background: var(--brand-wash);
+}
+.rw-map-body {
+  flex: 1;
   display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: 4px;
-  width: min(100%, 326px);
-  margin-left: auto;
-  padding: 8px 12px;
-  border: 1px solid var(--line);
-  border-radius: 10px;
-  background: var(--chart-hud-bg);
-  box-shadow: var(--shadow-sm);
-  backdrop-filter: blur(12px);
-  font-variant-numeric: tabular-nums;
-  color: var(--muted-foreground);
+  grid-template-columns: minmax(0, 1fr) 288px;
+  min-height: 0;
 }
-.rw-star-hud strong {
-  color: var(--foreground);
-}
-.rw-star-tip {
-  pointer-events: none;
-  visibility: hidden;
-  opacity: 0;
-  font: 15px var(--font-mono);
-  transition: opacity 100ms ease;
-}
-.rw-star-tip rect {
-  fill: var(--popover);
-  stroke-width: 1.5;
-  filter: drop-shadow(
-    0 5px 10px color-mix(in oklab, var(--shadow-color) 28%, transparent)
-  );
-}
-.rw-star:is(:hover, :focus-visible) .rw-star-tip {
-  visibility: visible;
-  opacity: 1;
-}
-.rw-star:focus-visible {
-  outline: none;
-}
-.rw-star:is(:hover, :focus-visible) .rw-star-target {
-  stroke: var(--brand);
-  stroke-width: 2;
-  fill: color-mix(in oklab, var(--brand) 16%, transparent);
-}
+.rw-map-canvas,
 .rw-map-side {
-  padding: 20px;
-  overflow-wrap: anywhere;
-}
-.rw-tarot {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 20px;
-  width: min(1100px, 94%);
-  margin: auto;
-  padding: 18px 0 28px;
-}
-.rw-arcana {
-  position: relative;
-  overflow: hidden;
-  min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: clamp(8px, 3vh - 12px, 16px);
-  padding: clamp(16px, 2.6vh, 25px) clamp(14px, 1.8vw, 25px);
-  border: 1px solid color-mix(in oklab, var(--ink) 42%, var(--border));
-  border-radius: 16px;
-  --frame:
-    inset 0 0 0 4px var(--card),
-    inset 0 0 0 5px color-mix(in oklab, var(--ink) 16%, transparent);
-  background:
-    radial-gradient(
-      ellipse 100% 55% at 50% 0%,
-      color-mix(in oklab, var(--ink) 11%, transparent),
-      transparent
-    ),
-    var(--tarot-plate);
-  box-shadow: var(--frame), var(--shadow-sm);
-  color: var(--foreground);
-  text-align: center;
+  gap: 16px;
+  min-height: 0;
+  min-width: 0;
+  padding: 16px;
+}
+.rw-map-canvas .rw-select {
+  flex: 0 1 196px;
+}
+.rw-map-canvas > svg {
+  width: 100%;
+  flex: 1;
+  min-height: 0;
+}
+.rw-node {
+  cursor: pointer;
+}
+.rw-node:focus-visible {
+  outline: 2px solid var(--ring);
+}
+.rw-map-side {
+  overflow: auto;
+  overflow-wrap: anywhere;
+  background: var(--background);
+}
+.rw-map-side code {
+  user-select: text;
+}
+.rw-map-side .rw-stack {
+  flex: none;
+}
+.rw-map-side nav button {
+  display: block;
+  min-height: var(--control-size);
+  width: 100%;
+  text-align: left;
+  padding: 8px;
+  font: 12px/18px var(--font-mono);
   overflow-wrap: anywhere;
 }
-.rw-arcana:is(:hover, :focus-within) {
-  border-color: var(--ink);
-  box-shadow:
-    var(--frame),
-    var(--shadow-float),
-    0 0 22px -10px color-mix(in oklab, var(--ink) 32%, transparent);
+.rw-map-side nav button:hover,
+.rw-signal h3 button:hover {
+  background: var(--accent);
 }
-.rw-tarot-emblem {
-  border-color: var(--tarot-hairline);
-  background:
-    radial-gradient(
-      ellipse at 50% 0%,
-      color-mix(in oklab, var(--ink) 16%, transparent),
-      transparent 72%
-    ),
-    var(--tarot-well);
+.rw-signal-list {
+  flex: 1;
+  overflow: auto;
 }
-.rw-tarot-target {
-  border-color: var(--tarot-hairline);
-  background: var(--tarot-well);
-  color: var(--foreground);
+.rw-signal {
+  max-width: 840px;
+  padding: 24px;
+  margin-inline: auto;
+  border-bottom: 1px solid var(--border);
+  overflow-wrap: anywhere;
 }
-.rw-tarot-target:hover,
-.rw-tarot-target:focus-visible {
-  border-color: var(--ink);
-  background: color-mix(in oklab, var(--ink) 9%, var(--tarot-well));
-  color: var(--ink);
+.rw-signal h3 button {
+  font: 600 18px/24px var(--font-mono);
+  min-height: var(--control-size);
+  text-align: left;
 }
-.rw-tarot-metrics {
-  border-color: var(--tarot-hairline);
-  background: color-mix(in oklab, var(--tarot-well) 60%, transparent);
+.rw-signal-metric {
+  display: flex;
+  gap: 8px 16px;
+  flex-wrap: wrap;
+  align-items: center;
+  margin: 4px 0 8px;
 }
-.rw-tarot-metrics > div {
-  border-color: var(--tarot-hairline);
+.rw-signal-meter {
+  width: 120px;
+  height: 4px;
+  background: var(--accent);
 }
-.rw-score-basis {
-  margin-top: 6px;
-  font-size: 11px;
-  line-height: 1.4;
-  text-wrap: balance;
+.rw-signal-meter span {
+  height: 100%;
+  display: block;
+  background: var(--brand);
+}
+.rw-signal p {
+  color: var(--text-secondary);
+  margin-bottom: 8px;
+}
+.rw-signal > button {
+  margin-top: 4px;
+}
+.rw-dialog-settings {
+  max-width: 640px;
+}
+.rw-dialog-acp {
+  max-width: 672px;
+}
+.rw-dialog .rw-stack,
+.rw-provider,
+.rw-dialog-body {
+  overflow-wrap: anywhere;
+}
+.rw-dialog .rw-line,
+.rw-provider,
+.rw-rail {
+  flex-wrap: wrap;
+}
+.rw-dialog .rw-log,
+.rw-details-body,
+.rw-dialog-body {
+  user-select: text;
+}
+.rw-dialog,
+.rw-palette {
+  scale: 1;
+  transition-property: opacity;
+  transition-duration: 120ms;
+}
+.rw-palette {
+  transition-duration: 0s;
+}
+.rw-group-label {
+  font-size: 12px;
+  font-weight: 600;
   color: var(--muted-foreground);
+  padding: 8px;
 }
-.rw-arcana:is(:hover, :focus-within) .rw-score-basis {
-  color: var(--foreground);
+.rw-palette-footer {
+  flex-wrap: wrap;
+}
+.rw-palette-search .rw-field:focus {
+  outline: none;
+}
+.rw-palette-search:focus-within {
+  box-shadow: inset 0 -2px var(--ring);
+}
+.rw-record-list button {
+  min-height: var(--control-size);
+}
+.rw-output,
+.rw-dialog-body pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+:is(.rw-details, .rw-answer-panel, .rw-evo-panel, .rw-files-drawer) {
+  transition:
+    opacity 150ms ease-out,
+    translate 150ms ease-out;
+}
+:is(.rw-details, .rw-answer-panel, .rw-evo-panel, .rw-files-drawer):is(
+  [data-starting-style],
+  [data-ending-style]
+) {
+  translate: 8px;
+  opacity: 0;
+}
+@media (max-width: 880px) {
+  .rw-map,
+  .rw-signals {
+    overflow: auto;
+  }
+  .rw-map-body {
+    display: block;
+  }
+  .rw-map-canvas {
+    min-height: 380px;
+  }
+  .rw-map-side {
+    border-left: none;
+    border-top: 1px solid var(--border);
+  }
+  .rw-utility-head {
+    height: auto;
+    flex: none;
+  }
+  .rw-signal-list {
+    overflow: visible;
+  }
+}
+@media (max-width: 600px) {
+  .rw-provider > div {
+    flex-basis: 100%;
+  }
+  .rw-records {
+    display: flex;
+    flex-direction: column;
+  }
+  .rw-record-list,
+  .rw-markdown {
+    min-height: 160px;
+  }
+  .rw-record-list {
+    max-height: 30vh;
+  }
+  .rw-palette-footer {
+    gap: 4px;
+    padding: 8px;
+  }
+  .rw-result {
+    gap: 4px;
+    padding-inline: 4px;
+  }
+  .rw-dialog,
+  .rw-drawer-body,
+  .rw-details .rw-details-body {
+    padding: 16px;
+  }
+  .rw-dialog-body .rw-line > .rw-field {
+    flex-basis: 100%;
+  }
+  .rw-utility-head .rw-actions {
+    gap: 0;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  :is(.rw-details, .rw-answer-panel, .rw-evo-panel, .rw-files-drawer):is(
+    [data-starting-style],
+    [data-ending-style]
+  ) {
+    translate: none;
+  }
 }

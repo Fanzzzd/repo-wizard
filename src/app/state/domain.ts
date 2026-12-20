@@ -143,7 +143,7 @@ export function initialModel(): AppModel {
     arenaCompareModels: null,
     review: null,
     reviewBusy: false,
-    cliStatus: 'Check CLI',
+    cliStatus: '',
   };
 }
 export const basename = (path: string) =>

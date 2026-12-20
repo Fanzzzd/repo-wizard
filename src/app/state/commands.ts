@@ -226,7 +226,7 @@ export const OpenFolder = Command.make('OpenFolder', {}, () =>
   task('open', async () => {
     if (!isTauri())
       throw Error(
-        'Open Repo Wizard on desktop to choose a local folder, or try Load Interactive Demo.'
+        'Open Repo Wizard on desktop to choose a local folder, or try the sample comparison.'
       );
     const rootPath = await open({
       directory: true,
@@ -545,13 +545,13 @@ export const ExportTarotPoster = Command.make(
   { args: { input: Poster } },
   ({ input }) =>
     task('poster', async () => {
-      const name = input.repoName + '-tarot-' + Date.now() + '.svg';
+      const name = input.repoName + '-signals-' + Date.now() + '.svg';
       const result = await exportPosterSvg(
         buildTarotPosterSvg(input),
         name,
         isTauri() ? await downloadDir() : undefined
       );
-      return M.Notice({ title: 'Poster saved · ' + result.path });
+      return M.Notice({ title: 'Summary saved · ' + result.path });
     })
 );
 export const CopyText = Command.make(
@@ -569,6 +569,7 @@ function prepare(
 ) {
   return task('prompt', async () => {
     const result = await buildPrompt({
+      options: { dryRun: isDemoPath(a.rootPath) },
       ...a,
       files: [...a.files],
       metaPrompts: a.metaPrompts.map(x => ({

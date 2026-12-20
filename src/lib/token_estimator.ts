@@ -60,10 +60,10 @@ export interface BudgetPreset {
 }
 
 export const CONTEXT_BUDGET_PRESETS: BudgetPreset[] = [
-  { id: 'snipe', label: '32k Sniper', limit: 32_000, sweetSpot: 18_000 },
-  { id: 'focus', label: '64k Focus', limit: 64_000, sweetSpot: 36_000 },
-  { id: 'deep', label: '128k Grimoire', limit: 128_000, sweetSpot: 64_000 },
-  { id: 'titan', label: '200k Titan', limit: 200_000, sweetSpot: 96_000 },
+  { id: 'snipe', label: '32k', limit: 32_000, sweetSpot: 18_000 },
+  { id: 'focus', label: '64k', limit: 64_000, sweetSpot: 36_000 },
+  { id: 'deep', label: '128k', limit: 128_000, sweetSpot: 64_000 },
+  { id: 'titan', label: '200k', limit: 200_000, sweetSpot: 96_000 },
 ];
 
 /**

@@ -230,7 +230,7 @@ export function updateTurn(t: Transition, msg: AppMessage, confirmed = false) {
         live = duel || msg._tag === 'RunAcpSingle';
       if (live && isDemoPath(rootPath)) return fail('Sample runs in memory.');
       if (busy) return fail('A turn is already in progress.');
-      if (m.loading) return fail('The workspace is loading.');
+      if (m.loading) return fail('The repository is loading.');
       const closedLoop = msg._tag === 'RunAcpSingle' && harnessArmed(m);
       if (!rootPath) return send(M.OpenFolder());
       if (live && (m.reviewBusy || m.review)) {
@@ -239,7 +239,7 @@ export function updateTurn(t: Transition, msg: AppMessage, confirmed = false) {
       }
       if (live && !m.instructions.trim()) {
         patch({ view: 'workspace', panel: 'compose' });
-        return fail('Add instructions or choose a spell first.');
+        return fail('Add task instructions or choose a template first.');
       }
       // The closed loop packs its own context, so selection state is irrelevant.
       if (!closedLoop && (m.contextPending || m.contextBusy))
@@ -252,14 +252,14 @@ export function updateTurn(t: Transition, msg: AppMessage, confirmed = false) {
         ) {
           if (!allAgents(m).some(a => getProbe(m, a.id)?.ok))
             send(M.OpenModal({ modal: 'acp' }));
-          return fail('Probe and bind an ACP provider for each contestant.');
+          return fail('Probe and bind an ACP provider for each agent.');
         }
         if (
           new Set(
             contestants.map(c => JSON.stringify([c.acpAgentId, c.acpModelId]))
           ).size < contestants.length
         )
-          return fail('Choose a different model for each contestant.');
+          return fail('Choose a different model for each agent.');
         if (comparison && !confirmed)
           return patch({ confirmation: Confirmation.ReplaceComparison() });
         patch({ preparingComparison: submitDraft(), view: 'arena' });
@@ -499,7 +499,7 @@ export function updateTurn(t: Transition, msg: AppMessage, confirmed = false) {
       const turnsLabel = r.turns + (r.turns === 1 ? ' turn' : ' turns');
       if (r.verified) {
         sound('victory');
-        notice('Verified · ' + summary.verifyCmd + ' · ' + turnsLabel);
+        notice('Candidate passed ' + summary.verifyCmd + ' · ' + turnsLabel);
       } else
         notice(
           'Verify failed · ' + turnsLabel + ' · review before applying',
