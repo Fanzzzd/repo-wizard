@@ -6,31 +6,33 @@ import {
 import { cn } from '#lib/cn';
 
 const base =
-  'inline-flex h-8.5 shrink-0 items-center justify-center gap-1.5 rounded-md border border-transparent px-3.5 ' +
-  'text-[13px] leading-none font-medium whitespace-nowrap no-underline select-none ' +
-  'transition-[background-color,border-color,color,opacity,transform] duration-150 active:scale-[0.98] ' +
-  'data-[disabled]:cursor-not-allowed data-[disabled]:opacity-50 [&_svg]:size-[15px] [&_svg]:shrink-0 ' +
+  'inline-flex h-[var(--control-size)] min-h-[var(--control-size)] shrink-0 items-center justify-center gap-2 rounded-md border border-transparent px-3 ' +
+  'text-sm leading-5 font-semibold whitespace-nowrap no-underline select-none ' +
+  'transition-colors duration-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring ' +
+  'data-[disabled]:cursor-not-allowed data-[disabled]:bg-muted data-[disabled]:text-disabled [&_svg]:size-4 [&_svg]:shrink-0 ' +
   'data-[loading]:before:size-3 data-[loading]:before:animate-spin data-[loading]:before:rounded-full ' +
   'data-[loading]:before:border-2 data-[loading]:before:border-current data-[loading]:before:border-r-transparent';
 
+const solid =
+  'bg-brand-soft text-brand-soft-foreground enabled:hover:bg-brand-hover enabled:active:bg-brand-pressed';
 const variants = {
-  default: 'bg-primary text-primary-foreground hover:bg-primary/85',
-  secondary: 'bg-secondary text-secondary-foreground hover:bg-accent',
+  default: solid,
+  secondary: 'bg-secondary text-secondary-foreground enabled:hover:bg-muted',
   outline:
-    'border-input bg-background text-foreground shadow-sm hover:bg-accent hover:text-accent-foreground',
-  ghost: 'text-foreground hover:bg-accent hover:text-accent-foreground',
-  brand: 'bg-brand-soft text-brand-soft-foreground hover:bg-brand-soft/85',
+    'border-input bg-card text-foreground enabled:hover:bg-accent enabled:active:bg-muted',
+  ghost: 'text-foreground enabled:hover:bg-accent enabled:active:bg-muted',
+  brand: solid,
   destructive:
-    'bg-destructive text-destructive-foreground hover:bg-destructive/85',
-  link: 'h-auto px-0 text-foreground underline decoration-transparent underline-offset-4 hover:decoration-current',
+    'bg-destructive text-destructive-foreground enabled:hover:underline',
+  link: 'px-0 text-brand underline underline-offset-4',
 } as const;
 
 const sizes = {
   default: '',
-  sm: 'h-7 rounded-sm px-2.5 text-xs',
-  lg: 'h-10 px-5 text-sm',
-  icon: 'w-8.5 px-0',
-  'icon-sm': 'h-7 w-7 rounded-sm px-0',
+  sm: 'px-2',
+  lg: 'h-11 px-5',
+  icon: 'w-[var(--control-size)] px-0',
+  'icon-sm': 'w-[var(--control-size)] px-0',
 } as const;
 
 export type ButtonVariant = keyof typeof variants;
@@ -62,6 +64,7 @@ export const Button = <Msg, R = never>(
     readonly variant?: ButtonVariant | undefined;
     readonly size?: ButtonSize | undefined;
     readonly class?: string | undefined;
+    readonly pressed?: boolean | undefined;
     readonly loading?: boolean | undefined;
     readonly element?: ButtonElement<Msg, R> | undefined;
     readonly props?: ButtonProps | undefined;
@@ -77,4 +80,13 @@ export const Button = <Msg, R = never>(
         : options.props,
   })
     .class(buttonVariants(options))
+    .attr(
+      'aria-pressed',
+      options.pressed === undefined
+        ? undefined
+        : options.pressed
+          ? 'true'
+          : 'false'
+    )
+    .attr('aria-busy', options.loading ? 'true' : undefined)
     .attr('data-loading', options.loading === true ? '' : undefined);

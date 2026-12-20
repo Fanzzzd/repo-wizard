@@ -28,6 +28,19 @@
   --color-brand-foreground: var(--brand-foreground);
   --color-brand-soft: var(--brand-soft);
   --color-brand-soft-foreground: var(--brand-soft-foreground);
+  --color-brand-hover: var(--brand-hover);
+  --color-brand-pressed: var(--brand-pressed);
+  --color-text-secondary: var(--text-secondary);
+  --color-rule-soft: var(--rule-soft);
+  --color-disabled: var(--disabled);
+  --color-compare-line: var(--compare-line);
+  --color-compare-word: var(--compare-word);
+  --color-add-line: var(--add-line);
+  --color-add-word: var(--add-word);
+  --color-remove-line: var(--remove-line);
+  --color-remove-word: var(--remove-word);
+  --color-syntax-keyword: var(--syntax-keyword);
+  --color-syntax-string: var(--syntax-string);
   --color-brand-wash: var(--brand-wash);
   --color-destructive: var(--destructive);
   --color-destructive-foreground: var(--destructive-foreground);
@@ -94,8 +107,9 @@
   }
 
   body {
-    font-size: 13px;
-    line-height: 1.5;
+    font-size: 14px;
+    line-height: 20px;
+    font-variant-numeric: tabular-nums;
     background: var(--background);
     color: var(--foreground);
     margin: 0;
@@ -118,55 +132,26 @@
   }
 
   ::selection {
-    background: color-mix(in oklab, var(--brand-soft) 45%, transparent);
+    background: var(--brand);
+    color: var(--brand-foreground);
   }
 }
 
-/* Elevated observatory surface subtle grain & glow helpers */
 .rw-surface-panel {
   background: var(--card);
   border-color: var(--border);
 }
-
 .rw-observatory-bg {
-  background:
-    radial-gradient(
-      ellipse 75% 55% at 50% 0%,
-      color-mix(in oklab, var(--brand) 14%, transparent),
-      transparent 70%
-    ),
-    radial-gradient(
-      ellipse 55% 45% at 85% 95%,
-      color-mix(in oklab, var(--brand-soft) 10%, transparent),
-      transparent 72%
-    ),
-    var(--background);
+  background: var(--background);
 }
-
-.rw-spotlight-card {
-  position: relative;
-  transition:
-    border-color 180ms ease,
-    transform 180ms ease,
-    box-shadow 200ms ease,
-    background-color 180ms ease;
-}
-
-.rw-spotlight-card:hover {
-  border-color: color-mix(in oklab, var(--brand) 48%, var(--border));
-  box-shadow: 0 8px 28px -12px
-    color-mix(in oklab, var(--brand) 28%, transparent);
-}
-
-.rw-shimmer {
-  background-image: linear-gradient(
-    90deg,
-    transparent 0%,
-    color-mix(in oklab, var(--brand) 18%, transparent) 50%,
-    transparent 100%
-  );
-  background-size: 200% 100%;
-  animation: var(--animate-rw-shimmer);
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation: none !important;
+    transition: none !important;
+    scroll-behavior: auto !important;
+  }
 }
 
 .thin-scrollbar::-webkit-scrollbar {
@@ -190,4 +175,56 @@
 }
 .hide-scrollbar::-webkit-scrollbar {
   display: none;
+}
+
+/* Monaco 0.50 emits compact inline style strings for whole-line decorations. */
+.monaco-editor .cdr.char-insert[style*='width: 100%'],
+.monaco-editor .cdr.char-delete[style*='width: 100%'],
+.monaco-editor .cdr.char-insert[style*='width:100%'],
+.monaco-editor .cdr.char-delete[style*='width:100%'] {
+  background-color: transparent;
+}
+.monaco-editor .rw-compare-rule {
+  border-left: 2px solid var(--warning);
+}
+.monaco-editor .view-overlays {
+  isolation: isolate;
+}
+.monaco-editor .view-overlays .selected-text {
+  z-index: 1;
+}
+.monaco-editor .view-line span.rw-selected-ink {
+  background-color: var(--vscode-editor-selectionBackground);
+  color: var(--vscode-editor-selectionForeground) !important;
+}
+@media (forced-colors: active) {
+  .monaco-editor .cdr:is(.char-insert, .char-delete) {
+    border-bottom: 2px solid CanvasText;
+  }
+  .monaco-editor .view-line span.rw-selected-ink {
+    background-color: Highlight;
+    color: HighlightText !important;
+    forced-color-adjust: none;
+  }
+}
+.rw-editor-fallback {
+  height: 100%;
+  overflow: auto;
+  padding: 16px;
+  background: var(--card);
+  user-select: text;
+}
+.rw-editor-fallback pre {
+  font: 14px/22px var(--font-mono);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  margin: 12px 0;
+}
+.rw-editor-fallback button {
+  display: block;
+  margin: 12px 0;
+  min-height: var(--control-size);
+  padding: 0 12px;
+  border: 1px solid var(--input);
+  border-radius: 6px;
 }

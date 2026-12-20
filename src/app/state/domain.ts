@@ -17,8 +17,8 @@ import {
 } from '../types';
 
 export const settings: Preferences = {
-  theme: 'cornflower',
-  dark: true,
+  theme: 'paper',
+  dark: false,
   letterShortcutsEnabled: true,
   arcaneQuipsEnabled: false,
   sfxEnabled: false,

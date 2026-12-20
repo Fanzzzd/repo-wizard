@@ -32,6 +32,7 @@ export const ViewMode = S.Literals([
 ]);
 export type ViewMode = typeof ViewMode.Type;
 export const themes = [
+  'paper',
   'cornflower',
   'ember',
   'violet',

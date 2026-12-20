@@ -13,8 +13,8 @@ export const isMac = () =>
   /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent || '');
 export const modKey = (suffix: string) =>
   isMac() ? '⌘' + suffix : 'Ctrl+' + suffix;
-export const icon = (h: H, node: IconNode, size = 15) =>
-  Icon(h, node, { size });
+export const icon = (h: H, node: IconNode, size = 16) =>
+  Icon(h, node, { size, strokeWidth: 1.75 });
 export const key = (h: H, label: string) => Kbd(h).children(label);
 export const button = (
   h: H,
@@ -22,12 +22,17 @@ export const button = (
   onPress: AppMessage,
   node?: IconNode,
   variant: ButtonVariant = 'ghost',
-  disabled = false
+  disabled = false,
+  state: { pressed?: boolean; busy?: boolean } = {}
 ) =>
-  Button(h, { variant, size: 'sm', onPress, props: { disabled } }).children(
-    node && icon(h, node),
-    label
-  );
+  Button(h, {
+    variant,
+    size: 'sm',
+    onPress,
+    props: { disabled },
+    pressed: state.pressed,
+    loading: state.busy,
+  }).children(node && icon(h, node), label);
 export const iconButton = (
   h: H,
   label: string,
@@ -63,7 +68,10 @@ export const picker = (
 ) =>
   h.label.class('rw-select').children(
     h.select
-      .attr('aria-label', label)
+      .attrs({
+        'aria-label': label,
+        title: options.find(o => o.id === value)?.name ?? label,
+      })
       .value(value)
       .disabled(disabled)
       .on('change', e => select(e.value))
@@ -97,10 +105,14 @@ export const row = (
   title: string,
   onPress: AppMessage,
   node: IconNode,
-  checked = false
+  checked?: boolean
 ) =>
   h.button
     .class('rw-option')
+    .attr(
+      'aria-pressed',
+      checked === undefined ? undefined : checked ? 'true' : 'false'
+    )
     .on('click', onPress)
     .children(
       icon(h, node),
@@ -137,10 +149,7 @@ export function popover(
               .class('rw-menu-trigger')
               .attrs({ title: label, 'aria-label': label }),
           })
-          .children(
-            icon(h, node, menu === 'studio' ? 18 : 14),
-            menu === 'spells' && label
-          ),
+          .children(icon(h, node), menu === 'spells' && label),
         p
           .portal(h.div)
           ?.children(

@@ -107,8 +107,17 @@ export const InitWorkspace = Command.make('InitWorkspace', {}, () =>
       getInitialWorkspacePath(),
       load(local).catch(() => ({})),
     ]);
+    const theme = storageGet('repo-wizard.theme');
+    const scheme = storageGet('repo-wizard.scheme');
     const preferences = Option.getOrElse(
-      S.decodeUnknownOption(Preferences)({ ...settings, ...stored }),
+      S.decodeUnknownOption(Preferences)({
+        ...settings,
+        ...(S.is(ThemeName)(theme) ? { theme } : {}),
+        ...(scheme === 'light' || scheme === 'dark'
+          ? { dark: scheme === 'dark' }
+          : {}),
+        ...stored,
+      }),
       () => settings
     );
     if (

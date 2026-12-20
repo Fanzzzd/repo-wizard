@@ -138,8 +138,8 @@ export function Header(h: H, m: AppModel) {
               h.img.attrs({
                 src: '/observatory.svg',
                 alt: '',
-                width: '27',
-                height: '27',
+                width: '24',
+                height: '24',
               }),
               h.strong
                 .class('truncate')

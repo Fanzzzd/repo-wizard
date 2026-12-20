@@ -1182,13 +1182,9 @@ describe('Closed-loop harness', () => {
       scene.given(armed()).expect(Locator.text('Run & Verify')).toHaveCount(1);
       scene.expect(Locator.attr('data-harness-note', 'true')).toHaveCount(1);
       scene
-        .expect(
-          Locator.and(
-            Locator.className('rw-cauldron'),
-            Locator.attr('data-bypassed', 'true')
-          )
-        )
+        .expect(Locator.text('Context will be selected automatically'))
         .toHaveCount(1);
+      scene.expect(Locator.className('rw-cauldron')).toHaveCount(0);
       scene
         .expect(
           Locator.and(
@@ -1295,6 +1291,10 @@ describe('Closed-loop harness', () => {
             Locator.attr('data-state', state)
           );
         const editor = AttachMonacoDiff({
+          purpose: 'review',
+          documentKey: JSON.stringify(['b', 'c1']),
+          originalAriaLabel: 'Snapshot · src/a.ts',
+          modifiedAriaLabel: 'Selected · Local · src/a.ts',
           original: 'old',
           modified: 'fixed',
           language: 'typescript',
@@ -1582,6 +1582,10 @@ describe('UX Craft, State Reliability & Demo Mode', () => {
           },
         };
         const editor = AttachMonacoDiff({
+          purpose: 'review',
+          documentKey: JSON.stringify(['demo-backup', 'c1']),
+          originalAriaLabel: 'Snapshot · a.ts',
+          modifiedAriaLabel: 'Selected · a.ts',
           original: 'old1',
           modified: 'new1',
           language: 'typescript',
@@ -1613,6 +1617,10 @@ describe('UX Craft, State Reliability & Demo Mode', () => {
           .given(stepped)
           .expectMount(
             AttachMonacoDiff({
+              purpose: 'review',
+              documentKey: JSON.stringify(['demo-backup', 'c2']),
+              originalAriaLabel: 'Snapshot · b.ts',
+              modifiedAriaLabel: 'Selected · b.ts',
               original: 'old2',
               modified: 'new2',
               language: 'typescript',
@@ -1729,6 +1737,45 @@ describe('UX Craft, State Reliability & Demo Mode', () => {
     assert.isTrue(next.model.contextPending);
     assert.strictEqual(next.jobs.length, 1);
   });
+
+  it.effect(
+    'mounts the two submitted sources with a stable comparison identity',
+    () =>
+      Effect.gen(function* () {
+        const { createDemoWorkspacePatch } = yield* Effect.promise(
+          () => import('#lib/demo_workspace')
+        );
+        const model = transition(
+          initialModel(),
+          M.DemoWorkspaceLoaded({ patch: createDemoWorkspacePatch() })
+        ).model;
+        const comparison = model.submittedComparison!;
+        const [original, modified] = comparison.slots.map(slot => {
+          const op = slot.analysis!.operations[0];
+          if (op.type !== 'modify') throw Error('Expected sample modification');
+          return op.content;
+        });
+        const scene = yield* HtmlScene.make(Observatory, {});
+        scene.given(model).expectMount(
+          AttachMonacoDiff({
+            purpose: 'compare',
+            documentKey: JSON.stringify([
+              comparison.generation,
+              'src/deliver.js',
+              'A',
+              'B',
+            ]),
+            originalAriaLabel: 'A · Proposal A · src/deliver.js',
+            modifiedAriaLabel: 'B · Proposal B · src/deliver.js',
+            original,
+            modified,
+            language: 'javascript',
+            dark: false,
+            renderSideBySide: true,
+          })
+        );
+      })
+  );
 
   it('deep-links demo compare view, keeps risk-first order, and allows Arena-to-Review staging', async () => {
     const { parseDemoUrlParams, createDemoWorkspacePatch } = await import(

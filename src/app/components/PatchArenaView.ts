@@ -633,11 +633,19 @@ function compare(
       ),
     h.div.class('rw-editor').onMount(
       AttachMonacoDiff({
+        purpose: 'compare',
+        documentKey: JSON.stringify([
+          m.submittedComparison?.generation,
+          path,
+          ...ids,
+        ]),
+        originalAriaLabel: pair[0].c.id + ' · ' + pair[0].c.name + ' · ' + path,
+        modifiedAriaLabel: pair[1].c.id + ' · ' + pair[1].c.name + ' · ' + path,
         original: proposal(opA),
         modified: proposal(opB),
         dark: m.dark,
         language: getLanguageForFilePath(path) ?? 'plaintext',
-        renderSideBySide: true,
+        renderSideBySide: !m.paneWidth || m.paneWidth >= 760,
       })
     )
   );

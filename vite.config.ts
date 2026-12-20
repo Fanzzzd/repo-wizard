@@ -16,6 +16,8 @@ export default defineConfig({
 
   build: {
     chunkSizeWarningLimit: 2600,
+    // Keep Monaco's icon glyphs inside its lazy stylesheet.
+    assetsInlineLimit: file => file.endsWith("/codicon.ttf") ? true : undefined,
     rollupOptions: {
       output: {
         manualChunks(id) {

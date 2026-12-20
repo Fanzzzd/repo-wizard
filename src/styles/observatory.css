@@ -24,7 +24,6 @@ html[data-theme] {
   --tarot-btn-fg: #ffffff;
 }
 html[data-theme].dark {
-  --shadow-float: 0 1px 2px #0004, 0 18px 65px -10px #000c;
   --chart-bg: radial-gradient(
     ellipse at 48% 46%,
     color-mix(in oklab, var(--brand) 15%, var(--card)) 0%,
@@ -60,7 +59,7 @@ html[data-theme].dark {
 }
 .rw-shell :is(h2, h3, strong, label),
 .rw-dialog strong {
-  font-weight: 570;
+  font-weight: 600;
 }
 .rw-shell h2 {
   font-size: 16px;
@@ -80,20 +79,17 @@ select,
 input[type='checkbox'] {
   cursor: pointer;
 }
-button:not(:disabled):active {
-  transform: scale(0.98);
-}
 button {
   transition:
-    background-color 0.14s,
-    color 0.14s,
-    border-color 0.14s,
-    transform 0.12s cubic-bezier(0.23, 1, 0.32, 1);
+    background-color 100ms,
+    color 100ms,
+    border-color 100ms;
 }
 button:disabled,
 select:disabled {
-  cursor: default;
-  opacity: 0.52;
+  cursor: not-allowed;
+  background-color: var(--muted);
+  color: var(--disabled);
 }
 label,
 textarea,
@@ -133,16 +129,15 @@ article {
   width: 100%;
   min-width: 0;
   border: 1px solid var(--input);
-  border-radius: 7px;
+  min-height: var(--control-size);
+  border-radius: 6px;
   background: var(--background);
   color: var(--foreground);
   padding: 8px 10px;
-  font-size: 12.5px;
-  line-height: 1.5;
+  font-size: 14px;
+  line-height: 20px;
   font-weight: 400;
-  transition:
-    border 0.16s,
-    box-shadow 0.16s;
+  transition: border-color 100ms;
 }
 label > .rw-field {
   margin-top: 6px;
@@ -174,8 +169,8 @@ textarea.rw-field {
 .rw-select select:focus,
 .rw-instructions:focus-within,
 .rw-filter:focus-within {
-  outline: none;
-  box-shadow: 0 0 0 3px var(--wash);
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
   border-color: var(--brand);
 }
 .rw-header {
@@ -215,11 +210,6 @@ textarea.rw-field {
   letter-spacing: -0.025em;
   width: fit-content;
   max-width: 100%;
-}
-.rw-brand img {
-  filter: drop-shadow(
-    0 0 7px color-mix(in oklab, var(--brand) 33%, transparent)
-  );
 }
 .rw-brand > svg,
 .rw-menu-trigger,
@@ -296,13 +286,14 @@ textarea.rw-field {
   display: none;
 }
 .rw-menu-trigger {
+  min-width: var(--control-size);
+  min-height: var(--control-size);
   padding: 5px 7px;
   border-radius: 6px;
   font-size: 12px;
 }
 .rw-header .rw-menu-trigger {
-  border: 1px solid var(--border);
-  height: 32px;
+  border: 1px solid var(--input);
 }
 .rw-menu-trigger:hover,
 .rw-launch:hover,
@@ -331,10 +322,10 @@ textarea.rw-field {
 }
 .rw-option {
   width: 100%;
-  min-height: 33px;
+  min-height: var(--control-size);
   padding: 6px 9px;
   text-align: left;
-  font-size: 12.5px;
+  font-size: 14px;
   border-radius: 6px;
 }
 .rw-option > svg,
@@ -370,6 +361,7 @@ textarea.rw-field {
   padding: 2px 8px 10px;
 }
 .rw-swatches button {
+  min-height: var(--control-size);
   padding: 3px;
   border: 1px solid transparent;
   border-radius: 7px;
@@ -387,6 +379,9 @@ textarea.rw-field {
   height: 18px;
   background: #8b9fe8;
   border-radius: 4px;
+}
+[data-swatch='paper'] span {
+  background: #184abd;
 }
 [data-swatch='ember'] span {
   background: #ee9a5c;
@@ -691,20 +686,6 @@ textarea.rw-field {
 .rw-agent > .rw-line {
   height: 24px;
 }
-.rw-shell .rw-primary {
-  background: var(--brand);
-  color: var(--brand-foreground);
-  height: 38px;
-  font-size: 13px;
-  font-weight: 610;
-  border: 1px solid color-mix(in oklab, var(--foreground) 18%, transparent);
-  box-shadow:
-    inset 0 1px #fff2,
-    0 4px 14px color-mix(in oklab, var(--brand) 9%, transparent);
-}
-.rw-primary:hover {
-  filter: brightness(1.08);
-}
 .rw-primary kbd {
   color: inherit;
   box-shadow: none;
@@ -828,14 +809,6 @@ textarea.rw-field {
   flex: none;
   margin-top: 1px;
   color: var(--success);
-}
-.rw-manual-bypassed {
-  opacity: 0.56;
-  transition: opacity 0.16s ease;
-}
-.rw-manual-bypassed:hover,
-.rw-manual-bypassed:focus-within {
-  opacity: 0.88;
 }
 .rw-live-pill {
   display: flex;

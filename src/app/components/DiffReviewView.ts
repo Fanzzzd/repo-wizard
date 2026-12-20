@@ -241,10 +241,19 @@ export function DiffReviewView(h: H, m: AppModel) {
         h.div.class('rw-warnings').attr('role', 'alert').children(s.error),
       h.div.class('rw-editor').onMount(
         AttachMonacoDiff({
+          purpose: 'review',
+          documentKey: JSON.stringify([s.backupId, change.id]),
+          originalAriaLabel: 'Snapshot · ' + path,
+          modifiedAriaLabel:
+            (change.status === 'applied' ? 'Applied' : 'Selected') +
+            (change.sourceModel ? ' · ' + change.sourceModel : '') +
+            ' · ' +
+            path,
           original,
           modified,
           language: getLanguageForFilePath(path) ?? 'plaintext',
-          renderSideBySide: s.sideBySide,
+          renderSideBySide:
+            s.sideBySide && (!m.paneWidth || m.paneWidth >= 760),
           dark: m.dark,
         })
       )
