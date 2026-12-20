@@ -1,3 +1,4 @@
+import { isDemoPath } from '#lib/demo_sentinel';
 import { Schema } from 'effect';
 import { Html, HtmlSubscription } from 'effect/ui/html';
 import { ToastProvider } from 'effect/ui/kit';
@@ -12,7 +13,7 @@ import {
   instanceEvents,
 } from './state/commands';
 import { liveTurn } from './state/acp';
-import { initialModel } from './state/domain';
+import { initialModel, taskAction } from './state/domain';
 import { Header } from './components/Header';
 import { Sidebar, FileViewer } from './components/Sidebar';
 import { Launchpad } from './components/Launchpad';
@@ -59,17 +60,21 @@ export function shortcuts(m: AppModel) {
       : m.arenaComparePath && m.view === 'arena'
         ? M.CloseArenaCompare()
         : null;
-  const reviewChange =
-    m.view === 'review' && m.review && !m.modal && !m.menu
-      ? (m.review.changes.find(c => c.id === m.review!.activeId) ??
-        m.review.changes[0])
-      : null;
   return HtmlSubscription.keySequences(
     [
       { ...shortcut('k', M.TogglePalette()), whileModal: true },
       shortcut('o', M.OpenFolder()),
       shortcut('p', M.FindFile()),
-      shortcut('Enter', m.view === 'arena' ? M.RunAcpDuel() : M.RunAcpSingle()),
+      ...(m.view === 'workspace' &&
+      m.rootPath &&
+      !isDemoPath(m.rootPath) &&
+      !m.activeFilePath &&
+      !m.modal &&
+      !m.menu &&
+      !m.drawer &&
+      !m.confirmation
+        ? [shortcut('Enter', taskAction(m).message)]
+        : []),
       ...(escape ? [{ key: 'Escape', message: escape, ...inside }] : []),
       ...(m.modal === 'palette'
         ? [
@@ -92,23 +97,53 @@ export function shortcuts(m: AppModel) {
             },
           ]
         : []),
-      ...(reviewChange
-        ? [
-            { key: 'j', message: M.StepReviewChange({ delta: 1 }) },
-            { key: 'k', message: M.StepReviewChange({ delta: -1 }) },
-            { key: 'd', message: M.ToggleDiff() },
-            ...(reviewChange.status === 'pending' ||
-            reviewChange.status === 'error'
-              ? [{ key: 'a', message: M.ApplyChange({ id: reviewChange.id }) }]
-              : []),
-            ...(reviewChange.status === 'applied'
-              ? [{ key: 'r', message: M.RevertChange({ id: reviewChange.id }) }]
-              : []),
-          ]
-        : []),
     ],
     { capture: true }
   );
+}
+function reviewKeys(m: AppModel) {
+  return HtmlSubscription.onDocument('keydown', e => {
+    if (
+      m.reviewBusy ||
+      !m.review ||
+      m.modal ||
+      m.menu ||
+      m.drawer ||
+      m.confirmation ||
+      !m.letterShortcutsEnabled ||
+      e.composing ||
+      e.defaultPrevented ||
+      e.editable ||
+      e.modal ||
+      e.ctrl ||
+      e.alt ||
+      e.meta ||
+      e.shift
+    )
+      return;
+    const target =
+      typeof document === 'undefined' ? null : document.activeElement;
+    if (
+      !target?.closest('.rw-review') ||
+      target.closest(
+        '.monaco-editor,.find-widget,input,textarea,select,[contenteditable=true],[role=dialog]'
+      )
+    )
+      return;
+    if (e.key === 'j' || e.key === 'k')
+      return M.StepReviewChange({ delta: e.key === 'j' ? 1 : -1 });
+    if (e.repeat) return;
+    if (e.key === 'd') return M.ToggleDiff();
+    const change = m.review.changes.find(c => c.id === m.review!.activeId);
+    if (
+      e.key === 'a' &&
+      change &&
+      (change.status === 'pending' || change.status === 'error')
+    )
+      return M.ApplyChange({ id: change.id });
+    if (e.key === 'r' && change?.status === 'applied')
+      return M.RevertChange({ id: change.id });
+  });
 }
 function closeFileEscape(m: AppModel) {
   return HtmlSubscription.onDocument('keydown', e => {
@@ -142,7 +177,11 @@ export const Observatory = Html.component({
   init: $ => $.set(initialModel()).run(InitWorkspace.make()),
   update: ($, message) => {
     const { model, jobs, toasts } = transition($.model, message);
-    if (model.rootPath && projectChanged($.model, model))
+    if (
+      model.rootPath &&
+      !isDemoPath(model.rootPath) &&
+      projectChanged($.model, model)
+    )
       jobs.push(
         SaveProject.make({ rootPath: model.rootPath, data: projectData(model) })
       );
@@ -162,9 +201,10 @@ export const Observatory = Html.component({
   },
   subscriptions: ({ model: m }) => [
     shortcuts(m),
+    m.view === 'review' && reviewKeys(m),
     m.view === 'workspace' && !!m.activeFilePath && closeFileEscape(m),
     isTauri() && instanceEvents,
-    isTauri() && !!m.rootPath && watchProject(m),
+    isTauri() && !!m.rootPath && !isDemoPath(m.rootPath) && watchProject(m),
     ...m.runs.map(liveTurn),
   ],
   view: (h, m) =>

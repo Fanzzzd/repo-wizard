@@ -4,77 +4,45 @@ import * as api from '../../services/tauriApi';
 import * as review from '../../services/reviewService';
 import { errorText } from '#lib/errorHandler';
 import { isFileNotFoundError } from '#lib/error';
-import { computeChangeRiskScore } from '#lib/prompt_optimizer';
+import { isDemoPath } from '#lib/demo_sentinel';
 import {
   M,
   ReviewItems,
   ReviewSession,
   type ReviewSessionState,
 } from '../types';
-import { getOperationTargetPath, proposal } from './domain';
+import {
+  getOperationTargetPath,
+  proposal,
+  compareReviewChanges,
+  validateReviewItems,
+} from './domain';
 import { task } from './commands';
 
 const rootPath = S.String;
-async function stage(root: string, items: typeof ReviewItems.Type) {
-  if (!items.length)
-    throw Error('No patch operations found. Check the response format.');
-  if (!api.hasTauriIpc() && root === '/demo/repo-wizard-demo') {
-    const { readDemoFile } = await import('#lib/demo_workspace');
-    const changes = items.map((item, idx) => ({
-      id: `demo-staged-${idx + 1}`,
-      status: 'pending' as const,
-      ...(item.sourceModel ? { sourceModel: item.sourceModel } : {}),
-      operation: item.operation,
-    }));
-    changes.sort(
-      (a, b) => computeChangeRiskScore(b) - computeChangeRiskScore(a)
-    );
-    const originals = changes.map(c => {
-      const rel = getOperationTargetPath(c.operation);
-      const text =
-        'isNewFile' in c.operation && c.operation.isNewFile
-          ? ''
-          : (readDemoFile(rel) ?? '');
-      return [c.id, text] as const;
-    });
+async function stage(
+  root: string,
+  items: typeof ReviewItems.Type,
+  comparisonGeneration: number | null = null
+) {
+  validateReviewItems(items);
+  if (isDemoPath(root)) {
+    const { stageDemoReview } = await import('#lib/demo_workspace');
     return M.ReviewReady({
-      review: {
-        backupId: 'demo-backup',
-        changes,
-        activeId: changes[0].id,
-        combo: 0,
-        sideBySide: true,
-        originals,
-        error: null,
-      },
+      review: stageDemoReview(items, comparisonGeneration),
     });
   }
   if (!api.hasTauriIpc())
     throw Error(
       'Open Repo Wizard on desktop to stage patches against local files.'
     );
-  const seen = new Set<string>();
-  for (const { operation: op } of items) {
-    const paths = op.type === 'move' ? [op.fromPath, op.toPath] : [op.filePath];
-    for (const path of paths) {
-      if (!path || /^(?:[\\/]|[A-Za-z]:)|(^|[\\/])\.\.([\\/]|$)/.test(path))
-        throw Error('Expected a workspace-relative path · ' + path);
-      if (seen.has(path))
-        throw Error(
-          'Multiple operations target ' + path + '. Review separately.'
-        );
-      seen.add(path);
-    }
-  }
   const { backupId, changes } = await review.startReviewFromOperations(
     [...items],
     root
   );
   if (!backupId) throw Error('Could not snapshot the workspace.');
   try {
-    changes.sort(
-      (a, b) => computeChangeRiskScore(b) - computeChangeRiskScore(a)
-    );
+    changes.sort(compareReviewChanges);
     const originals = await Promise.all(
       changes.map(async c => {
         const path = getOperationTargetPath(c.operation);
@@ -88,6 +56,9 @@ async function stage(root: string, items: typeof ReviewItems.Type) {
     return M.ReviewReady({
       review: {
         backupId,
+        origin: comparisonGeneration === null ? 'task' : 'compare',
+        comparisonGeneration,
+        errorChangeId: null,
         changes,
         activeId: (changes.find(c => c.status === 'pending') ?? changes[0]).id,
         combo: 0,
@@ -106,7 +77,7 @@ export const StartReviewFromMarkdown = Command.make(
   { args: { rootPath, markdown: S.String, sourceModel: S.String } },
   ({ rootPath, markdown, sourceModel }) =>
     task('review', async () => {
-      if (!api.hasTauriIpc())
+      if (isDemoPath(rootPath) || !api.hasTauriIpc())
         throw Error(
           'Open Repo Wizard on desktop to parse and stage patches against local files.'
         );
@@ -120,8 +91,15 @@ export const StartReviewFromMarkdown = Command.make(
 );
 export const StartReviewFromOps = Command.make(
   'StartReviewFromOps',
-  { args: { rootPath, items: ReviewItems } },
-  ({ rootPath, items }) => task('review', () => stage(rootPath, items))
+  {
+    args: {
+      rootPath,
+      items: ReviewItems,
+      comparisonGeneration: S.optionalKey(S.Number),
+    },
+  },
+  ({ rootPath, items, comparisonGeneration }) =>
+    task('review', () => stage(rootPath, items, comparisonGeneration))
 );
 
 async function verify(root: string, path: string, expected: string | null) {
@@ -141,12 +119,15 @@ async function mutate(
   revert: boolean,
   id?: string
 ) {
-  const isDemo = state.backupId === 'demo-backup';
+  const isDemo = isDemoPath(root);
+  if (isDemo !== (state.backupId === 'demo-backup'))
+    throw Error('Review workspace mismatch.');
   if (!isDemo && !api.hasTauriIpc())
     throw Error('Open Repo Wizard on desktop to apply or revert local files.');
   const changes = state.changes.slice();
   const originals = new Map(state.originals);
-  let error: string | null = null,
+  let errorChangeId: string | null = null,
+    error: string | null = null,
     combo = state.combo;
   for (const [i, c] of changes.entries()) {
     if (
@@ -178,6 +159,7 @@ async function mutate(
       combo = revert ? 0 : combo + 1;
     } catch (e) {
       error = errorText(e);
+      errorChangeId = c.id;
       if (!revert) changes[i] = { ...c, status: 'error' };
       combo = 0;
       break;
@@ -186,9 +168,9 @@ async function mutate(
   const activeId =
     !revert && !error
       ? (changes.find(c => c.status === 'pending')?.id ?? state.activeId)
-      : state.activeId;
+      : (errorChangeId ?? state.activeId);
   return M.ReviewUpdated({
-    review: { ...state, changes, activeId, error, combo },
+    review: { ...state, changes, activeId, error, errorChangeId, combo },
   });
 }
 const batch = { rootPath, session: ReviewSession },
@@ -222,8 +204,11 @@ export const FinishReview = Command.make(
   { args: { backupId: S.String } },
   ({ backupId }) =>
     task('review', async () => {
-      if (backupId !== 'demo-backup' && api.hasTauriIpc())
+      if (backupId !== 'demo-backup') {
+        if (!api.hasTauriIpc())
+          throw Error('Open Repo Wizard on desktop to release this backup.');
         await review.cleanupBackup(backupId);
+      }
       return M.ReviewFinished();
     })
 );

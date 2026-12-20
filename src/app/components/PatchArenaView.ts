@@ -1,3 +1,4 @@
+import { isDemoPath } from '#lib/demo_sentinel';
 import {
   ArrowLeft,
   Check,
@@ -271,6 +272,8 @@ function stage(h: H, m: AppModel, c: ArenaContestantState, busy: boolean) {
     return h.div
       .class('rounded-lg border bg-background p-4 text-xs')
       .children('Analyzing patch…');
+  if (c.analysis && isDemoPath(m.rootPath))
+    return h.small('Sample · In memory');
   if (c.analysis) return verdictCard(h, m, c, busy);
   if (c.error) return null;
   const p = getProbe(m, c.acpAgentId);
@@ -340,7 +343,7 @@ function seat(
     (value: string) =>
       M.SetContestant({ id: c.id, field, value });
   const title = shortName(c.name || 'Model ' + (index + 1));
-  const letter = 'ABCD'[index];
+  const letter = c.slot;
   return h.section
     .key(c.id)
     .class('rw-seat')
@@ -521,7 +524,7 @@ function workflow(h: H, m: AppModel) {
 }
 
 function reviewPicks(h: H, m: AppModel, busy: boolean) {
-  const count = m.selectedWinners.length;
+  const count = m.submittedComparison?.selectedWinners.length ?? 0;
   return button(
     h,
     `Review picks (${count})`,
@@ -537,6 +540,7 @@ function proposalMetrics(c: ArenaContestantState, op: ChangeOperation) {
   if (info)
     return `${formatConfidence(info.confidence)} conf · +${info.addedLines} −${info.removedLines}`;
   const a = c.analysis!;
+  if (!a.avgConfidence) return op.type;
   return `${op.type} · ${formatConfidence(a.avgConfidence)} avg conf · +${a.totalAddedLines} −${a.totalRemovedLines} overall`;
 }
 
@@ -547,14 +551,15 @@ function compare(
   ids: readonly string[],
   busy: boolean
 ) {
-  const pair = ids.map(id => {
-    const c = m.contestants.find(row => row.id === id)!;
-    const op = operationFor(c, path)!;
-    return { c, op };
+  const pair = ids.flatMap(id => {
+    const c = m.contestants.find(row => row.id === id);
+    const op = c && operationFor(c, path);
+    return c && op ? [{ c, op }] : [];
   });
+  if (pair.length !== 2) return consensusList(h, m, busy);
   const [{ op: opA }, { op: opB }] = pair;
   const isDistinct = variant(opA) !== variant(opB);
-  const winner = new Map(m.selectedWinners).get(path);
+  const winner = new Map(m.submittedComparison?.selectedWinners).get(path);
   return h.div.class('rw-viewer').children(
     h.div
       .class('rw-toolbar')
@@ -613,7 +618,12 @@ function compare(
               button(
                 h,
                 picked ? 'Picked' : 'Pick ' + side,
-                M.PickWinner({ id: c.id, path }),
+                M.PickWinner({
+                  path,
+                  id: c.id,
+                  revision: c.revision,
+                  generation: m.submittedComparison?.generation ?? -1,
+                }),
                 picked ? Check : undefined,
                 picked ? 'brand' : 'outline',
                 busy || m.reviewBusy
@@ -636,13 +646,14 @@ function compare(
 function consensusList(h: H, m: AppModel, busy: boolean) {
   const consensus = computeFileConsensus(m.contestants);
   if (!consensus.length) return workflow(h, m);
-  const winners = new Map(m.selectedWinners);
+  const winners = new Map(m.submittedComparison?.selectedWinners);
   return h.section.class('shrink-0 border-t bg-card').children(
     h.div
       .class('rw-toolbar')
       .children(
         h.strong.class('grow').children('File consensus · ' + consensus.length),
-        button(h, 'Auto-pick', M.AutoPick(), WandSparkles, 'secondary', busy),
+        !isDemoPath(m.rootPath) &&
+          button(h, 'Auto-pick', M.AutoPick(), WandSparkles, 'secondary', busy),
         reviewPicks(h, m, busy)
       ),
     consensus.map(
@@ -710,7 +721,15 @@ function consensusList(h: H, m: AppModel, busy: boolean) {
                     title: c.name,
                   })
                   .disabled(busy)
-                  .on('click', M.PickWinner({ path, id: picked ? '' : c.id }))
+                  .on(
+                    'click',
+                    M.PickWinner({
+                      path,
+                      id: c.id,
+                      revision: c.revision,
+                      generation: m.submittedComparison?.generation ?? -1,
+                    })
+                  )
                   .children(
                     h.span
                       .class(
@@ -740,6 +759,8 @@ function consensusList(h: H, m: AppModel, busy: boolean) {
 }
 
 export function PatchArenaView(h: H, m: AppModel) {
+  if (m.submittedComparison)
+    m = { ...m, contestants: m.submittedComparison.slots };
   const path = m.arenaComparePath,
     ids = m.arenaCompareModels;
   const busy =

@@ -51,6 +51,8 @@ const Modal = S.Literals([
   'terminal',
   'preview',
 ]);
+const TaskMode = S.Literals(['compare', 'single', 'ask']);
+export type TaskMode = typeof TaskMode.Type;
 const Mode = S.Literals(['edit', 'qa']);
 const Format = S.Literals(['whole', 'diff', 'unified']);
 const Lens = S.Literals(['gravity', 'hotspots', 'ghosts']);
@@ -126,6 +128,7 @@ export const Preferences = S.Struct({
   ...Ignore.fields,
   theme: ThemeName,
   dark: bool,
+  letterShortcutsEnabled: bool,
   arcaneQuipsEnabled: bool,
   sfxEnabled: bool,
   customSystemPrompt: str,
@@ -235,9 +238,13 @@ export const Frame = S.Struct({
   elapsed: num,
   streamStatus: str,
 });
+export const slots = ['A', 'B', 'C', 'D'] as const;
+const Slot = S.Literals(slots);
+export type Slot = typeof Slot.Type;
 export const ArenaContestant = S.Struct({
   ...Frame.fields,
-  id: str,
+  id: Slot,
+  slot: Slot,
   name: str,
   acpAgentId: str,
   acpModelId: str,
@@ -248,7 +255,28 @@ export const ArenaContestant = S.Struct({
   revision: num,
 });
 export type ArenaContestantState = typeof ArenaContestant.Type;
+const SubmittedComparison = S.Struct({
+  generation: num,
+  taskText: str,
+  slots: S.Array(ArenaContestant),
+  selectedWinners: S.Array(S.Tuple([str, Slot])),
+});
+export type SubmittedComparison = typeof SubmittedComparison.Type;
+export const Confirmation = UiSchema.TaggedEnum({
+  ReplaceComparison: {},
+  ReplaceResponse: { id: Slot },
+  ClearComparison: {},
+  UseSource: { id: Slot },
+  SuggestChoices: {},
+  ReviewSelection: {},
+  ApplyRemaining: {},
+  RevertApplied: {},
+  Finish: {},
+});
 export const ReviewSession = S.Struct({
+  origin: S.Literals(['compare', 'task']),
+  comparisonGeneration: S.NullOr(num),
+  errorChangeId: maybe,
   backupId: str,
   changes: S.Array(Change),
   activeId: str,
@@ -323,7 +351,15 @@ export const AppModel = S.Struct({
   single: Frame,
   singleLabel: str,
   contestants: S.Array(ArenaContestant),
-  selectedWinners: S.Array(Pair),
+  taskMode: TaskMode,
+  lastEditTaskMode: S.Literals(['compare', 'single']),
+  submittedComparison: S.NullOr(SubmittedComparison),
+  preparingComparison: S.NullOr(SubmittedComparison),
+  drawer: S.NullOr(S.Literals(['run', 'file', 'files', 'related'])),
+  confirmation: S.NullOr(Confirmation),
+  paneWidth: num,
+  savedTheme: S.NullOr(ThemeName),
+  savedDark: S.NullOr(bool),
   arenaComparePath: maybe,
   arenaCompareModels: S.NullOr(Pair),
   review: S.NullOr(ReviewSession),
@@ -406,6 +442,13 @@ export const AppMessage = UiSchema.TaggedEnum({
   SetBudget: { value: num },
   SetFormat: { format: Format },
   SetMode: { mode: Mode },
+  SetTaskMode: { mode: TaskMode },
+  ToggleLetterShortcuts: {},
+  SetDrawer: { drawer: AppModel.fields.drawer },
+  SetPaneWidth: { width: num },
+  RequestConfirmation: { intent: Confirmation },
+  CancelConfirmation: {},
+  Confirm: {},
   ApplySpell: id,
   RestoreHistory: id,
   ClearHistory: {},
@@ -459,7 +502,10 @@ export const AppMessage = UiSchema.TaggedEnum({
   AnalyzeArenaMarkdown: id,
   Analyzed: { ...operation, analysis: Analysis },
   AnalysisFailed: { ...operation, error: str },
-  PickWinner: { ...file, ...id },
+  PickWinner: { ...file, ...operation, generation: num },
+  IncludeIdentical: {},
+  OpenComparisonFile: file,
+  SetComparisonSide: { side: S.Literals(['left', 'right']), id: Slot },
   PickAll: id,
   AutoPick: {},
   OpenArenaCompare: { ...file, models: Pair },
@@ -478,7 +524,10 @@ export const AppMessage = UiSchema.TaggedEnum({
   ReviewUpdated: { review: ReviewSession },
   ReviewFinished: {},
   LoadDemoWorkspace: {},
-  DemoWorkspaceLoaded: { patch: dto<Partial<AppModel>>() },
+  DemoWorkspaceLoaded: {
+    patch: dto<Partial<AppModel>>(),
+    preferences: S.optionalKey(Preferences),
+  },
   Notice: { title: str },
   Failed: { scope: str, error: str, version: S.optionalKey(num) },
 });

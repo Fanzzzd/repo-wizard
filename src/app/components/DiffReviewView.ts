@@ -237,6 +237,7 @@ export function DiffReviewView(h: H, m: AppModel) {
         ? h.div.class('rw-warnings').children(info.warnings.join(' · '))
         : null,
       s.error &&
+        s.errorChangeId === change.id &&
         h.div.class('rw-warnings').attr('role', 'alert').children(s.error),
       h.div.class('rw-editor').onMount(
         AttachMonacoDiff({

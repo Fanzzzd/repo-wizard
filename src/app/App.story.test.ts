@@ -1,7 +1,7 @@
 import { assert, describe, it } from '@effect/vitest';
 import { Channel } from '@tauri-apps/api/core';
 import { mockIPC } from '@tauri-apps/api/mocks';
-import { Effect, Fiber, Stream } from 'effect';
+import { Effect, Fiber, Stream, Schema } from 'effect';
 import { HtmlPlay, HtmlLocator, HtmlScene } from 'effect/ui/html/testing';
 import { Locator, Story, TestHost } from 'effect/ui/testing';
 import { afterEach, expect, vi } from 'vitest';
@@ -156,7 +156,10 @@ describe('ACP completion', () => {
         new Promise<string>(() => {})
       );
       assert.isEmpty(jobs);
-      const result = action === 'single' ? model.single : model.contestants[0];
+      const result =
+        action === 'single'
+          ? model.single
+          : (model.submittedComparison?.slots ?? model.contestants)[0];
       assert.strictEqual(result.streamStatus, 'Agent stopped');
     });
 
@@ -176,13 +179,21 @@ describe('ACP completion', () => {
       assert.isEmpty(jobs);
       assert.isFalse(model.reviewBusy);
       assert.isNull(model.review);
-      assert.isFalse(model.contestants[0].isAnalyzing);
+      assert.isFalse(
+        (model.submittedComparison?.slots ?? model.contestants)[0].isAnalyzing
+      );
       if (action === 'single') {
         assert.match(model.single.streamStatus, /Incomplete ACP turn/);
         assert.strictEqual(toasts[0].type, 'error');
       } else {
-        assert.match(model.contestants[0].error ?? '', /Incomplete ACP turn/);
-        assert.isFalse(model.contestants[0].isStreaming);
+        assert.match(
+          (model.submittedComparison?.slots ?? model.contestants)[0].error ??
+            '',
+          /Incomplete ACP turn/
+        );
+        assert.isFalse(
+          (model.submittedComparison?.slots ?? model.contestants)[0].isStreaming
+        );
       }
     });
 
@@ -199,7 +210,9 @@ describe('ACP completion', () => {
         );
         assert.isEmpty(jobs);
         const result =
-          action === 'single' ? model.single : model.contestants[0];
+          action === 'single'
+            ? model.single
+            : (model.submittedComparison?.slots ?? model.contestants)[0];
         assert.match(result.streamStatus, message);
       }
     );
@@ -220,9 +233,13 @@ describe('ACP completion', () => {
         assert.isEmpty(jobs);
         assert.isFalse(model.reviewBusy);
         assert.isNull(model.review);
-        assert.isFalse(model.contestants[0].isAnalyzing);
+        assert.isFalse(
+          (model.submittedComparison?.slots ?? model.contestants)[0].isAnalyzing
+        );
         const result =
-          action === 'single' ? model.single : model.contestants[0];
+          action === 'single'
+            ? model.single
+            : (model.submittedComparison?.slots ?? model.contestants)[0];
         assert.strictEqual(result.streamStatus, 'Agent interrupted');
       }
     );
@@ -248,8 +265,14 @@ describe('ACP completion', () => {
           [single ? 'StartReviewFromMarkdown' : 'AnalyzeArenaMarkdown']
         );
         assert.strictEqual(model.reviewBusy, single);
-        assert.strictEqual(model.contestants[0].isAnalyzing, !single);
-        const result = single ? model.single : model.contestants[0];
+        assert.strictEqual(
+          (model.submittedComparison?.slots ?? model.contestants)[0]
+            .isAnalyzing,
+          !single
+        );
+        const result = single
+          ? model.single
+          : (model.submittedComparison?.slots ?? model.contestants)[0];
         assert.strictEqual(result.streamStatus, 'Complete');
         assert.strictEqual(result.rawMarkdown, 'patch');
       }
@@ -775,11 +798,15 @@ describe('Observatory', () => {
       },
     });
     const streaming = transition(active, chunk).model;
-    assert.strictEqual(streaming.contestants[0].rawMarkdown, '');
-    assert.strictEqual(streaming.contestants[1].rawMarkdown, 'abc');
+    assert.strictEqual(streaming.submittedComparison!.slots[0].rawMarkdown, '');
+    assert.strictEqual(
+      streaming.submittedComparison!.slots[1].rawMarkdown,
+      'abc'
+    );
     const stopped = transition(streaming, M.CancelAcpRun({ id })).model;
     assert.strictEqual(
-      transition(stopped, chunk).model.contestants[1].streamStatus,
+      transition(stopped, chunk).model.submittedComparison!.slots[1]
+        .streamStatus,
       'Canceled'
     );
   });
@@ -827,6 +854,8 @@ describe('Closed-loop harness', () => {
       ...base,
       rootPath: '/repo',
       instructions: 'fix the flaky cache',
+      taskMode: 'single',
+      lastEditTaskMode: 'single',
       composerMode: 'edit',
       verifyCmd: 'pnpm test',
       agents: [native],
@@ -1022,6 +1051,9 @@ describe('Closed-loop harness', () => {
       model,
       M.ReviewReady({
         review: {
+          origin: 'task' as const,
+          comparisonGeneration: null,
+          errorChangeId: null,
           backupId: 'b',
           changes: [
             {
@@ -1041,7 +1073,11 @@ describe('Closed-loop harness', () => {
     ).model;
     assert.isNull(reviewed.pendingVerification);
     assert.strictEqual(reviewed.review?.harnessVerification?.verified, true);
-    const finished = transition(reviewed, M.ReviewFinished()).model;
+    const finished = transition(
+      transition(transition(reviewed, M.FinishReview()).model, M.Confirm())
+        .model,
+      M.ReviewFinished()
+    ).model;
     assert.isNull(finished.review);
     assert.isNull(finished.pendingVerification);
   });
@@ -1233,6 +1269,9 @@ describe('Closed-loop harness', () => {
           ...armed(),
           view: 'review' as const,
           review: {
+            origin: 'task' as const,
+            comparisonGeneration: null,
+            errorChangeId: null,
             backupId: 'b',
             changes: [
               {
@@ -1474,6 +1513,7 @@ describe('UX Craft, State Reliability & Demo Mode', () => {
         });
         yield* play.click(demoBtn);
         yield* Effect.promise(() => new Promise(r => setTimeout(r, 15)));
+        yield* play.click(HtmlLocator.role('tab', { name: 'Workspace' }));
         const pkgBtn = HtmlLocator.role('button', { name: 'package.json' });
         yield* play.expect(pkgBtn).toExist();
         yield* play.click(pkgBtn);
@@ -1523,6 +1563,9 @@ describe('UX Craft, State Reliability & Demo Mode', () => {
           rootPath: '/repo',
           view: 'review',
           review: {
+            origin: 'task' as const,
+            comparisonGeneration: null,
+            errorChangeId: 'c1',
             backupId: 'demo-backup',
             activeId: 'c1',
             combo: 0,
@@ -1531,7 +1574,7 @@ describe('UX Craft, State Reliability & Demo Mode', () => {
               ['c1', 'old1'],
               ['c2', 'old2'],
             ],
-            error: null,
+            error: 'Write failed for a.ts',
             changes: [
               { id: 'c1', status: 'error', operation: op('a.ts', 'new1') },
               { id: 'c2', status: 'pending', operation: op('b.ts', 'new2') },
@@ -1560,11 +1603,25 @@ describe('UX Craft, State Reliability & Demo Mode', () => {
           .toHaveCount(1);
         scene.expect(Locator.text('Entropy · normal · z 0.12')).toHaveCount(1);
 
+        scene.expect(Locator.text('Write failed for a.ts')).toHaveCount(1);
         const stepped = transition(
           reviewModel,
           M.StepReviewChange({ delta: 1 })
         ).model;
         assert.strictEqual(stepped.review?.activeId, 'c2');
+        scene
+          .given(stepped)
+          .expectMount(
+            AttachMonacoDiff({
+              original: 'old2',
+              modified: 'new2',
+              language: 'typescript',
+              renderSideBySide: true,
+              dark: base.dark,
+            })
+          )
+          .expect(Locator.text('Write failed for a.ts'))
+          .toHaveCount(0);
         const toggled = transition(stepped, M.ToggleDiff()).model;
         assert.isFalse(toggled.review?.sideBySide);
       })
@@ -1593,8 +1650,11 @@ describe('UX Craft, State Reliability & Demo Mode', () => {
     assert.isFalse(loaded.dark);
     assert.isNotNull(loaded.constellation);
     assert.isNotNull(loaded.archaeology);
-    assert.isNotNull(loaded.review?.harnessVerification);
-    assert.strictEqual(loaded.review?.harnessVerification?.promptTokens, 1180);
+    assert.isUndefined(loaded.review?.harnessVerification);
+    assert.deepEqual(
+      loaded.review?.changes.map(c => c.status),
+      ['pending', 'pending', 'pending']
+    );
   });
 
   it.effect(
@@ -1609,9 +1669,9 @@ describe('UX Craft, State Reliability & Demo Mode', () => {
           ...createDemoWorkspacePatch(),
         };
         const ws = yield* HtmlScene.make(Observatory, {});
-        ws.given(demoModel)
+        ws.given({ ...demoModel, view: 'workspace' })
           .expect(Locator.attr('aria-checked', 'mixed'))
-          .toHaveCount(5);
+          .toHaveCount(1);
 
         const constellation = yield* HtmlScene.make(Observatory, {});
         constellation
@@ -1682,20 +1742,46 @@ describe('UX Craft, State Reliability & Demo Mode', () => {
       initialModel(),
       M.DemoWorkspaceLoaded({ patch: createDemoWorkspacePatch(overrides) })
     ).model;
-    assert.strictEqual(loaded.arenaComparePath, 'src-tauri/src/harness.rs');
+    assert.strictEqual(loaded.arenaComparePath, 'src/deliver.js');
     assert.deepEqual(loaded.arenaCompareModels, ['A', 'B']);
     assert.strictEqual(loaded.lens, 'ghosts');
-    const scores = (loaded.review?.changes ?? []).map(c =>
-      computeChangeRiskScore(c)
-    );
-    assert.isAbove(scores.length, 1);
-    for (let i = 1; i < scores.length; i++) {
-      assert.isAtLeast(scores[i - 1], scores[i]);
+    assert.isNull(loaded.review);
+    assert.isEmpty(loaded.submittedComparison!.selectedWinners);
+    let model = loaded;
+    for (const [path, id] of [
+      ['test/deliver.test.js', 'B'],
+      ['src/deliver.js', 'A'],
+    ]) {
+      model = transition(
+        model,
+        M.PickWinner({
+          path,
+          id,
+          generation: model.submittedComparison!.generation,
+          revision: 0,
+        })
+      ).model;
     }
-    // Clicking "Review picks" inside demo Arena replaces demo-backup instead of warning.
-    const staged = transition(loaded, M.StartReviewFromOps());
+    model = transition(model, M.IncludeIdentical()).model;
+    const staged = transition(model, M.StartReviewFromOps());
     assert.isTrue(staged.model.reviewBusy);
     assert.strictEqual(staged.jobs.length, 1);
     assert.isEmpty(staged.toasts);
+    const job = staged.jobs[0];
+    if (job._tag !== 'Effect') throw Error('Expected the staging command');
+    const result = await Effect.runPromise(job.effect);
+    if (!Schema.is(M)(result) || result._tag !== 'ReviewReady')
+      throw Error('Expected a review');
+    const ready = transition(staged.model, result).model;
+    const changes = ready.review!.changes;
+    assert.deepEqual(
+      changes.map(c => c.sourceModel),
+      ['A · Proposal A', 'A · Proposal A', 'B · Proposal B']
+    );
+    assert.deepEqual(
+      changes.map(c => computeChangeRiskScore(c)),
+      [20, 20, 20]
+    );
+    assert.isEmpty(transition(ready, M.StartReviewFromOps()).jobs);
   });
 });

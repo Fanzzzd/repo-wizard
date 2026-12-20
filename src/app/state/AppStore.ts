@@ -1,8 +1,10 @@
+import { isDemoPath } from '#lib/demo_sentinel';
 import { Schema as S } from 'effect';
 import { getSpellById } from '#lib/spellbook';
 import type { MetaPromptDefinition } from '../../types';
 import {
   M,
+  Confirmation,
   Preferences,
   Project,
   type AppMessage,
@@ -13,6 +15,11 @@ import {
 import { paletteItems } from '../components/CommandPalette';
 import {
   ignore,
+  isIdle,
+  reviewCounts,
+  comparisonFiles,
+  getOperationTargetPath,
+  validateReviewItems,
   initialModel,
   listFiles,
   mergedOperations,
@@ -33,7 +40,13 @@ export interface Transition {
   sound: (sound: Sound, combo?: number) => void;
   notice: (title: string, type?: ToastItem['type']) => void;
 }
-const preferences = S.decodeUnknownSync(Preferences);
+const decodePreferences = S.decodeUnknownSync(Preferences);
+const preferences = (m: AppModel) =>
+  decodePreferences({
+    ...m,
+    theme: m.savedTheme ?? m.theme,
+    dark: m.savedDark ?? m.dark,
+  });
 export const projectData = S.decodeUnknownSync(Project);
 const prefKeys = Object.keys(Preferences.fields) as (keyof Preferences)[];
 const projectKeys = Object.keys(Project.fields) as (keyof Project)[];
@@ -69,6 +82,8 @@ export function transition(previous: AppModel, message: AppMessage) {
   if (
     message._tag === 'Initialized' ||
     message._tag === 'DemoWorkspaceLoaded' ||
+    previous.savedTheme !== model.savedTheme ||
+    previous.savedDark !== model.savedDark ||
     previous.dark !== model.dark ||
     previous.theme !== model.theme ||
     previous.sfxEnabled !== model.sfxEnabled
@@ -78,13 +93,20 @@ export function transition(previous: AppModel, message: AppMessage) {
         dark: model.dark,
         theme: model.theme,
         sfx: model.sfxEnabled,
+        persistTheme: model.savedTheme === null,
+        persistScheme: model.savedDark === null,
       })
     );
-  if (prefKeys.some(k => model[k] !== previous[k]))
+  if (
+    message._tag !== 'DemoWorkspaceLoaded' &&
+    (prefKeys.some(k => model[k] !== previous[k]) ||
+      previous.savedTheme !== model.savedTheme ||
+      previous.savedDark !== model.savedDark)
+  )
     t.issue(cmd.SaveSettings.make({ preferences: preferences(model) }));
   return { model, jobs, toasts };
 }
-function update(t: Transition, msg: AppMessage) {
+function update(t: Transition, msg: AppMessage, confirmed = false): void {
   const { model: m, patch, issue, send, notice, sound } = t;
   const {
     rootPath,
@@ -138,23 +160,119 @@ function update(t: Transition, msg: AppMessage) {
         })
       );
   }
+  if (
+    m.preparing &&
+    ([
+      'SetTaskMode',
+      'SetMode',
+      'ApplySpell',
+      'CastTarot',
+      'RestoreHistory',
+    ].includes(msg._tag) ||
+      (msg._tag === 'SetField' && msg.field === 'instructions'))
+  )
+    return;
+  if (
+    isDemoPath(rootPath) &&
+    [
+      'OpenFolder',
+      'OpenProject',
+      'RunTerminal',
+      'TerminalSend',
+      'TerminalStop',
+      'InstallCli',
+      'CheckCli',
+      'NewWindow',
+      'StartReviewFromMarkdown',
+    ].includes(msg._tag)
+  )
+    return warn('Sample runs in memory.');
+  function modePatch(mode: AppModel['composerMode']) {
+    const edit = m.taskMode === 'ask' ? m.lastEditTaskMode : m.taskMode;
+    return {
+      composerMode: mode,
+      taskMode: mode === 'qa' ? ('ask' as const) : edit,
+      lastEditTaskMode: edit,
+    };
+  }
   switch (msg._tag) {
+    case 'SetDrawer':
+      patch({ drawer: msg.drawer, menu: null, modal: null });
+      break;
+    case 'SetPaneWidth':
+      if (msg.width !== m.paneWidth) patch({ paneWidth: msg.width });
+      break;
+    case 'RequestConfirmation':
+      patch({
+        confirmation: msg.intent,
+        menu: null,
+        modal: null,
+        drawer: null,
+      });
+      break;
+    case 'CancelConfirmation':
+      patch({ confirmation: null });
+      break;
+    case 'Confirm': {
+      const intent = m.confirmation;
+      if (!intent) break;
+      patch({ confirmation: null });
+      const accept = (action: AppMessage) => update(t, action, true);
+      switch (intent._tag) {
+        case 'ReplaceComparison':
+          return accept(M.RunAcpDuel());
+        case 'ReplaceResponse':
+          return accept(M.AnalyzeArenaMarkdown({ id: intent.id }));
+        case 'ClearComparison':
+          return accept(M.ResetArena());
+        case 'UseSource':
+          return accept(M.PickAll({ id: intent.id }));
+        case 'SuggestChoices':
+          return accept(M.AutoPick());
+        case 'ReviewSelection':
+          return accept(M.StartReviewFromOps());
+        case 'ApplyRemaining':
+          return accept(M.ApplyAllChanges());
+        case 'RevertApplied':
+          return accept(M.ResetAllChanges());
+        case 'Finish':
+          return accept(M.FinishReview());
+      }
+      break;
+    }
     case 'Initialized':
       patch({ ...msg.preferences });
       if (msg.rootPath) send(M.OpenProject({ rootPath: msg.rootPath }));
       else send(M.DiscoverAcp());
       break;
     case 'LoadDemoWorkspace':
+      if (!isIdle(m) || session || m.terminalBusy)
+        return warn('Finish the current turn or review first.');
       if (!m.loading) {
         patch({ loading: true, menu: null, modal: null });
         issue(cmd.LoadDemoWorkspace.make());
       }
       break;
-    case 'DemoWorkspaceLoaded':
+    case 'DemoWorkspaceLoaded': {
+      if (!isIdle(m) || session || m.terminalBusy) break;
+      const prefs = msg.preferences ?? preferences(m);
+      const submitted = msg.patch.submittedComparison;
       patch({
         ...initialModel(),
-        ...preferences(m),
+        ...prefs,
         ...msg.patch,
+        savedTheme: msg.patch.theme === undefined ? null : prefs.theme,
+        savedDark: msg.patch.dark === undefined ? null : prefs.dark,
+        submittedComparison: submitted
+          ? { ...submitted, generation: serial }
+          : null,
+        review: msg.patch.review
+          ? { ...msg.patch.review, comparisonGeneration: serial }
+          : null,
+        pendingVerification: null,
+        harness: null,
+        verifyCmd: '',
+        autoVerify: false,
         serial,
         log: m.log,
         workspaceVersion: serial,
@@ -163,8 +281,8 @@ function update(t: Transition, msg: AppMessage) {
         fileVersion: serial,
         loading: false,
       });
-      notice('Interactive demo loaded');
       break;
+    }
     case 'OpenFolder':
       patch({ menu: null });
       issue(cmd.OpenFolder.make());
@@ -173,9 +291,9 @@ function update(t: Transition, msg: AppMessage) {
       if (m.loading) return warn('A workspace is loading.');
       if (m.reviewBusy || session)
         return warn('Finish the current review before changing folders.');
-      if (m.runs.length || m.preparing || m.terminalBusy)
+      if (!isIdle(m) || m.terminalBusy)
         return warn('Stop the active turn before changing folders.');
-      if (rootPath)
+      if (rootPath && !isDemoPath(rootPath))
         issue(cmd.SaveProject.make({ rootPath, data: projectData(m) }));
       patch({
         loading: true,
@@ -219,6 +337,7 @@ function update(t: Transition, msg: AppMessage) {
           ...initialModel(),
           ...preferences(m),
           ...msg.project,
+          taskMode: msg.project.composerMode === 'qa' ? 'ask' : 'compare',
           serial,
           log: m.log,
           rootPath: msg.rootPath,
@@ -269,7 +388,7 @@ function update(t: Transition, msg: AppMessage) {
         !(m.verifyCmd ?? '').trim() &&
         msg.command
       )
-        patch({ verifyCmd: msg.command, autoVerify: true });
+        patch({ verifyCmd: msg.command });
       break;
     case 'LoadConstellation':
       if (rootPath && !m.loading) {
@@ -321,12 +440,13 @@ function update(t: Transition, msg: AppMessage) {
     case 'CastTarot':
       patch({
         instructions: msg.instructions,
-        composerMode: msg.mode,
+        ...modePatch(msg.mode),
+        view: 'workspace',
+        activeFilePath: null,
         panel: 'compose',
       });
       send(M.AddContext({ paths: [msg.path], skeleton: false }));
-      send(M.ReadFile({ path: msg.path }));
-      notice('Reading added to your prompt');
+      notice('File added to your task');
       sound('summon');
       break;
     case 'ExportTarotPoster':
@@ -489,11 +609,12 @@ function update(t: Transition, msg: AppMessage) {
     }
     case 'SetView':
       if (msg.view === 'review' && !session) break;
-      patch({ view: msg.view, menu: null, modal: null });
+      patch({ view: msg.view, menu: null, modal: null, drawer: null });
       break;
     case 'OpenModal':
       patch({
         modal: msg.modal,
+        drawer: null,
         menu: null,
         paletteIndex: 0,
         paletteQuery: '',
@@ -551,10 +672,10 @@ function update(t: Transition, msg: AppMessage) {
       });
       break;
     case 'SetTheme':
-      patch({ theme: msg.theme });
+      patch({ theme: msg.theme, savedTheme: null });
       break;
     case 'ToggleDark':
-      patch({ dark: !m.dark });
+      patch({ dark: !m.dark, savedDark: null });
       break;
     case 'ToggleSfx':
       patch({ sfxEnabled: !m.sfxEnabled });
@@ -586,8 +707,18 @@ function update(t: Transition, msg: AppMessage) {
     case 'SetFormat':
       patch({ editFormat: msg.format });
       break;
+    case 'ToggleLetterShortcuts':
+      patch({ letterShortcutsEnabled: !m.letterShortcutsEnabled });
+      break;
+    case 'SetTaskMode':
+      patch({
+        ...modePatch(msg.mode === 'ask' ? 'qa' : 'edit'),
+        taskMode: msg.mode,
+        ...(msg.mode === 'ask' ? {} : { lastEditTaskMode: msg.mode }),
+      });
+      break;
     case 'SetMode':
-      patch({ composerMode: msg.mode });
+      patch(modePatch(msg.mode));
       break;
     case 'ApplySpell': {
       const spell = getSpellById(msg.id);
@@ -597,7 +728,8 @@ function update(t: Transition, msg: AppMessage) {
           panel: 'compose',
           menu: null,
           instructions: spell.instructions,
-          composerMode: spell.mode,
+          ...modePatch(spell.mode),
+          activeFilePath: null,
           editFormat: spell.recommendedFormat,
         });
         sound('summon');
@@ -607,6 +739,9 @@ function update(t: Transition, msg: AppMessage) {
     }
     case 'RestoreHistory':
       patch({
+        view: 'workspace',
+        activeFilePath: null,
+        ...modePatch(m.composerMode),
         instructions:
           m.promptHistory.find(h => h.id === msg.id)?.instructions ?? '',
         panel: 'compose',
@@ -718,20 +853,38 @@ function update(t: Transition, msg: AppMessage) {
     case 'StartReviewFromOps': {
       if (!rootPath) return send(M.OpenFolder());
       if (m.loading) return warn('A workspace is loading.');
-      const blockingSession =
-        session &&
-        !(
-          msg._tag === 'StartReviewFromOps' &&
-          session.backupId === 'demo-backup'
-        );
-      if (m.reviewBusy || blockingSession || m.runs.length || m.preparing)
+      if (!isIdle(m) || session)
         return warn('Finish the current turn or review first.');
-      patch({ reviewBusy: true });
+      const items = mergedOperations(m);
+      if (msg._tag === 'StartReviewFromOps') {
+        if (!m.submittedComparison || !items.length)
+          return warn('Choose at least one file.');
+        try {
+          validateReviewItems(items);
+        } catch (e) {
+          return warn((e as Error).message);
+        }
+        if (
+          !confirmed &&
+          (items.length < comparisonFiles(m).length ||
+            m.submittedComparison.slots.some(
+              c =>
+                c.error ||
+                c.analysis?.warnings.length ||
+                c.analysis?.operations.some(
+                  op => telemetry(op)?.warnings.length
+                )
+            ))
+        )
+          return patch({ confirmation: Confirmation.ReviewSelection() });
+      } else if (!msg.markdown.trim()) return warn('Paste a response first.');
+      patch({ reviewBusy: true, pendingVerification: null });
       issue(
         msg._tag === 'StartReviewFromOps'
           ? review.StartReviewFromOps.make({
               rootPath,
-              items: mergedOperations(m),
+              items,
+              comparisonGeneration: m.submittedComparison!.generation,
             })
           : review.StartReviewFromMarkdown.make({
               rootPath,
@@ -742,10 +895,13 @@ function update(t: Transition, msg: AppMessage) {
       break;
     }
     case 'ReviewReady':
+      if (!m.reviewBusy || session) break;
       patch({
         review: {
           ...msg.review,
-          harnessVerification: m.pendingVerification ?? null,
+          ...(m.pendingVerification && msg.review.origin === 'task'
+            ? { harnessVerification: m.pendingVerification }
+            : {}),
         },
         pendingVerification: null,
         reviewBusy: false,
@@ -791,6 +947,21 @@ function update(t: Transition, msg: AppMessage) {
     case 'ResetAllChanges':
     case 'FinishReview': {
       if (!session || m.reviewBusy) break;
+      if (!confirmed && msg._tag === 'ApplyAllChanges')
+        return patch({ confirmation: Confirmation.ApplyRemaining() });
+      if (!confirmed && msg._tag === 'ResetAllChanges')
+        return patch({ confirmation: Confirmation.RevertApplied() });
+      if (!confirmed && msg._tag === 'FinishReview')
+        return patch({ confirmation: Confirmation.Finish() });
+      if (msg._tag === 'ApplyChange' || msg._tag === 'RevertChange') {
+        const change = session.changes.find(c => c.id === msg.id);
+        if (
+          !change ||
+          change.status === 'identical' ||
+          (change.status === 'applied') !== (msg._tag === 'RevertChange')
+        )
+          break;
+      }
       patch({ reviewBusy: true });
       const args = { rootPath, session };
       if (msg._tag === 'ApplyChange' || msg._tag === 'RevertChange')
@@ -800,24 +971,52 @@ function update(t: Transition, msg: AppMessage) {
       else issue(review[msg._tag].make(args));
       break;
     }
-    case 'ReviewUpdated':
+    case 'ReviewUpdated': {
+      if (!session || !m.reviewBusy || msg.review.backupId !== session.backupId)
+        break;
       patch({ review: msg.review, reviewBusy: false });
+      const delta =
+        reviewCounts(msg.review).applied - reviewCounts(session).applied;
       if (msg.review.error) notice(msg.review.error, 'error');
-      else if (msg.review.combo) {
-        sound('combo', msg.review.combo);
-        notice('Applied · ' + msg.review.combo + ' in a row');
-      } else notice('Restored from snapshot');
+      else if (delta) {
+        const file = msg.review.changes.find(
+          (c, i) => c.status !== session.changes[i]?.status
+        );
+        const target =
+          Math.abs(delta) === 1 && file
+            ? getOperationTargetPath(file.operation)
+            : Math.abs(delta) + ' files';
+        notice((delta > 0 ? 'Applied ' : 'Reverted ') + target);
+      }
       break;
-    case 'ReviewFinished':
+    }
+    case 'ReviewFinished': {
+      if (!session || !m.reviewBusy) break;
+      const applied = reviewCounts(session).applied;
+      const resume =
+        !applied &&
+        session.origin === 'compare' &&
+        session.comparisonGeneration === m.submittedComparison?.generation;
       patch({
         review: null,
         reviewBusy: false,
-        view: 'workspace',
+        view: resume ? 'arena' : 'workspace',
         legacy: '',
+        activeFilePath: null,
         pendingVerification: null,
+        drawer: null,
+        confirmation: null,
+        ...(applied
+          ? {
+              submittedComparison: null,
+              arenaComparePath: null,
+              arenaCompareModels: null,
+            }
+          : {}),
       });
-      send(M.RefreshFiles());
+      if (applied) send(M.RefreshFiles());
       break;
+    }
     case 'Notice':
       notice(msg.title);
       break;
@@ -842,7 +1041,12 @@ function update(t: Transition, msg: AppMessage) {
         patch({ reviewBusy: false, pendingVerification: null });
       if (scope === 'context')
         patch({ contextBusy: false, contextPending: false });
-      if (scope === 'prompt') patch({ preparing: null });
+      if (scope === 'prompt')
+        patch({
+          preparing: null,
+          preparingComparison: null,
+          pendingVerification: null,
+        });
       if (scope === 'terminal') patch({ terminalBusy: false });
       if (scope === 'discover') patch({ discovering: false });
       if (scope === 'init') send(M.DiscoverAcp());
@@ -850,6 +1054,6 @@ function update(t: Transition, msg: AppMessage) {
       break;
     }
     default:
-      updateTurn(t, msg);
+      updateTurn(t, msg, confirmed);
   }
 }

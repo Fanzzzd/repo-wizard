@@ -1,1039 +1,504 @@
-import type {
-  AcpDiscoveredAgent,
-  AcpProbeResult,
-  ChangeOperation,
-  EvoProjectSummary,
-  FileNode,
-  RepoArchaeology,
-  RepoConstellation,
-  ReviewChange,
-} from '../types';
-import type {
-  AppModel,
-  ArenaContestantState,
-  ContextFile,
-  ReviewSessionState,
+import { Schema as S } from 'effect';
+import {
   ThemeName,
   ViewMode,
+  type AppModel,
+  type ReviewSessionState,
+  type ReviewItems,
+  type Slot,
+  type SubmittedComparison,
 } from '../app/types';
+import {
+  contestant,
+  compareReviewChanges,
+  getOperationTargetPath,
+  mergedOperations,
+  validateReviewItems,
+} from '../app/state/domain';
+import type {
+  ArenaAnalysis,
+  FileNode,
+  RepoConstellation,
+  ReviewChange,
+  SummonedFile,
+} from '../types';
 import { estimateTokens } from './token_estimator';
-import { computeChangeRiskScore } from './prompt_optimizer';
+import { DEMO_ROOT } from './demo_sentinel';
+export { DEMO_ROOT, isDemoPath } from './demo_sentinel';
 
-export const DEMO_ROOT = '/demo/repo-wizard-demo';
+const taskText =
+  'Retry a webhook once on 504. Reuse the same idempotency key across retries and queue redelivery. Keep 503 handling and add a regression test.';
+const deliver = 'src/deliver.js',
+  retry = 'src/retry.js',
+  test = 'test/deliver.test.js';
+const targets = [deliver, test, retry];
+const adr = 'evo/decisions/ADR-004-idempotency.md';
+const full = (path: string) => DEMO_ROOT + '/' + path;
+const relative = (path: string) =>
+  path.startsWith(DEMO_ROOT + '/') ? path.slice(DEMO_ROOT.length + 1) : path;
+export const DEMO_FILES: Readonly<Record<string, string>> = {
+  'package.json':
+    '{"name":"outbox","private":true,"type":"module","scripts":{"test":"node --test"}}\n',
+  'README.md': `# outbox
 
-export const isDemoPath = (rootPath: string) => rootPath === DEMO_ROOT;
+Run node --test with Node 22 or later. The sender retries a 503 once.
+A gateway timeout can arrive after the receiver has already acted.
+The receiver deduplicates by endpoint and Idempotency-Key.
+Each event ID names one immutable event, including on queue redelivery.
+`,
+  [deliver]: `import { shouldRetry } from './retry.js';
 
-export const DEMO_FILES: Record<string, string> = {
-  'src-tauri/src/harness.rs': `//! Closed-loop patch + verify harness.
-use crate::context_packer::pack_workspace;
-use crate::diff_engine::{
-    apply_snapshot, commit_snapshot, rollback_snapshot,
-};
+export async function deliver(event, post) {
+  const body = JSON.stringify(event);
 
-pub fn run_closed_loop(
-    root: &str,
-    prompt: &str,
-    verify_cmd: &str,
-    max_turns: u8,
-) -> Result<bool, String> {
-    let packed = pack_workspace(root, prompt, 4_800)?;
-    let mut last_err = String::new();
+  for (let attempt = 1; ; attempt++) {
+    const response = await post({
+      headers: {
+        'Content-Type': 'application/json',
+        'Idempotency-Key': crypto.randomUUID(),
+      },
+      body,
+    });
 
-    for _turn in 1..=max_turns {
-        let snap = apply_snapshot(root, &packed.context, &last_err)?;
-        match execute_verify(root, verify_cmd) {
-            Ok(()) => {
-                commit_snapshot(&snap)?;
-                return Ok(true);
-            }
-            Err(diag) => {
-                rollback_snapshot(&snap).ok();
-                last_err = diag;
-            }
-        }
+    if (response.ok) return response;
+    if (!shouldRetry(response.status, attempt)) {
+      throw new Error(\`HTTP \${response.status}\`);
     }
-
-    Ok(false)
-}
-
-fn execute_verify(_root: &str, cmd: &str) -> Result<(), String> {
-    if cmd.trim().is_empty() {
-        return Err("empty verify command".into());
-    }
-    Ok(())
-}
-`,
-  'src-tauri/src/context_packer.rs': `//! AST-skeleton + PageRank context packer for bounded token budgets.
-pub struct PackBudget {
-    pub max_tokens: usize,
-    pub full_slots: usize,
-    pub skeleton_slots: usize,
-}
-
-impl PackBudget {
-    pub fn new(max_tokens: usize) -> Self {
-        Self { max_tokens, full_slots: 5, skeleton_slots: 10 }
-    }
-}
-
-pub struct PackedContext {
-    pub context: String,
-    pub prompt_tokens: usize,
-    pub skeleton_tokens_saved: usize,
-}
-
-pub fn pack_workspace(root: &str, prompt: &str, budget: PackBudget) -> Result<PackedContext, String> {
-    if root.is_empty() || prompt.trim().is_empty() {
-        return Err("Workspace root and prompt are required".into());
-    }
-    Ok(PackedContext {
-        context: format!("Packed {} within {} tokens", root, budget.max_tokens),
-        prompt_tokens: 1180,
-        skeleton_tokens_saved: 3420,
-    })
-}
-`,
-  'src-tauri/src/diff_engine.rs': `//! Guarded snapshot staging and atomic rollback.
-pub struct SnapshotGuard {
-    pub backup_id: String,
-    pub touched_files: Vec<String>,
-}
-
-pub fn apply_guarded_snapshot(root: &str, _patch: &str, _diag: &str) -> Result<SnapshotGuard, String> {
-    if root.is_empty() {
-        return Err("Missing workspace root".into());
-    }
-    Ok(SnapshotGuard {
-        backup_id: "snap-v13-001".into(),
-        touched_files: vec!["src-tauri/src/harness.rs".into()],
-    })
-}
-
-pub fn rollback_snapshot(guard: &SnapshotGuard) -> Result<(), String> {
-    if guard.backup_id.is_empty() {
-        return Err("Cannot rollback empty snapshot id".into());
-    }
-    Ok(())
-}
-`,
-  'src/app/state/AppStore.ts': `export interface ContextDelta {
-  readonly retained: number;
-  readonly fetched: number;
-}
-
-export function retainUnchangedContext<T extends { path: string; isSkeleton: boolean }>(
-  existing: readonly T[],
-  wanted: ReadonlyMap<string, boolean>
-): T[] {
-  return existing.filter(entry => wanted.get(entry.path) === entry.isSkeleton);
-}
-`,
-  'src/app/state/turns.ts': `export const DEFAULT_MAX_TURNS = 2;
-
-export function isHarnessArmed(mode: 'edit' | 'qa', autoVerify: boolean, verifyCmd: string): boolean {
-  return mode === 'edit' && autoVerify && verifyCmd.trim().length > 0;
-}
-`,
-  'src/app/components/DiffReviewView.ts': `export interface VerificationSummary {
-  readonly verified: boolean;
-  readonly verifyCmd: string;
-  readonly verifyMs: number;
-  readonly turns: number;
-  readonly promptTokens: number;
-}
-
-export function formatVerificationLine(v: VerificationSummary): string {
-  const turns = v.turns === 1 ? '1 turn' : \`\${v.turns} turns\`;
-  return \`\${v.verifyCmd} · \${v.verifyMs}ms · \${v.promptTokens.toLocaleString()} tokens · \${turns}\`;
-}
-`,
-  'src/app/components/WorkspaceInspector.ts': `export function describePackingMode(armed: boolean): string {
-  return armed
-    ? 'Auto-Cast packs context automatically during Run & Verify.'
-    : 'Manual Explorer selection and Token Cauldron settings are active.';
-}
-`,
-  'src/lib/prompt_optimizer.ts': `export function computeRiskScore(added: number, removed: number, confidence: number): number {
-  const churn = Math.min(40, Math.round((added + removed) * 0.4));
-  const penalty = Math.round((1 - confidence) * 100);
-  return Math.min(100, churn + penalty);
-}
-`,
-  'scripts/eval_harness.py': `"""Closed-loop Harness v13 benchmark runner."""
-from dataclasses import dataclass
-
-@dataclass(frozen=True)
-class EvalMetrics:
-    passed: int
-    total: int
-    median_tokens: int
-    repair_recovery_rate: float
-
-def summarize(passed: int, total: int, tokens: list[int]) -> EvalMetrics:
-    ordered = sorted(tokens)
-    mid = ordered[len(ordered) // 2] if ordered else 0
-    return EvalMetrics(
-        passed=passed,
-        total=total,
-        median_tokens=mid,
-        repair_recovery_rate=round(passed / max(1, total), 3),
-    )
-`,
-  'scripts/token_bench.py': `"""Compare naive full-file packing vs AST skeleton packing."""
-
-def savings_ratio(naive_tokens: int, packed_tokens: int) -> float:
-    if naive_tokens <= 0:
-        return 0.0
-    return round(1.0 - (packed_tokens / naive_tokens), 4)
-`,
-  'Cargo.toml': `[package]
-name = "repo-wizard-demo"
-version = "1.7.0"
-edition = "2021"
-
-[dependencies]
-serde = { version = "1.0", features = ["derive"] }
-tokio = { version = "1", features = ["full"] }
-`,
-  'package.json': `{
-  "name": "repo-wizard-demo",
-  "version": "1.7.0",
-  "private": true,
-  "scripts": {
-    "test:ui": "vitest run",
-    "check:web": "tsc --noEmit",
-    "web:build": "vite build"
   }
 }
 `,
+  [retry]: `export function shouldRetry(status, attempt) {
+  return attempt < 2 && status === 503;
+}
+`,
+  [test]: `import test from 'node:test';
+import assert from 'node:assert/strict';
+import { deliver } from '../src/deliver.js';
+
+const event = {
+  id: 'evt_41', type: 'order.sent',
 };
 
-export const DEMO_EVO_DOCS: Record<string, string> = {
-  'evo/decisions/ADR-013-closed-loop-harness.md': `# ADR-013: Closed-Loop Verify Harness
-
-## Context
-Single-shot patch generation frequently fails on subtle type or import mismatches.
-
-## Decision
-Run ACP patches inside a guarded backup snapshot, execute the detected verification command, and feed compact diagnostics back into a bounded repair turn (max 2 turns).
-
-## Consequences
-- Zero unreviewed disk mutations: snapshot rolls back before entering Risk-First Diff Review.
-- Review UI surfaces verification status, token budget, and failure logs inline.
+test('rejects a bad request', async () => {
+  const post = async () =>
+    new Response(null, { status: 400 });
+  await assert.rejects(
+    deliver(event, post), /HTTP 400/
+  );
+});
 `,
-  'evo/notes/context-packing-benchmarks.md': `# Context Packing Benchmarks
+  'test/retry.test.js': `import test from 'node:test';
+import assert from 'node:assert/strict';
+import { shouldRetry } from '../src/retry.js';
 
-- AST skeleton mode retains public signatures while trimming implementation bodies.
-- Typical savings on mixed Rust + TypeScript workspaces: 62%–74% fewer prompt tokens.
+test('retries 503 only once', () => {
+  assert.equal(shouldRetry(503, 1), true);
+  assert.equal(shouldRetry(503, 2), false);
+});
+
+test('never retries 400', () => {
+  assert.equal(shouldRetry(400, 1), false);
+});
 `,
-  'evo/tasks/TASK-042-light-mode-parity.md': `# TASK-042: Light-Mode Theme Parity
+  'docs/delivery.md': `# Queue redelivery
 
-Restore distinct surface temperatures for Cornflower, Ember, Sage, Violet, and Effect themes and tokenize Constellation and Tarot surfaces.
+A worker can stop before acknowledging a delivery. The queue can send
+the same event to a new worker. Reuse the original event ID as the key.
+Test this by calling deliver twice with copies of the same event.
+`,
+  [adr]: `# ADR-004 · Idempotency keys
+
+Accepted. Scope keys by endpoint. One event ID always identifies the
+same payload. A fresh UUID per deliver call cannot survive redelivery.
 `,
 };
 
-function buildTree(): FileNode {
-  const full = (rel: string) => `${DEMO_ROOT}/${rel}`;
-  const file = (rel: string): FileNode => ({
-    name: rel.split('/').pop()!,
-    path: full(rel),
-    isDirectory: false,
-  });
+const tests = {
+  A: `test('retries a gateway timeout', async () => {
+  const codes = [504, 204];
+  const post = async () =>
+    new Response(null, {
+      status: codes.shift() ?? 400,
+    });
+  const result = await deliver(event, post);
+  assert.equal(result.status, 204);
+});
+`,
+  B: `test('reuses the key after a 504', async () => {
+  const keys = [];
+  const post = async ({ headers }) => {
+    keys.push(headers['Idempotency-Key']);
+    const status =
+      keys.length === 1 ? 504 : 204;
+    return new Response(null, { status });
+  };
+  await deliver(event, post);
+  assert.equal(keys.length, 2);
+  assert.ok(keys[0]);
+  assert.equal(keys[1], keys[0]);
+});
+`,
+};
+
+function replaceOnce(text: string, match: string, replacement: string) {
+  const parts = text.split(match);
+  if (parts.length !== 2)
+    throw Error('Expected exactly one occurrence of ' + match);
+  return parts.join(replacement);
+}
+
+function proposal(slot: keyof typeof tests) {
+  const key = slot === 'A' ? 'event.id' : 'crypto.randomUUID()';
+  const sender = replaceOnce(
+    replaceOnce(
+      DEMO_FILES[deliver],
+      "'Idempotency-Key': crypto.randomUUID(),",
+      "'Idempotency-Key': key,"
+    ),
+    '  for (let attempt',
+    '  const key = ' + key + ';\n\n  for (let attempt'
+  );
+  const policy = replaceOnce(
+    DEMO_FILES[retry],
+    'status === 503',
+    '[503, 504].includes(status)'
+  );
+  const content = [sender, DEMO_FILES[test] + '\n' + tests[slot], policy];
+  const operations = targets.map((filePath, i) => ({
+    type: 'modify' as const,
+    filePath,
+    isNewFile: false,
+    content: content[i],
+  }));
+  const appended = (text: string) => text.split('\n').length - 1;
+  const totalRemovedLines = 2; // The request header and the retry condition.
+  const analysis: ArenaAnalysis = {
+    operations,
+    fileCount: operations.length,
+    totalRemovedLines,
+    totalAddedLines:
+      totalRemovedLines +
+      operations.reduce(
+        (sum, op) =>
+          sum + appended(op.content) - appended(DEMO_FILES[op.filePath]),
+        0
+      ),
+    avgConfidence: 0,
+    fuzzyHunkFiles: 0,
+    errors: [],
+    warnings: [],
+  };
   return {
-    name: 'repo-wizard-demo',
-    path: DEMO_ROOT,
-    isDirectory: true,
-    children: [
-      {
-        name: 'src-tauri',
-        path: full('src-tauri'),
-        isDirectory: true,
-        children: [
-          {
-            name: 'src',
-            path: full('src-tauri/src'),
-            isDirectory: true,
-            children: [
-              file('src-tauri/src/harness.rs'),
-              file('src-tauri/src/context_packer.rs'),
-              file('src-tauri/src/diff_engine.rs'),
-            ],
-          },
-        ],
-      },
-      {
-        name: 'src',
-        path: full('src'),
-        isDirectory: true,
-        children: [
-          {
-            name: 'app',
-            path: full('src/app'),
-            isDirectory: true,
-            children: [
-              {
-                name: 'state',
-                path: full('src/app/state'),
-                isDirectory: true,
-                children: [
-                  file('src/app/state/AppStore.ts'),
-                  file('src/app/state/turns.ts'),
-                ],
-              },
-              {
-                name: 'components',
-                path: full('src/app/components'),
-                isDirectory: true,
-                children: [
-                  file('src/app/components/DiffReviewView.ts'),
-                  file('src/app/components/WorkspaceInspector.ts'),
-                ],
-              },
-            ],
-          },
-          {
-            name: 'lib',
-            path: full('src/lib'),
-            isDirectory: true,
-            children: [file('src/lib/prompt_optimizer.ts')],
-          },
-        ],
-      },
-      {
-        name: 'scripts',
-        path: full('scripts'),
-        isDirectory: true,
-        children: [
-          file('scripts/eval_harness.py'),
-          file('scripts/token_bench.py'),
-        ],
-      },
-      file('Cargo.toml'),
-      file('package.json'),
-    ],
+    ...contestant(slot, 'Proposal ' + slot),
+    analysis,
+    rawMarkdown: operations
+      .map(op => '## ' + op.filePath + '\n```js\n' + op.content + '```\n')
+      .join('\n'),
   };
 }
 
-export function readDemoFile(fullPath: string): string | null {
-  const rel = fullPath.startsWith(DEMO_ROOT + '/')
-    ? fullPath.slice(DEMO_ROOT.length + 1)
-    : fullPath;
-  return DEMO_FILES[rel] ?? DEMO_EVO_DOCS[rel] ?? null;
+export function readDemoFile(path: string) {
+  const key = relative(path);
+  return Object.hasOwn(DEMO_FILES, key) ? DEMO_FILES[key] : null;
 }
-
-export function skeletonizeDemoFile(fullPath: string): {
-  skeleton: string;
-  originalTokens: number;
-  skeletonTokens: number;
-} {
-  const raw = readDemoFile(fullPath) ?? '';
-  const originalTokens = estimateTokens(raw);
-  const lines = raw
+export function skeletonizeDemoFile(path: string) {
+  const content = readDemoFile(path);
+  if (content === null) throw Error('Sample file unavailable');
+  const outline = content
     .split('\n')
-    .filter(line =>
-      /^\s*(pub\s+|export\s+|def\s+|class\s+|fn\s+|struct\s+|interface\s+|impl\s+|\/\/!|""")/.test(
-        line
-      )
-    );
-  const skeleton = lines.length
-    ? lines.join('\n')
-    : raw.split('\n').slice(0, 8).join('\n');
-  const skeletonTokens = Math.min(originalTokens, estimateTokens(skeleton));
-  return { skeleton, originalTokens, skeletonTokens };
+    .filter(line => /^(import |export |test\(|#)/.test(line));
+  const skeleton = outline.length ? outline.join('\n') + '\n' : content;
+  return {
+    skeleton,
+    originalTokens: estimateTokens(content),
+    skeletonTokens: estimateTokens(skeleton),
+  };
 }
 
-function buildConstellation(): RepoConstellation {
-  const coords: [
-    rel: string,
-    group: string,
-    lang: string,
-    x: number,
-    y: number,
-    fanIn: number,
-    fanOut: number,
-    tokens: number,
-    archetype: string,
-  ][] = [
-    [
-      'src-tauri/src/harness.rs',
-      'src-tauri',
-      'rust',
-      480,
-      265,
-      6,
-      4,
-      1420,
-      'hub',
-    ],
-    [
-      'src-tauri/src/context_packer.rs',
-      'src-tauri',
-      'rust',
-      310,
-      205,
-      4,
-      2,
-      1180,
-      'hub',
-    ],
-    [
-      'src-tauri/src/diff_engine.rs',
-      'src-tauri',
-      'rust',
-      355,
-      390,
-      5,
-      2,
-      980,
-      'hub',
-    ],
-    [
-      'src/app/state/AppStore.ts',
-      'src/app',
-      'typescript',
-      650,
-      235,
-      7,
-      3,
-      1640,
-      'whale',
-    ],
-    [
-      'src/app/state/turns.ts',
-      'src/app',
-      'typescript',
-      585,
-      375,
-      4,
-      3,
-      1290,
-      'hub',
-    ],
-    [
-      'src/app/components/DiffReviewView.ts',
-      'src/app',
-      'typescript',
-      775,
-      335,
-      2,
-      4,
-      890,
-      'surface',
-    ],
-    [
-      'src/app/components/WorkspaceInspector.ts',
-      'src/app',
-      'typescript',
-      755,
-      165,
-      2,
-      4,
-      1040,
-      'surface',
-    ],
-    [
-      'src/lib/prompt_optimizer.ts',
-      'src/lib',
-      'typescript',
-      515,
-      125,
-      5,
-      1,
-      640,
-      'core',
-    ],
-    [
-      'scripts/eval_harness.py',
-      'scripts',
-      'python',
-      210,
-      315,
-      1,
-      2,
-      520,
-      'leaf',
-    ],
-    [
-      'scripts/token_bench.py',
-      'scripts',
-      'python',
-      175,
-      455,
-      0,
-      1,
-      310,
-      'hermit',
-    ],
-    ['Cargo.toml', 'root', 'toml', 250, 120, 1, 0, 180, 'manifest'],
-    ['package.json', 'root', 'json', 835, 470, 0, 0, 210, 'manifest'],
-  ];
-  const nodes = coords.map(
-    ([rel, group, language, x, y, fanIn, fanOut, tokens, archetype]) => ({
-      id: rel,
-      path: `${DEMO_ROOT}/${rel}`,
-      relativePath: rel,
-      name: rel.split('/').pop()!,
-      group,
-      language,
-      tokens,
+export function demoTree() {
+  const root: FileNode = {
+    name: 'outbox',
+    path: DEMO_ROOT,
+    isDirectory: true,
+    children: [],
+  };
+  for (const path of Object.keys(DEMO_FILES)) {
+    let node = root;
+    const parts = path.split('/');
+    for (const [i, name] of parts.entries()) {
+      const isDirectory = i < parts.length - 1;
+      let child: FileNode | undefined = node.children?.find(
+        c => c.name === name
+      );
+      if (!child) {
+        child = {
+          name,
+          path: node.path + '/' + name,
+          isDirectory,
+          ...(isDirectory ? { children: [] } : {}),
+        };
+        node.children!.push(child);
+      }
+      node = child;
+    }
+  }
+  return root;
+}
+
+export function demoGraph(): RepoConstellation {
+  const edges = Object.entries(DEMO_FILES).flatMap(([source, text]) =>
+    Array.from(text.matchAll(/from '([.][^']+)'/g), match => ({
+      source,
+      target: new URL(match[1], 'file:///' + source).pathname.slice(1),
+      weight: 1,
+    }))
+  );
+  const nodes = Object.entries(DEMO_FILES).map(([path, text], i) => {
+    const fanIn = edges.filter(e => e.target === path).length,
+      fanOut = edges.filter(e => e.source === path).length;
+    const angle = (i * Math.PI) / 4;
+    return {
+      id: path,
+      path: full(path),
+      relativePath: path,
+      name: path.split('/').pop()!,
+      group: path.includes('/') ? path.split('/')[0] : 'root',
+      language: path.endsWith('.js')
+        ? 'javascript'
+        : path.endsWith('.md')
+          ? 'markdown'
+          : 'json',
+      tokens: estimateTokens(text),
       fanIn,
       fanOut,
-      x,
-      y,
-      archetype,
-    })
-  );
-  const edges = [
-    {
-      source: 'src-tauri/src/harness.rs',
-      target: 'src-tauri/src/context_packer.rs',
-      weight: 3,
-    },
-    {
-      source: 'src-tauri/src/harness.rs',
-      target: 'src-tauri/src/diff_engine.rs',
-      weight: 3,
-    },
-    {
-      source: 'src/app/state/AppStore.ts',
-      target: 'src/app/state/turns.ts',
-      weight: 3,
-    },
-    {
-      source: 'src/app/state/turns.ts',
-      target: 'src-tauri/src/harness.rs',
-      weight: 2,
-    },
-    {
-      source: 'src/app/components/DiffReviewView.ts',
-      target: 'src/app/state/AppStore.ts',
-      weight: 2,
-    },
-    {
-      source: 'src/app/components/DiffReviewView.ts',
-      target: 'src/lib/prompt_optimizer.ts',
-      weight: 2,
-    },
-    {
-      source: 'src/app/components/WorkspaceInspector.ts',
-      target: 'src/app/state/turns.ts',
-      weight: 2,
-    },
-    {
-      source: 'src/app/components/WorkspaceInspector.ts',
-      target: 'src/lib/prompt_optimizer.ts',
-      weight: 2,
-    },
-    {
-      source: 'scripts/eval_harness.py',
-      target: 'src-tauri/src/harness.rs',
-      weight: 1,
-    },
-  ];
+      x: 500 + 320 * Math.cos(angle),
+      y: 300 + 200 * Math.sin(angle),
+      archetype: fanIn ? 'hub' : fanOut ? 'leaf' : 'hermit',
+    };
+  });
+  const hub = nodes.reduce((a, b) => (a.fanIn > b.fanIn ? a : b));
+  const whale = nodes.reduce((a, b) => (a.tokens > b.tokens ? a : b));
   return {
     nodes,
     edges,
     totalFiles: nodes.length,
     totalEdges: edges.length,
-    totalTokens: nodes.reduce((s, n) => s + n.tokens, 0),
-    mostHauntedHub: 'src/app/state/AppStore.ts',
-    mostHauntedFanIn: 7,
-    biggestWhale: 'src/app/state/AppStore.ts',
-    biggestWhaleTokens: 1640,
-    hermitCount: 2,
+    totalTokens: nodes.reduce((sum, n) => sum + n.tokens, 0),
+    mostHauntedFanIn: hub.fanIn,
+    mostHauntedHub: hub.id,
+    biggestWhale: whale.id,
+    biggestWhaleTokens: whale.tokens,
+    hermitCount: nodes.filter(n => !n.fanIn && !n.fanOut).length,
   };
 }
 
-function buildArchaeology(): RepoArchaeology {
-  return {
-    isGitRepo: true,
-    commitsScanned: 184,
-    hotspots: [
-      {
-        relativePath: 'src-tauri/src/harness.rs',
-        path: `${DEMO_ROOT}/src-tauri/src/harness.rs`,
-        commitCount: 34,
-        linesAdded: 912,
-        linesRemoved: 384,
-        totalChurn: 1296,
-        lastTouchedDaysAgo: 1,
-        bossName: 'Closed-Loop Core',
-        dangerScore: 86,
-      },
-      {
-        relativePath: 'src/app/state/AppStore.ts',
-        path: `${DEMO_ROOT}/src/app/state/AppStore.ts`,
-        commitCount: 27,
-        linesAdded: 640,
-        linesRemoved: 290,
-        totalChurn: 930,
-        lastTouchedDaysAgo: 2,
-        bossName: 'State Orchestrator',
-        dangerScore: 74,
-      },
-      {
-        relativePath: 'src/app/components/DiffReviewView.ts',
-        path: `${DEMO_ROOT}/src/app/components/DiffReviewView.ts`,
-        commitCount: 18,
-        linesAdded: 410,
-        linesRemoved: 155,
-        totalChurn: 565,
-        lastTouchedDaysAgo: 4,
-        bossName: 'Review Surface',
-        dangerScore: 58,
-      },
-    ],
-    coChangePairs: [
-      {
-        fileA: 'src-tauri/src/harness.rs',
-        fileB: 'src/app/state/turns.ts',
-        coCommits: 14,
-        confidence: 0.82,
-      },
-      {
-        fileA: 'src/app/state/AppStore.ts',
-        fileB: 'src/app/state/turns.ts',
-        coCommits: 11,
-        confidence: 0.78,
-      },
-      {
-        fileA: 'src/app/state/AppStore.ts',
-        fileB: 'src/app/components/DiffReviewView.ts',
-        coCommits: 8,
-        confidence: 0.66,
-      },
-      {
-        fileA: 'src-tauri/src/diff_engine.rs',
-        fileB: 'src/app/components/DiffReviewView.ts',
-        coCommits: 9,
-        confidence: 0.69,
-      },
-      {
-        fileA: 'src-tauri/src/context_packer.rs',
-        fileB: 'src/app/components/WorkspaceInspector.ts',
-        coCommits: 7,
-        confidence: 0.61,
-      },
-    ],
-    forgottenTombs: [
-      {
-        relativePath: 'scripts/token_bench.py',
-        path: `${DEMO_ROOT}/scripts/token_bench.py`,
-        commitCount: 2,
-        linesAdded: 42,
-        linesRemoved: 8,
-        totalChurn: 50,
-        lastTouchedDaysAgo: 94,
-        bossName: 'Legacy Bench',
-        dangerScore: 22,
-      },
-    ],
-  };
-}
-
-function buildEvo(): EvoProjectSummary {
-  return {
-    enabled: true,
-    profile: 'engineering',
-    counts: { decision: 1, note: 1, task: 1 },
-    records: [
-      {
-        id: 'ADR-013',
-        kind: 'decision',
-        title: 'Closed-Loop Verify Harness v13',
-        status: 'accepted',
-        summary: 'Guarded snapshot apply + verify + bounded repair loop.',
-        relativePath: 'evo/decisions/ADR-013-closed-loop-harness.md',
-      },
-      {
-        id: 'NOTE-009',
-        kind: 'note',
-        title: 'AST Skeleton Packing Benchmarks',
-        status: 'active',
-        summary: 'Measured 62%-74% token reduction across mixed workspaces.',
-        relativePath: 'evo/notes/context-packing-benchmarks.md',
-      },
-      {
-        id: 'TASK-042',
-        kind: 'task',
-        title: 'Light-Mode Theme Parity & Contrast Audit',
-        status: 'done',
-        summary: 'Restore theme surface elevation and WCAG AA contrast.',
-        relativePath: 'evo/tasks/TASK-042-light-mode-parity.md',
-      },
-    ],
-  };
-}
-
-function buildDemoArenaAndReview(): {
-  agents: AcpDiscoveredAgent[];
-  probes: [string, AcpProbeResult][];
-  contestants: ArenaContestantState[];
-  selectedWinners: [string, string][];
-  review: ReviewSessionState;
-} {
-  const agent: AcpDiscoveredAgent = {
-    id: 'demo-acp',
-    name: 'OpenCode ACP',
-    command: 'opencode',
-    args: ['acp'],
-    available: true,
-    source: 'builtin',
-    note: 'Demo provider (read-only browser preview)',
-  };
-  const probe: AcpProbeResult = {
-    ok: true,
-    agentName: 'OpenCode',
-    protocolVersion: 1,
-    currentModel: 'anthropic/claude-sonnet',
-    models: [
-      { id: 'anthropic/claude-sonnet', name: 'Claude Sonnet' },
-      { id: 'openai/codex', name: 'Codex' },
-      { id: 'google/gemini', name: 'Gemini' },
-    ],
-  };
-
-  const harnessOriginal = DEMO_FILES['src-tauri/src/harness.rs'];
-  const harnessPatchA = harnessOriginal.replace(
-    '                rollback_snapshot(&snap).ok();',
-    '                if let Err(rb_err) = rollback_snapshot(&snap) {\n                    return Err(format!(\n                        "rollback ({rb_err}); test err: {diag}"\n                    ));\n                }'
-  );
-  const harnessPatchB = harnessOriginal.replace(
-    '                rollback_snapshot(&snap).ok();',
-    '                rollback_snapshot(&snap)\n                    .map_err(|rb_err| format!("rollback failed: {rb_err}"))?;'
-  );
-
-  const turnsOriginal = DEMO_FILES['src/app/state/turns.ts'];
-  const turnsPatch = turnsOriginal.replace(
-    "export function isHarnessArmed(mode: 'edit' | 'qa', autoVerify: boolean, verifyCmd: string): boolean {\n  return mode === 'edit' && autoVerify && verifyCmd.trim().length > 0;\n}",
-    "export function isHarnessArmed(mode: 'edit' | 'qa', autoVerify: boolean, verifyCmd: string): boolean {\n  if (mode !== 'edit' || !autoVerify) return false;\n  return verifyCmd.trim().length > 0;\n}"
-  );
-
-  const opA1: ChangeOperation = {
-    type: 'modify',
-    filePath: 'src-tauri/src/harness.rs',
-    content: harnessPatchA,
-    isNewFile: false,
-    matchInfo: {
-      strategy: 'exact',
-      confidence: 1,
-      hunksApplied: 1,
-      addedLines: 5,
-      removedLines: 1,
-      warnings: [],
-      canonicalHash: '9f4a21c8e7d31044',
-      entropy: {
-        meanBits: 3.12,
-        baselineBits: 3.04,
-        zScore: 0.18,
-        curseLevel: 'calm',
-        suspiciousLines: [],
-      },
-    },
-  };
-  const opA2: ChangeOperation = {
-    type: 'modify',
-    filePath: 'src/app/state/turns.ts',
-    content: turnsPatch,
-    isNewFile: false,
-    matchInfo: {
-      strategy: 'exact',
-      confidence: 1,
-      hunksApplied: 1,
-      addedLines: 2,
-      removedLines: 1,
-      warnings: [],
-      canonicalHash: '4c8b90e1a2f63d12',
-      entropy: {
-        meanBits: 2.85,
-        baselineBits: 2.91,
-        zScore: -0.14,
-        curseLevel: 'calm',
-        suspiciousLines: [],
-      },
-    },
-  };
-  const opB1: ChangeOperation = {
-    type: 'modify',
-    filePath: 'src-tauri/src/harness.rs',
-    content: harnessPatchB,
-    isNewFile: false,
-    matchInfo: {
-      strategy: 'indent_normalized',
-      confidence: 0.96,
-      hunksApplied: 1,
-      addedLines: 2,
-      removedLines: 1,
-      warnings: [],
-      canonicalHash: '7b1d84e2c5a901ee',
-      entropy: {
-        meanBits: 4.88,
-        baselineBits: 3.04,
-        zScore: 1.62,
-        curseLevel: 'mild',
-        suspiciousLines: [
+export function demoDeps(paths: readonly string[]): SummonedFile[] {
+  const selected = new Set(paths.map(relative));
+  const graph = demoGraph();
+  return graph.nodes.flatMap(n => {
+    const edge = graph.edges.find(
+      e => selected.has(e.source) && e.target === n.id
+    );
+    return !edge || selected.has(n.id)
+      ? []
+      : [
           {
-            lineNumber: 30,
-            preview:
-              '.map_err(|rb_err| format!("rollback failed: {rb_err}"))?;',
-            bits: 5.4,
+            path: n.path,
+            relativePath: n.id,
+            score: 1,
+            hopDistance: 1,
+            reason: 'Imported by ' + edge.source,
+            estimatedTokens: n.tokens,
+            skeletonTokens: skeletonizeDemoFile(n.id).skeletonTokens,
+            language: n.language,
           },
-        ],
-      },
-    },
+        ];
+  });
+}
+
+export function demoContext(prompt: string) {
+  const terms = [...new Set(prompt.toLowerCase().match(/[a-z0-9]+/g) ?? [])];
+  const matches = Object.entries(DEMO_FILES)
+    .map(([path, content]) => {
+      const body = (path + ' ' + content).toLowerCase();
+      return {
+        path,
+        terms: terms.filter(term => term.length > 2 && body.includes(term)),
+      };
+    })
+    .filter(m => m.terms.length)
+    .sort((a, b) => b.terms.length - a.terms.length);
+  return {
+    full: matches.slice(0, 3).map(m => full(m.path)),
+    skeleton: matches.slice(3, 5).map(m => full(m.path)),
+    terms: [...new Set(matches.flatMap(m => m.terms))],
   };
-  const opB2: ChangeOperation = { ...opA2 };
+}
 
-  const contestants: ArenaContestantState[] = [
+export const demoHistory = {
+  isGitRepo: false,
+  commitsScanned: 0,
+  hotspots: [],
+  coChangePairs: [],
+  forgottenTombs: [],
+};
+export const demoEvo = {
+  enabled: true,
+  profile: 'outbox',
+  counts: { decision: 1 },
+  records: [
     {
-      id: 'A',
-      name: 'Claude Sonnet',
-      acpAgentId: agent.id,
-      acpModelId: 'anthropic/claude-sonnet',
-      rawMarkdown:
-        '## src-tauri/src/harness.rs\n```rust\n' + harnessPatchA + '\n```',
-      thought:
-        'Preserve verify diagnostic context if snapshot rollback fails during repair loop.',
-      elapsed: 6,
-      streamStatus: 'Complete',
-      error: null,
-      isAnalyzing: false,
-      isStreaming: false,
-      revision: 1,
-      analysis: {
-        operations: [opA1, opA2],
-        fileCount: 2,
-        totalAddedLines: 7,
-        totalRemovedLines: 2,
-        avgConfidence: 1,
-        fuzzyHunkFiles: 0,
-        warnings: [],
-        errors: [],
-      },
+      id: 'ADR-004',
+      kind: 'decision',
+      title: 'Idempotency keys',
+      status: 'Accepted',
+      relativePath: adr,
     },
-    {
-      id: 'B',
-      name: 'Codex',
-      acpAgentId: agent.id,
-      acpModelId: 'openai/codex',
-      rawMarkdown:
-        '## src-tauri/src/harness.rs\n```rust\n' + harnessPatchB + '\n```',
-      thought: 'Propagate rollback failure directly via map_err.',
-      elapsed: 4,
-      streamStatus: 'Complete',
-      error: null,
-      isAnalyzing: false,
-      isStreaming: false,
-      revision: 1,
-      analysis: {
-        operations: [opB1, opB2],
-        fileCount: 2,
-        totalAddedLines: 4,
-        totalRemovedLines: 2,
-        avgConfidence: 0.98,
-        fuzzyHunkFiles: 1,
-        warnings: [],
-        errors: [],
-      },
-    },
-  ];
+  ],
+};
 
-  const changes: ReviewChange[] = [
-    {
-      id: 'demo-chg-1',
-      status: 'pending',
-      sourceModel: 'Claude Sonnet',
-      operation: opA1,
-    },
-    {
-      id: 'demo-chg-2',
-      status: 'applied',
-      sourceModel: 'Claude Sonnet',
-      operation: opA2,
-    },
-  ];
-  changes.sort((a, b) => computeChangeRiskScore(b) - computeChangeRiskScore(a));
-
-  const review: ReviewSessionState = {
+export function stageDemoReview(
+  items: typeof ReviewItems.Type,
+  comparisonGeneration: number | null
+): ReviewSessionState {
+  validateReviewItems(items);
+  const changes: ReviewChange[] = items.map((item, i) => ({
+    ...item,
+    id: 'demo-staged-' + (i + 1),
+    status: 'pending',
+  }));
+  changes.sort(compareReviewChanges);
+  const originals = changes.map(c => {
+    const op = c.operation;
+    const text =
+      'isNewFile' in op && op.isNewFile
+        ? ''
+        : readDemoFile(getOperationTargetPath(op));
+    if (text === null) throw Error('Sample file unavailable');
+    return [c.id, text] as const;
+  });
+  return {
+    origin: comparisonGeneration === null ? 'task' : 'compare',
+    comparisonGeneration,
     backupId: 'demo-backup',
     changes,
+    originals,
     activeId: changes[0].id,
-    combo: 1,
+    combo: 0,
     sideBySide: true,
-    originals: [
-      ['demo-chg-1', harnessOriginal],
-      ['demo-chg-2', turnsOriginal],
-    ],
     error: null,
-    harnessVerification: {
-      verified: true,
-      verifyCmd: 'cargo test',
-      verifyMs: 840,
-      turns: 2,
-      promptTokens: 1180,
-      skeletonTokensSaved: 3420,
-      compactOutput: '',
-    },
-  };
-
-  return {
-    agents: [agent],
-    probes: [[agent.id, probe]],
-    contestants,
-    selectedWinners: [
-      ['src-tauri/src/harness.rs', 'A'],
-      ['src/app/state/turns.ts', 'A'],
-    ],
-    review,
+    errorChangeId: null,
   };
 }
 
-const VALID_VIEWS = new Set<ViewMode>([
-  'workspace',
-  'constellation',
-  'tarot',
-  'arena',
-  'review',
+const aliases = new Map([
+  ['src-tauri/src/harness.rs', deliver],
+  ['src/app/state/turns.ts', test],
 ]);
-const VALID_THEMES = new Set<ThemeName>([
-  'cornflower',
-  'ember',
-  'violet',
-  'sage',
-  'effect',
-]);
-
+function comparePath(path: string) {
+  const resolved = aliases.get(path) ?? path;
+  return targets.includes(resolved) ? resolved : deliver;
+}
 export interface DemoUrlOverrides {
-  readonly demo: boolean;
-  readonly view?: ViewMode;
-  readonly theme?: ThemeName;
-  readonly dark?: boolean;
-  readonly compare?: string;
-  readonly lens?: AppModel['lens'];
-  readonly file?: string;
-  readonly manual?: boolean;
+  demo: boolean;
+  view?: ViewMode;
+  theme?: ThemeName;
+  dark?: boolean;
+  file?: string;
+  lens?: AppModel['lens'];
+  compare?: string;
+  manual?: boolean;
 }
-
-const VALID_LENSES = new Set<AppModel['lens']>([
-  'gravity',
-  'hotspots',
-  'ghosts',
-]);
-
 export function parseDemoUrlParams(search: string): DemoUrlOverrides {
   const params = new URLSearchParams(search);
-  const demo = params.get('demo') === '1' || params.get('demo') === 'true';
-  const rawView = params.get('view');
-  const rawTheme = params.get('theme');
-  const rawScheme = params.get('scheme');
-  const rawCompare = params.get('compare');
-  const rawLens = params.get('lens');
-  const rawFile = params.get('file');
-  const manual = params.get('manual') === '1';
+  const view = params.get('view'),
+    theme = params.get('theme'),
+    scheme = params.get('scheme'),
+    lens = params.get('lens'),
+    file = params.get('file'),
+    compare = params.get('compare');
   return {
-    demo,
-    ...(rawView && VALID_VIEWS.has(rawView as ViewMode)
-      ? { view: rawView as ViewMode }
+    demo: ['1', 'true'].includes(params.get('demo') ?? ''),
+    ...(S.is(ViewMode)(view) ? { view } : {}),
+    ...(S.is(ThemeName)(theme) ? { theme } : {}),
+    ...(scheme === 'light' || scheme === 'dark'
+      ? { dark: scheme === 'dark' }
       : {}),
-    ...(rawTheme && VALID_THEMES.has(rawTheme as ThemeName)
-      ? { theme: rawTheme as ThemeName }
+    ...(lens === 'gravity' || lens === 'hotspots' || lens === 'ghosts'
+      ? { lens }
       : {}),
-    ...(rawScheme === 'light'
-      ? { dark: false }
-      : rawScheme === 'dark'
-        ? { dark: true }
-        : {}),
-    ...(rawCompare && rawCompare in DEMO_FILES ? { compare: rawCompare } : {}),
-    ...(rawLens && VALID_LENSES.has(rawLens as AppModel['lens'])
-      ? { lens: rawLens as AppModel['lens'] }
-      : {}),
-    ...(rawFile && rawFile in DEMO_FILES ? { file: rawFile } : {}),
-    ...(manual ? { manual: true } : {}),
+    ...(file && Object.hasOwn(DEMO_FILES, file) ? { file } : {}),
+    ...(compare ? { compare: comparePath(compare) } : {}),
+    ...(params.get('manual') === '1' ? { manual: true } : {}),
   };
 }
 
 export function createDemoWorkspacePatch(
-  overrides: Partial<DemoUrlOverrides> = {}
+  options: Partial<DemoUrlOverrides> = {}
 ): Partial<AppModel> {
-  const fileTree = buildTree();
-  const files = Object.keys(DEMO_FILES).map(rel => `${DEMO_ROOT}/${rel}`);
-  const selectedRel = ['src-tauri/src/harness.rs', 'src/app/state/turns.ts'];
-  const skeletonRel = new Set<string>([]);
-  const context: ContextFile[] = selectedRel.map(rel => {
-    const full = `${DEMO_ROOT}/${rel}`;
-    if (skeletonRel.has(rel)) {
-      const s = skeletonizeDemoFile(full);
-      return {
-        path: rel,
-        content: s.skeleton,
-        isSkeleton: true,
-        tokens: s.skeletonTokens,
-        originalTokens: s.originalTokens,
-      };
-    }
-    const content = DEMO_FILES[rel];
-    const tokens = estimateTokens(content);
-    return {
-      path: rel,
-      content,
-      isSkeleton: false,
-      tokens,
-      originalTokens: tokens,
-    };
-  });
-  const arenaAndReview = buildDemoArenaAndReview();
-  const autoVerify = !overrides.manual;
-  const openRel = overrides.file;
-
+  const { view = 'arena', theme, dark, lens, file } = options;
+  const selected = [deliver, retry, test];
+  const selectedWinners: [string, Slot][] =
+    view === 'review'
+      ? [
+          [deliver, 'A'],
+          [test, 'B'],
+          [retry, 'A'],
+        ]
+      : [];
+  const submittedComparison: SubmittedComparison = {
+    taskText,
+    generation: 1,
+    slots: [proposal('A'), proposal('B')],
+    selectedWinners,
+  };
+  const path = comparePath(options.compare ?? deliver);
   return {
     rootPath: DEMO_ROOT,
-    fileTree,
-    files,
-    expanded: [
-      `${DEMO_ROOT}/src-tauri`,
-      `${DEMO_ROOT}/src-tauri/src`,
-      `${DEMO_ROOT}/src`,
-      `${DEMO_ROOT}/src/app`,
-      `${DEMO_ROOT}/src/app/state`,
-      `${DEMO_ROOT}/src/app/components`,
-    ],
-    selectedFilePaths: selectedRel.map(rel => `${DEMO_ROOT}/${rel}`),
+    view,
+    fileTree: demoTree(),
+    files: Object.keys(DEMO_FILES).map(full),
+    expanded: ['src', 'test'].map(full),
+    selectedFilePaths: selected.map(full),
     skeletonFilePaths: [],
-    context,
-    contextPending: false,
-    loading: false,
-    constellation: buildConstellation(),
-    archaeology: buildArchaeology(),
-    evo: buildEvo(),
-    instructions:
-      'Propagate snapshot rollback errors inside the repair loop without losing the original verify diagnostic.',
+    context: selected.map(path => {
+      const content = DEMO_FILES[path],
+        tokens = estimateTokens(content);
+      return {
+        path,
+        content,
+        tokens,
+        originalTokens: tokens,
+        isSkeleton: false,
+      };
+    }),
+    instructions: taskText,
     composerMode: 'edit',
-    verifyCmd: 'cargo test',
-    autoVerify,
-    maxTurns: 2,
-    agents: arenaAndReview.agents,
-    probes: arenaAndReview.probes,
-    selectedAgentId: arenaAndReview.agents[0].id,
-    selectedModelId: arenaAndReview.probes[0][1].models[0].id,
-    contestants: arenaAndReview.contestants,
-    selectedWinners: arenaAndReview.selectedWinners,
-    review: arenaAndReview.review,
-    view: overrides.view ?? 'workspace',
-    ...(overrides.compare
+    taskMode: 'compare',
+    autoVerify: false,
+    verifyCmd: '',
+    constellation: demoGraph(),
+    archaeology: demoHistory,
+    evo: demoEvo,
+    submittedComparison,
+    arenaComparePath: path,
+    arenaCompareModels: path === retry ? null : ['A', 'B'],
+    review:
+      view === 'review'
+        ? stageDemoReview(
+            mergedOperations({ submittedComparison }),
+            submittedComparison.generation
+          )
+        : null,
+    ...(file && Object.hasOwn(DEMO_FILES, file)
       ? {
-          arenaComparePath: overrides.compare,
-          arenaCompareModels: ['A', 'B'] as const,
-        }
-      : {}),
-    ...(overrides.lens ? { lens: overrides.lens } : {}),
-    ...(openRel
-      ? {
-          activeFilePath: `${DEMO_ROOT}/${openRel}`,
-          content: DEMO_FILES[openRel],
+          activeFilePath: full(file),
+          content: DEMO_FILES[file],
           fileLoading: false,
         }
       : {}),
-    ...(overrides.theme ? { theme: overrides.theme } : {}),
-    ...(overrides.dark !== undefined ? { dark: overrides.dark } : {}),
+    ...(lens ? { lens } : {}),
+    ...(theme ? { theme } : {}),
+    ...(dark !== undefined ? { dark } : {}),
   };
 }

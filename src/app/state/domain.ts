@@ -1,10 +1,15 @@
+import { computeChangeRiskScore } from '#lib/prompt_optimizer';
 import type {
   AcpDiscoveredAgent,
   AcpProbeResult,
   ChangeOperation,
+  ReviewChange,
   FileNode,
 } from '../../types';
 import {
+  M,
+  type Slot,
+  type ReviewSessionState,
   Preferences,
   Project,
   type AppModel,
@@ -14,6 +19,7 @@ import {
 export const settings: Preferences = {
   theme: 'cornflower',
   dark: true,
+  letterShortcutsEnabled: true,
   arcaneQuipsEnabled: false,
   sfxEnabled: false,
   respectGitignore: true,
@@ -42,10 +48,14 @@ export const idle = {
   elapsed: 0,
   streamStatus: '',
 };
-export function contestant(id: string, name: string): ArenaContestantState {
+export function contestant(
+  id: Slot,
+  name = 'Agent ' + id
+): ArenaContestantState {
   return {
     ...idle,
     id,
+    slot: id,
     name,
     acpAgentId: '',
     acpModelId: '',
@@ -119,8 +129,16 @@ export function initialModel(): AppModel {
     preparing: null,
     single: idle,
     singleLabel: '',
-    contestants: [contestant('A', 'Model A'), contestant('B', 'Model B')],
-    selectedWinners: [],
+    contestants: [contestant('A'), contestant('B')],
+    taskMode: 'compare',
+    lastEditTaskMode: 'compare',
+    submittedComparison: null,
+    preparingComparison: null,
+    drawer: null,
+    confirmation: null,
+    paneWidth: 0,
+    savedDark: null,
+    savedTheme: null,
     arenaComparePath: null,
     arenaCompareModels: null,
     review: null,
@@ -259,7 +277,7 @@ export function computeFileConsensus(rows: AppModel['contestants']) {
   });
 }
 export function autoPick(rows: AppModel['contestants']) {
-  const best = new Map<string, { id: string; score: number }>();
+  const best = new Map<string, { id: Slot; score: number }>();
   for (const c of rows)
     for (const op of c.analysis?.operations ?? []) {
       const path = getOperationTargetPath(op),
@@ -280,10 +298,197 @@ export function autoPick(rows: AppModel['contestants']) {
     }
   return [...best].map(([path, c]) => [path, c.id] as const);
 }
-export function mergedOperations(m: AppModel) {
-  return m.selectedWinners.flatMap(([path, id]) => {
-    const row = m.contestants.find(c => c.id === id);
-    const operation = row && operationFor(row, path);
-    return row && operation ? [{ operation, sourceModel: row.name }] : [];
+export const harnessArmed = (m: AppModel) =>
+  m.taskMode === 'single' &&
+  m.composerMode === 'edit' &&
+  (m.autoVerify ?? true) &&
+  !!m.verifyCmd?.trim();
+
+export function taskAction(m: AppModel) {
+  if (m.taskMode === 'compare')
+    return {
+      label: 'Run ' + m.contestants.length + ' agents',
+      message: M.RunAcpDuel(),
+    };
+  return {
+    label:
+      m.taskMode === 'ask'
+        ? 'Ask agent'
+        : harnessArmed(m)
+          ? 'Run & Verify'
+          : 'Generate patch',
+    message: M.RunAcpSingle(),
+  };
+}
+
+export const isIdle = (m: AppModel) =>
+  !m.runs.length &&
+  !m.preparing &&
+  !m.reviewBusy &&
+  !m.submittedComparison?.slots.some(c => c.isAnalyzing || c.isStreaming);
+
+export const ordinal = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
+
+export function sameOperation(a: ChangeOperation, b: ChangeOperation) {
+  if (
+    a.type !== b.type ||
+    getOperationTargetPath(a) !== getOperationTargetPath(b)
+  )
+    return false;
+  switch (a.type) {
+    case 'move':
+      return b.type === 'move' && a.toPath === b.toPath;
+    case 'delete':
+      return b.type === 'delete' && a.expectedContent === b.expectedContent;
+    case 'rewrite':
+      return (
+        b.type === 'rewrite' &&
+        a.isNewFile === b.isNewFile &&
+        a.requireAbsent === b.requireAbsent
+      );
+    case 'modify':
+      return b.type === 'modify' && a.isNewFile === b.isNewFile;
+  }
+}
+export const identical = (a: ChangeOperation, b: ChangeOperation) =>
+  sameOperation(a, b) && proposal(a) === proposal(b);
+
+const groups = ['different', 'normalized', 'single', 'identical'] as const;
+export interface ComparisonFile {
+  path: string;
+  kind: (typeof groups)[number];
+  sources: { slot: ArenaContestantState; operation: ChangeOperation }[];
+  winner: Slot | null;
+}
+export function comparisonFiles(
+  m: Pick<AppModel, 'submittedComparison'>
+): ComparisonFile[] {
+  const comparison = m.submittedComparison;
+  if (!comparison) return [];
+  const winners = new Map(comparison.selectedWinners);
+  const paths = new Map<string, ComparisonFile['sources']>();
+  for (const slot of comparison.slots) {
+    const ops = slot.analysis?.operations ?? [];
+    const duplicates = duplicateTargets(ops);
+    for (const operation of ops) {
+      const path = getOperationTargetPath(operation);
+      if (duplicates.has(path)) continue;
+      const sources = paths.get(path) ?? [];
+      sources.push({ slot, operation });
+      paths.set(path, sources);
+    }
+  }
+  const files: ComparisonFile[] = [];
+  for (const [path, sources] of paths) {
+    const first = sources[0].operation;
+    const kind =
+      sources.length === 1
+        ? 'single'
+        : sources.every(s => identical(first, s.operation))
+          ? 'identical'
+          : sources.every(
+                s =>
+                  sameOperation(first, s.operation) &&
+                  variant(first) === variant(s.operation)
+              )
+            ? 'normalized'
+            : 'different';
+    const winner =
+      sources.find(s => s.slot.id === winners.get(path))?.slot.id ?? null;
+    files.push({ path, kind, sources, winner });
+  }
+  return files.sort(
+    (a, b) =>
+      groups.indexOf(a.kind) - groups.indexOf(b.kind) || ordinal(a.path, b.path)
+  );
+}
+
+export function duplicateTargets(ops: readonly ChangeOperation[]) {
+  const seen = new Set<string>(),
+    duplicates = new Set<string>();
+  for (const op of ops) {
+    const path = getOperationTargetPath(op);
+    if (seen.has(path)) duplicates.add(path);
+    seen.add(path);
+  }
+  return duplicates;
+}
+
+export function resolvePair(
+  file: ComparisonFile,
+  requested: AppModel['arenaCompareModels'] = null
+): AppModel['arenaCompareModels'] {
+  const { sources } = file;
+  if (sources.length < 2 || file.kind === 'identical') return null;
+  if (
+    requested &&
+    requested[0] !== requested[1] &&
+    requested.every(id => sources.some(s => s.slot.id === id))
+  )
+    return requested;
+  const first = sources[0];
+  const other =
+    sources.find(s => !identical(first.operation, s.operation)) ?? sources[1];
+  return [first.slot.id, other.slot.id];
+}
+
+export function validChoices(m: Pick<AppModel, 'submittedComparison'>) {
+  return comparisonFiles(m).flatMap(file =>
+    file.winner ? [[file.path, file.winner] as const] : []
+  );
+}
+export function mergedOperations(m: Pick<AppModel, 'submittedComparison'>) {
+  return comparisonFiles(m).flatMap(file => {
+    const source = file.sources.find(s => s.slot.id === file.winner);
+    return source
+      ? [
+          {
+            operation: source.operation,
+            sourceModel: source.slot.id + ' · ' + source.slot.name,
+          },
+        ]
+      : [];
   });
+}
+
+export function reviewCounts(session: ReviewSessionState) {
+  const counts = { pending: 0, applied: 0, error: 0, identical: 0 };
+  for (const change of session.changes) counts[change.status]++;
+  return counts;
+}
+
+export function compareReviewChanges(a: ReviewChange, b: ReviewChange) {
+  return (
+    computeChangeRiskScore(b) - computeChangeRiskScore(a) ||
+    ordinal(
+      getOperationTargetPath(a.operation).replaceAll('\\', '/'),
+      getOperationTargetPath(b.operation).replaceAll('\\', '/')
+    )
+  );
+}
+
+export function validateReviewItems(
+  items: readonly { operation: ChangeOperation }[]
+) {
+  if (!items.length)
+    throw Error('No patch operations found. Check the response format.');
+  const seen = new Set<string>();
+  for (const { operation: op } of items) {
+    for (const path of op.type === 'move'
+      ? [op.fromPath, op.toPath]
+      : [op.filePath]) {
+      const target = path.replaceAll('\\', '/');
+      if (
+        /^[A-Za-z]:/.test(target) ||
+        target.includes('\0') ||
+        target.split('/').some(part => !part || part === '..' || part === '.')
+      )
+        throw Error('Expected a workspace-relative path · ' + path);
+      if (seen.has(target))
+        throw Error(
+          'Multiple operations target ' + path + '. Review separately.'
+        );
+      seen.add(target);
+    }
+  }
 }

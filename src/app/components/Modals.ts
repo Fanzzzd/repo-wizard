@@ -34,7 +34,15 @@ import {
   type HarnessProgress,
   type HarnessStage,
 } from '../types';
-import { allAgents, getProbe, sumTokens, unique } from '../state/domain';
+import {
+  allAgents,
+  getProbe,
+  sumTokens,
+  unique,
+  comparisonFiles,
+  reviewCounts,
+  autoPick,
+} from '../state/domain';
 import { PreferencesPanel } from './Header';
 import {
   button,
@@ -570,6 +578,93 @@ const dialogModals = [
   'preview',
 ] as const;
 
+function confirmationDialog(h: H, m: AppModel) {
+  const intent = m.confirmation;
+  const title =
+    intent &&
+    {
+      ReplaceComparison: 'Replace current comparison?',
+      ReplaceResponse: 'Replace submitted response?',
+      ClearComparison: 'Clear comparison?',
+      UseSource: 'Use this source for its files?',
+      SuggestChoices: 'Use the suggested versions?',
+      ReviewSelection: 'Review this selection?',
+      ApplyRemaining: 'Apply remaining files?',
+      RevertApplied: 'Revert applied files?',
+      Finish: 'Finish review?',
+    }[intent._tag];
+  const details = () => {
+    const files = comparisonFiles(m);
+    if (intent?._tag === 'Finish' && m.review) {
+      const counts = reviewCounts(m.review);
+      return m.review.backupId === 'demo-backup'
+        ? 'End the simulation and reset sample files.'
+        : `Keep ${counts.applied} applied. Leave ${counts.pending} pending, ${counts.error} errors and ${counts.identical} identical unchanged. This removes the backup and ends Revert.`;
+    }
+    if (intent?._tag === 'UseSource')
+      return files
+        .map(
+          f =>
+            f.path +
+            ' · ' +
+            (f.winner ?? 'Unchosen') +
+            ' → ' +
+            (f.sources.some(s => s.slot.id === intent.id)
+              ? intent.id
+              : 'unchanged')
+        )
+        .join('\n');
+    if (intent?._tag === 'SuggestChoices')
+      return [
+        'Based on match confidence, strategy, errors and churn. Run tests to check behavior.',
+        ...autoPick(m.submittedComparison?.slots ?? []).map(
+          ([p, id]) => p + ' → ' + id
+        ),
+      ].join('\n');
+    if (intent?._tag === 'ReviewSelection')
+      return [
+        ...files.filter(f => !f.winner).map(f => 'Leave out ' + f.path),
+        ...(m.submittedComparison?.slots.flatMap(c =>
+          [c.error, ...(c.analysis?.warnings ?? [])].filter(Boolean)
+        ) ?? []),
+      ].join('\n');
+    return '';
+  };
+  return Dialog(h, {
+    key: 'confirmation',
+    props: { open: !!intent },
+    onEmit: {
+      RequestedOpen: () => undefined,
+      RequestedClose: () => M.CancelConfirmation(),
+      Settled: () => undefined,
+    },
+    view: d =>
+      h.div
+        .class('contents')
+        .children(
+          d
+            .portal(h.div)
+            ?.children(
+              DialogBackdrop(h, d),
+              DialogViewport(h, d).children(
+                DialogPopup(h, d, { class: 'rw-dialog' }).children(
+                  DialogTitle(h, d).children(title ?? 'Confirm'),
+                  h.div
+                    .class('rw-dialog-body whitespace-pre-wrap')
+                    .children(details()),
+                  h.div
+                    .class('rw-line p-4')
+                    .children(
+                      button(h, 'Cancel', M.CancelConfirmation()),
+                      button(h, 'Confirm', M.Confirm(), undefined, 'brand')
+                    )
+                )
+              )
+            )
+        ),
+  });
+}
+
 export function Modals(h: H, m: AppModel) {
   const active = m.modal;
   const dialogBody = (kind: (typeof dialogModals)[number]) =>
@@ -585,6 +680,7 @@ export function Modals(h: H, m: AppModel) {
               ? terminal(h, m)
               : h.pre.class('rw-output').children(m.preview);
   return h.div.class('contents').children(
+    confirmationDialog(h, m),
     drawerModals.map(kind =>
       Drawer(h, {
         key: kind,

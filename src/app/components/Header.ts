@@ -1,3 +1,4 @@
+import { isDemoPath } from '#lib/demo_sentinel';
 import { Popover, Tabs } from 'effect/ui/kit';
 import { isTauri } from '@tauri-apps/api/core';
 import { TabsList, TabsTab, TabsIndicator } from '#ui/tabs';
@@ -142,7 +143,13 @@ export function Header(h: H, m: AppModel) {
               }),
               h.strong
                 .class('truncate')
-                .children(m.rootPath ? basename(m.rootPath) : 'Open folder'),
+                .children(
+                  isDemoPath(m.rootPath)
+                    ? 'outbox · Sample · In memory'
+                    : m.rootPath
+                      ? basename(m.rootPath)
+                      : 'Open folder'
+                ),
               icon(h, ChevronDown, 13)
             ),
           p.portal(h.div)?.children(

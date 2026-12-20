@@ -1,6 +1,10 @@
+import { isDemoPath } from '#lib/demo_sentinel';
 import type { HarnessRunResult } from '../../types';
 import {
   M,
+  Confirmation,
+  slots,
+  type SubmittedComparison,
   type AppMessage,
   type AppModel,
   type ArenaContestantState,
@@ -13,6 +17,12 @@ import {
   autoPick,
   bindDuel,
   contestant,
+  comparisonFiles,
+  duplicateTargets,
+  harnessArmed,
+  isIdle,
+  resolvePair,
+  validChoices,
   getOperationTargetPath,
   getProbe,
   idle,
@@ -28,9 +38,7 @@ export const DEFAULT_MAX_TURNS = 2;
 export const verifyCommand = (m: AppModel) => (m.verifyCmd ?? '').trim();
 export const autoVerifyOn = (m: AppModel) => m.autoVerify ?? true;
 export const maxTurnsOf = (m: AppModel) => m.maxTurns ?? DEFAULT_MAX_TURNS;
-/** Edit mode with a verify command routes the primary CTA through the native closed loop. */
-export const harnessArmed = (m: AppModel) =>
-  m.composerMode === 'edit' && autoVerifyOn(m) && !!verifyCommand(m);
+export { harnessArmed } from './domain';
 
 const COMPACT_LINES = 40,
   COMPACT_CHARS = 2400;
@@ -58,25 +66,72 @@ function verification(
   };
 }
 
-export function updateTurn(t: Transition, msg: AppMessage) {
+export function updateTurn(t: Transition, msg: AppMessage, confirmed = false) {
   const { model: m, patch, send, issue, notice, sound } = t;
   const { rootPath, contestants, runs, serial } = m;
-  const busy = runs.length > 0 || !!m.preparing;
-  const update = (id: string, changes: Partial<ArenaContestantState>) =>
+  const busy = !isIdle(m);
+  const comparison = m.submittedComparison;
+  const updateDraft = (id: string, changes: Partial<ArenaContestantState>) =>
     patch({
       contestants: contestants.map(c =>
         c.id === id ? { ...c, ...changes } : c
       ),
     });
-  const invalidate = (id: string) =>
+  function updateSlot(id: string, changes: Partial<ArenaContestantState>) {
+    const submitted = t.model.submittedComparison;
+    if (!submitted) return;
     patch({
-      selectedWinners: m.selectedWinners.filter(([, winner]) => winner !== id),
-      arenaComparePath: null,
-      arenaCompareModels: null,
+      submittedComparison: {
+        ...submitted,
+        slots: submitted.slots.map(c =>
+          c.id === id ? { ...c, ...changes } : c
+        ),
+      },
     });
+  }
+  function focus(
+    path: string | null,
+    requested: AppModel['arenaCompareModels'] = null
+  ) {
+    const files = comparisonFiles(t.model);
+    const file = files.find(f => f.path === path) ?? files[0];
+    patch({
+      arenaComparePath: file?.path ?? null,
+      arenaCompareModels: file ? resolvePair(file, requested) : null,
+    });
+  }
+  function settle() {
+    if (isIdle(t.model))
+      focus(t.model.arenaComparePath, t.model.arenaCompareModels);
+  }
+  function analyze(c: ArenaContestantState) {
+    updateSlot(c.id, {
+      isAnalyzing: true,
+      revision: serial,
+      error: null,
+      analysis: null,
+    });
+    issue(
+      acp.AnalyzeArenaMarkdown.make({
+        id: c.id,
+        markdown: c.rawMarkdown,
+        rootPath,
+        revision: serial,
+      })
+    );
+  }
+  function submitDraft(): SubmittedComparison {
+    return {
+      generation: serial,
+      taskText: m.instructions,
+      slots: contestants,
+      selectedWinners: [],
+    };
+  }
   const fail = (title: string) => notice(title, 'warning');
   switch (msg._tag) {
     case 'DiscoverAcp':
+      if (isDemoPath(rootPath)) break;
       if (!m.discovering) {
         patch({ discovering: true });
         issue(acp.DiscoverAcp.make());
@@ -91,6 +146,7 @@ export function updateTurn(t: Transition, msg: AppMessage) {
       break;
     }
     case 'ProbeAcp': {
+      if (isDemoPath(rootPath)) break;
       const config = agentConfig(m, msg.id);
       if (!config || m.probing.includes(msg.id)) break;
       patch({ probing: [...m.probing, msg.id] });
@@ -107,6 +163,7 @@ export function updateTurn(t: Transition, msg: AppMessage) {
         probes: [...m.probes.filter(([k]) => k !== id), [id, probe]],
         probing: m.probing.filter(k => k !== id),
       });
+      if (m.preparing) break;
       if (id === m.selectedAgentId) {
         patch({
           selectedModelId: probe.models.some(x => x.id === m.selectedModelId)
@@ -171,6 +228,7 @@ export function updateTurn(t: Transition, msg: AppMessage) {
     case 'PreviewPrompt': {
       const duel = msg._tag === 'RunAcpDuel',
         live = duel || msg._tag === 'RunAcpSingle';
+      if (live && isDemoPath(rootPath)) return fail('Sample runs in memory.');
       if (busy) return fail('A turn is already in progress.');
       if (m.loading) return fail('The workspace is loading.');
       const closedLoop = msg._tag === 'RunAcpSingle' && harnessArmed(m);
@@ -187,7 +245,6 @@ export function updateTurn(t: Transition, msg: AppMessage) {
       if (!closedLoop && (m.contextPending || m.contextBusy))
         return fail('Wait for the file selection to finish loading.');
       if (duel) {
-        patch({ view: 'arena' });
         if (
           contestants.some(
             c => !agentConfig(m, c.acpAgentId) || !getProbe(m, c.acpAgentId)?.ok
@@ -203,11 +260,15 @@ export function updateTurn(t: Transition, msg: AppMessage) {
           ).size < contestants.length
         )
           return fail('Choose a different model for each contestant.');
+        if (comparison && !confirmed)
+          return patch({ confirmation: Confirmation.ReplaceComparison() });
+        patch({ preparingComparison: submitDraft(), view: 'arena' });
       } else if (
         live &&
         (!agentConfig(m, m.selectedAgentId) || !getProbe(m)?.ok)
       )
         return send(M.OpenModal({ modal: 'acp' }));
+      if (live) patch({ pendingVerification: null });
       if (closedLoop) {
         patch({ preparing: 'harness' });
         issue(cmd.RunHarness.make({ prompt: m.instructions }));
@@ -266,8 +327,10 @@ export function updateTurn(t: Transition, msg: AppMessage) {
       sound('cast');
       const duel = msg.action === 'duel',
         closedLoop = msg.action === 'harness';
+      const submitted = m.preparingComparison;
+      if (duel && !submitted) break;
       const specs = duel
-        ? contestants
+        ? submitted!.slots
         : [
             {
               id: 'single',
@@ -309,20 +372,22 @@ export function updateTurn(t: Transition, msg: AppMessage) {
       });
       if (duel)
         patch({
-          view: 'arena',
           arenaComparePath: null,
           arenaCompareModels: null,
-          selectedWinners: [],
-          contestants: contestants.map(c => ({
-            ...c,
-            ...idle,
-            analysis: null,
-            error: null,
-            streamStatus: 'Connecting…',
-            isStreaming: true,
-            isAnalyzing: false,
-            revision: serial,
-          })),
+          preparingComparison: null,
+          submittedComparison: {
+            ...submitted!,
+            slots: submitted!.slots.map(c => ({
+              ...c,
+              ...idle,
+              analysis: null,
+              error: null,
+              streamStatus: 'Connecting…',
+              isStreaming: true,
+              isAnalyzing: false,
+              revision: serial,
+            })),
+          },
         });
       else
         patch({
@@ -342,6 +407,7 @@ export function updateTurn(t: Transition, msg: AppMessage) {
       const cancel = msg._tag === 'CancelAcpRun',
         done = msg._tag !== 'AcpChunk';
       if (cancel) issue(acp.CancelAcpRun.make({ id: run.id }));
+      if (cancel) patch({ pendingVerification: null });
       if (cancel && run.harness && m.harness)
         patch({ harness: { ...m.harness, stage: 'canceled' } });
       const remaining = runs.filter(r => r.id !== run.id);
@@ -367,13 +433,21 @@ export function updateTurn(t: Transition, msg: AppMessage) {
           }
         }
       } else {
-        update(run.target, {
+        updateSlot(run.target, {
           ...(cancel ? { streamStatus: 'Canceled' } : msg.frame),
           isStreaming: !done,
           error: msg._tag === 'AcpDone' ? msg.error : null,
         });
-        if (msg._tag === 'AcpDone' && !msg.error)
-          send(M.AnalyzeArenaMarkdown({ id: run.target }));
+        if (done) {
+          const row = t.model.submittedComparison?.slots.find(
+            c => c.id === run.target
+          );
+          if (msg._tag === 'AcpDone' && !msg.error && row) {
+            if (row.rawMarkdown.trim()) analyze(row);
+            else updateSlot(row.id, { error: 'No response to analyze.' });
+          }
+          settle();
+        }
       }
       break;
     }
@@ -401,7 +475,10 @@ export function updateTurn(t: Transition, msg: AppMessage) {
         !!r &&
         (r.operations.length > 0 || (r.success && !!r.finalMarkdown.trim()));
       if (!r || !candidate) {
-        patch({ harness: { ...progress, stage: 'failed' } });
+        patch({
+          harness: { ...progress, stage: 'failed' },
+          pendingVerification: null,
+        });
         return notice(msg.error || 'The agent returned no patch.', 'error');
       }
       const summary = verification(
@@ -446,31 +523,33 @@ export function updateTurn(t: Transition, msg: AppMessage) {
       break;
     }
     case 'ResetArena': {
-      if (busy) break;
-      const rows = [contestant('A', 'Model A'), contestant('B', 'Model B')],
+      if (m.runs.length || m.preparing || m.review || m.reviewBusy) break;
+      if (comparison && !confirmed)
+        return patch({ confirmation: Confirmation.ClearComparison() });
+      const rows = [contestant('A'), contestant('B')],
         p = getProbe(m);
       patch({
         contestants: p ? bindDuel(rows, m.selectedAgentId, p) : rows,
-        selectedWinners: [],
+        submittedComparison: null,
         arenaCompareModels: null,
         arenaComparePath: null,
+        view: 'workspace',
       });
       break;
     }
-    case 'AddContestant':
-      if (!busy && contestants.length < 4)
+    case 'AddContestant': {
+      const id = slots.find(slot => !contestants.some(c => c.id === slot));
+      if (!busy && id)
         patch({
-          contestants: [
-            ...contestants,
-            contestant('seat-' + serial, 'Model ' + (contestants.length + 1)),
-          ],
+          contestants: [...contestants, contestant(id)].sort(
+            (a, b) => slots.indexOf(a.id) - slots.indexOf(b.id)
+          ),
         });
       break;
+    }
     case 'RemoveContestant':
-      if (!busy && contestants.length > 2) {
-        invalidate(msg.id);
+      if (!busy && contestants.length > 2)
         patch({ contestants: contestants.filter(c => c.id !== msg.id) });
-      }
       break;
     case 'SetContestant': {
       if (busy) break;
@@ -478,10 +557,10 @@ export function updateTurn(t: Transition, msg: AppMessage) {
       const row = contestants.find(c => c.id === id);
       if (!row) break;
       if (field === 'name') {
-        update(id, { name: value });
+        updateDraft(id, { name: value });
         break;
       }
-      invalidate(id);
+
       const clear = {
         ...idle,
         analysis: null,
@@ -490,13 +569,13 @@ export function updateTurn(t: Transition, msg: AppMessage) {
         revision: serial,
       };
       if (field === 'rawMarkdown') {
-        update(id, { ...clear, rawMarkdown: value });
+        updateDraft(id, { ...clear, rawMarkdown: value });
         break;
       }
       const agentId = field === 'acpAgentId' ? value : row.acpAgentId;
       const p = getProbe(m, agentId);
       const modelId = field === 'acpModelId' ? value : pickDefaultModelId(p);
-      update(id, {
+      updateDraft(id, {
         ...clear,
         acpAgentId: agentId,
         acpModelId: modelId,
@@ -509,77 +588,150 @@ export function updateTurn(t: Transition, msg: AppMessage) {
       break;
     }
     case 'AnalyzeArenaMarkdown': {
-      const c = contestants.find(c => c.id === msg.id);
+      if (
+        isDemoPath(rootPath) ||
+        m.review ||
+        m.reviewBusy ||
+        m.preparing ||
+        m.loading ||
+        runs.length
+      )
+        break;
       if (!rootPath) return send(M.OpenFolder());
-      if (!c || c.isAnalyzing || c.isStreaming || !c.rawMarkdown.trim())
+      const draft = contestants.find(c => c.id === msg.id);
+      const old = comparison?.slots.find(c => c.id === msg.id);
+      // Reanalysis from Run details uses the original response, not a later Task draft.
+      const c =
+        m.view === 'arena' && old?.rawMarkdown && !draft?.rawMarkdown
+          ? old
+          : draft;
+      if (!c || old?.isAnalyzing || !c.rawMarkdown.trim())
         return fail('Paste a patch to analyze.');
-      update(c.id, { isAnalyzing: true, revision: serial, error: null });
-      issue(
-        acp.AnalyzeArenaMarkdown.make({
-          id: c.id,
-          markdown: c.rawMarkdown,
-          rootPath,
-          revision: serial,
-        })
-      );
+      const replace =
+        comparison &&
+        ((comparison.taskText !== m.instructions && m.view !== 'arena') ||
+          !old ||
+          comparison.slots.some(
+            row => !contestants.some(d => d.id === row.id)
+          ));
+      if (replace && busy) return fail('Wait for analysis to finish.');
+      if (!confirmed && (replace || old?.analysis || old?.error))
+        return patch({
+          confirmation: Confirmation.ReplaceResponse({ id: c.id }),
+        });
+      const base = !comparison || replace ? submitDraft() : comparison;
+      patch({
+        submittedComparison: {
+          ...base,
+          generation: serial,
+          slots: base.slots.map(row => (row.id === c.id ? c : row)),
+          selectedWinners: base.selectedWinners.filter(([, id]) => id !== c.id),
+        },
+        ...(replace
+          ? { arenaComparePath: null, arenaCompareModels: null }
+          : {}),
+        pendingVerification: null,
+        view: 'arena',
+      });
+      analyze(c);
       break;
     }
     case 'Analyzed':
     case 'AnalysisFailed': {
-      const c = contestants.find(c => c.id === msg.id);
-      if (!c || !c.isAnalyzing || c.revision !== msg.revision) break;
+      const c = comparison?.slots.find(c => c.id === msg.id);
+      if (!c?.isAnalyzing || c.revision !== msg.revision) break;
       if (msg._tag === 'AnalysisFailed') {
-        invalidate(c.id);
-        update(c.id, { isAnalyzing: false, error: msg.error, analysis: null });
-        break;
+        updateSlot(c.id, {
+          isAnalyzing: false,
+          error: msg.error,
+          analysis: null,
+        });
+      } else {
+        const { operations, errors } = msg.analysis;
+        const repeated = duplicateTargets(operations);
+        const analysis = repeated.size
+          ? {
+              ...msg.analysis,
+              operations: operations.filter(
+                op => !repeated.has(getOperationTargetPath(op))
+              ),
+              errors: [
+                ...errors,
+                ...[...repeated].map(
+                  p => 'Multiple operations target ' + p + '. Excluded.'
+                ),
+              ],
+            }
+          : msg.analysis;
+        updateSlot(c.id, {
+          analysis,
+          isAnalyzing: false,
+          error: analysis.errors.join('\n') || null,
+        });
       }
-      update(c.id, {
-        analysis: msg.analysis,
-        isAnalyzing: false,
-        error: msg.analysis.errors.join('\n') || null,
-      });
-      const chosen = new Map(m.selectedWinners.filter(([, id]) => id !== c.id));
-      for (const op of msg.analysis.operations) {
-        const path = getOperationTargetPath(op);
-        if (!chosen.has(path)) chosen.set(path, c.id);
-      }
-      patch({ selectedWinners: [...chosen] });
-      if (!runs.length && t.model.contestants.every(x => x.analysis))
-        sound('victory');
+      settle();
       break;
     }
     case 'AutoPick':
-      patch({ selectedWinners: autoPick(contestants) });
-      notice('Picks ranked by confidence, errors and churn');
-      break;
+    case 'IncludeIdentical':
     case 'PickWinner':
     case 'PickAll': {
-      const winners = new Map(m.selectedWinners);
-      if (msg._tag === 'PickWinner') {
-        if (msg.id) winners.set(msg.path, msg.id);
-        else winners.delete(msg.path);
-      } else
-        for (const op of contestants.find(c => c.id === msg.id)?.analysis
-          ?.operations ?? [])
-          winners.set(getOperationTargetPath(op), msg.id);
-      patch({ selectedWinners: [...winners] });
+      if (busy || m.review || !comparison) break;
+      const winners = new Map(validChoices(m));
+      const files = comparisonFiles(m);
+      if (msg._tag === 'AutoPick') {
+        if (isDemoPath(rootPath)) break;
+        if (!confirmed)
+          return patch({ confirmation: Confirmation.SuggestChoices() });
+        for (const [path, id] of autoPick(comparison.slots))
+          winners.set(path, id);
+      } else if (msg._tag === 'PickWinner') {
+        const source = files
+          .find(f => f.path === msg.path)
+          ?.sources.find(s => s.slot.id === msg.id);
+        if (
+          !source ||
+          msg.generation !== comparison.generation ||
+          msg.revision !== source.slot.revision
+        )
+          break;
+        if (winners.get(msg.path) === source.slot.id) winners.delete(msg.path);
+        else winners.set(msg.path, source.slot.id);
+      } else if (msg._tag === 'PickAll') {
+        const row = comparison.slots.find(c => c.id === msg.id);
+        if (!row) break;
+        if (!confirmed)
+          return patch({
+            confirmation: Confirmation.UseSource({ id: row.id }),
+          });
+        for (const f of files)
+          if (f.sources.some(s => s.slot.id === row.id))
+            winners.set(f.path, row.id);
+      } else {
+        for (const f of files)
+          if (f.kind === 'identical' && !f.winner)
+            winners.set(f.path, f.sources[0].slot.id);
+      }
+      patch({
+        submittedComparison: { ...comparison, selectedWinners: [...winners] },
+      });
       break;
     }
+    case 'OpenComparisonFile':
     case 'OpenArenaCompare':
-      if (
-        !busy &&
-        msg.models.every(id =>
-          contestants.some(
-            c =>
-              c.id === id &&
-              c.analysis?.operations.some(
-                op => getOperationTargetPath(op) === msg.path
-              )
-          )
-        )
-      )
-        patch({ arenaComparePath: msg.path, arenaCompareModels: msg.models });
+      if (!busy)
+        focus(msg.path, msg._tag === 'OpenArenaCompare' ? msg.models : null);
       break;
+    case 'SetComparisonSide': {
+      const pair = m.arenaCompareModels;
+      if (busy || !pair) break;
+      const next =
+        msg.side === 'left'
+          ? ([msg.id, pair[1]] as const)
+          : ([pair[0], msg.id] as const);
+      if (next[0] !== next[1]) focus(m.arenaComparePath, next);
+      break;
+    }
     case 'CloseArenaCompare':
       patch({ arenaComparePath: null, arenaCompareModels: null });
       break;

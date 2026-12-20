@@ -1,3 +1,4 @@
+import { DEMO_ROOT, isDemoPath } from '#lib/demo_sentinel';
 import { Effect, Option, Queue, Schema as S, Stream } from 'effect';
 import { Command, Component, Subscription } from 'effect/ui';
 import { Channel, invoke, isTauri } from '@tauri-apps/api/core';
@@ -58,11 +59,7 @@ const projectKey = (path: string) => {
   }
 };
 const local = 'app-settings.json';
-const DEMO_ROOT = '/demo/repo-wizard-demo';
-const isDemoWorkspace = (rootPath: string) =>
-  !api.hasTauriIpc() && rootPath === DEMO_ROOT;
-const isDemoFile = (path: string) =>
-  !api.hasTauriIpc() && path.startsWith(DEMO_ROOT + '/');
+const isDemoFile = (path: string) => path.startsWith(DEMO_ROOT + '/');
 const DESKTOP_ONLY =
   'Open Repo Wizard on desktop to run local filesystem, Git, or ACP commands.';
 
@@ -126,10 +123,8 @@ export const InitWorkspace = Command.make('InitWorkspace', {}, () =>
         );
         const overrides = parseDemoUrlParams(window.location.search);
         return M.DemoWorkspaceLoaded({
-          patch: {
-            ...preferences,
-            ...createDemoWorkspacePatch(overrides),
-          },
+          preferences,
+          patch: createDemoWorkspacePatch(overrides),
         });
       }
     }
@@ -163,21 +158,32 @@ export const SaveProject = Command.make(
     args: { rootPath: str, data: Project },
   },
   ({ rootPath, data }) =>
-    task('project', () => persist(projectKey(rootPath), data)).pipe(
-      Effect.delay('250 millis')
-    )
+    isDemoPath(rootPath)
+      ? Effect.succeed(Component.noop)
+      : task('project', () => persist(projectKey(rootPath), data)).pipe(
+          Effect.delay('250 millis')
+        )
 );
 export const ApplyTheme = Command.make(
   'ApplyTheme',
-  { args: { theme: ThemeName, dark: S.Boolean, sfx: S.Boolean } },
-  ({ theme, dark, sfx }) =>
+  {
+    args: {
+      theme: ThemeName,
+      dark: S.Boolean,
+      sfx: S.Boolean,
+      persistScheme: S.Boolean,
+      persistTheme: S.Boolean,
+    },
+  },
+  ({ theme, dark, sfx, persistScheme, persistTheme }) =>
     Effect.sync(() => {
       if (typeof document !== 'undefined') {
         document.documentElement.dataset.theme = theme;
         document.documentElement.classList.toggle('dark', dark);
       }
-      storageSet('repo-wizard.theme', theme);
-      storageSet('repo-wizard.scheme', dark ? 'dark' : 'light');
+      if (persistTheme) storageSet('repo-wizard.theme', theme);
+      if (persistScheme)
+        storageSet('repo-wizard.scheme', dark ? 'dark' : 'light');
       if (sfx)
         void import('#lib/arcane_audio').then(audio =>
           audio.setArcaneAudioEnabled(true)
@@ -235,15 +241,12 @@ export const RefreshFiles = Command.make(
     task(
       'workspace',
       async () => {
-        if (isDemoWorkspace(rootPath)) {
-          const { createDemoWorkspacePatch } = await import(
-            '#lib/demo_workspace'
-          );
-          const demo = createDemoWorkspacePatch();
+        if (isDemoPath(rootPath)) {
+          const { demoTree } = await import('#lib/demo_workspace');
           return M.LoadedWorkspace({
             rootPath,
             version,
-            tree: demo.fileTree!,
+            tree: demoTree(),
             project: null,
           });
         }
@@ -321,7 +324,7 @@ export const ReadContext = Command.make(
           const path = fullPath
             .slice(rootPath.replace(/[\\/]$/, '').length + 1)
             .replaceAll('\\', '/');
-          if (isDemoWorkspace(rootPath)) {
+          if (isDemoPath(rootPath)) {
             const { readDemoFile, skeletonizeDemoFile } = await import(
               '#lib/demo_workspace'
             );
@@ -387,20 +390,9 @@ export const AutoCastContext = Command.make(
     task(
       'context',
       async () => {
-        if (isDemoWorkspace(rootPath)) {
-          return M.AutoCastResult({
-            version,
-            full: [
-              `${DEMO_ROOT}/src-tauri/src/harness.rs`,
-              `${DEMO_ROOT}/src-tauri/src/diff_engine.rs`,
-              `${DEMO_ROOT}/src/app/state/turns.ts`,
-            ],
-            skeleton: [
-              `${DEMO_ROOT}/src-tauri/src/context_packer.rs`,
-              `${DEMO_ROOT}/src/app/components/DiffReviewView.ts`,
-            ],
-            terms: ['harness', 'snapshot', 'rollback', 'verify'],
-          });
+        if (isDemoPath(rootPath)) {
+          const { demoContext } = await import('#lib/demo_workspace');
+          return M.AutoCastResult({ version, ...demoContext(prompt) });
         }
         if (!api.hasTauriIpc()) throw Error(DESKTOP_ONLY);
         const r = await api.castIncantationContext(
@@ -427,32 +419,9 @@ export const SummonDeps = Command.make(
     task(
       'context',
       async () => {
-        if (isDemoWorkspace(rootPath)) {
-          return M.FoundDeps({
-            version,
-            files: [
-              {
-                path: `${DEMO_ROOT}/src-tauri/src/diff_engine.rs`,
-                relativePath: 'src-tauri/src/diff_engine.rs',
-                score: 0.92,
-                hopDistance: 1,
-                reason: 'Imported by harness.rs',
-                estimatedTokens: 980,
-                skeletonTokens: 210,
-                language: 'rust',
-              },
-              {
-                path: `${DEMO_ROOT}/src/app/components/DiffReviewView.ts`,
-                relativePath: 'src/app/components/DiffReviewView.ts',
-                score: 0.78,
-                hopDistance: 1,
-                reason: 'Co-changed in 9 commits',
-                estimatedTokens: 890,
-                skeletonTokens: 190,
-                language: 'typescript',
-              },
-            ],
-          });
+        if (isDemoPath(rootPath)) {
+          const { demoDeps } = await import('#lib/demo_workspace');
+          return M.FoundDeps({ version, files: demoDeps(paths) });
         }
         if (!api.hasTauriIpc()) throw Error(DESKTOP_ONLY);
         return M.FoundDeps({
@@ -475,13 +444,11 @@ export const LoadConstellation = Command.make(
     task(
       'graph',
       async () => {
-        if (isDemoWorkspace(rootPath)) {
-          const { createDemoWorkspacePatch } = await import(
-            '#lib/demo_workspace'
-          );
+        if (isDemoPath(rootPath)) {
+          const { demoGraph } = await import('#lib/demo_workspace');
           return M.LoadedConstellation({
             version,
-            graph: createDemoWorkspacePatch().constellation!,
+            graph: demoGraph(),
           });
         }
         if (!api.hasTauriIpc()) throw Error(DESKTOP_ONLY);
@@ -500,13 +467,11 @@ export const LoadArchaeology = Command.make(
     task(
       'graph',
       async () => {
-        if (isDemoWorkspace(rootPath)) {
-          const { createDemoWorkspacePatch } = await import(
-            '#lib/demo_workspace'
-          );
+        if (isDemoPath(rootPath)) {
+          const { demoHistory } = await import('#lib/demo_workspace');
           return M.LoadedArchaeology({
             version,
-            data: createDemoWorkspacePatch().archaeology!,
+            data: demoHistory,
           });
         }
         if (!api.hasTauriIpc()) throw Error(DESKTOP_ONLY);
@@ -525,13 +490,11 @@ export const LoadEvoKit = Command.make(
     task(
       'graph',
       async () => {
-        if (isDemoWorkspace(rootPath)) {
-          const { createDemoWorkspacePatch } = await import(
-            '#lib/demo_workspace'
-          );
+        if (isDemoPath(rootPath)) {
+          const { demoEvo } = await import('#lib/demo_workspace');
           return M.LoadedEvoKit({
             version,
-            evo: createDemoWorkspacePatch().evo!,
+            evo: demoEvo,
           });
         }
         if (!api.hasTauriIpc()) throw Error(DESKTOP_ONLY);
@@ -550,7 +513,7 @@ export const ReadEvo = Command.make(
     task(
       'evo',
       async () => {
-        if (isDemoWorkspace(rootPath)) {
+        if (isDemoPath(rootPath)) {
           const { readDemoFile } = await import('#lib/demo_workspace');
           return M.ReadEvoResult({
             path,
