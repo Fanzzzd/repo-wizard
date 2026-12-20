@@ -132,11 +132,14 @@ const editorOptions: editor.IEditorOptions = {
   smoothScrolling: false,
 };
 function diffOptions(props: Diff) {
+  const renderIndicators =
+    props.purpose === 'review' || !props.renderSideBySide;
   return {
     originalAriaLabel: props.originalAriaLabel,
     modifiedAriaLabel: props.modifiedAriaLabel,
     renderSideBySide: props.renderSideBySide,
-    renderIndicators: props.purpose === 'review' || !props.renderSideBySide,
+    renderIndicators,
+    lineDecorationsWidth: renderIndicators ? 18 : 8,
   };
 }
 
@@ -328,6 +331,17 @@ export function createDiff(api: MonacoApi, node: HTMLElement, initial: Diff) {
     models.modified.dispose();
     models = null;
   }
+  function syncPaneOptions(props: Diff) {
+    // The diff widget resets the original glyph margin on split changes.
+    const { lineDecorationsWidth } = diffOptions(props);
+    for (const pane of [left, right])
+      pane.updateOptions({
+        glyphMargin: false,
+        lineDecorationsWidth,
+        overviewRulerLanes: 0,
+        overviewRulerBorder: false,
+      });
+  }
   function attach(props: Diff) {
     const lang = props.language || 'plaintext';
     models = {
@@ -335,13 +349,7 @@ export function createDiff(api: MonacoApi, node: HTMLElement, initial: Diff) {
       modified: api.editor.createModel(props.modified, lang),
     };
     diff.setModel(models);
-    // The diff widget resets the original glyph margin on split changes.
-    for (const pane of [left, right])
-      pane.updateOptions({
-        glyphMargin: false,
-        overviewRulerLanes: 0,
-        overviewRulerBorder: false,
-      });
+    syncPaneOptions(props);
     layout();
   }
   attach(initial);
@@ -366,7 +374,7 @@ export function createDiff(api: MonacoApi, node: HTMLElement, initial: Diff) {
         next.purpose !== prior.purpose
       ) {
         diff.updateOptions(diffOptions(next));
-        left.updateOptions({ glyphMargin: false });
+        if (!replace) syncPaneOptions(next);
       }
       if (replace) attach(next);
     },

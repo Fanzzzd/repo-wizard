@@ -234,6 +234,27 @@ def compare_measurements(page, image):
     print("Compare geometry (CSS px)", geometry)
 
 
+def check_indicators(page, image, *, inline):
+    # Inline Monaco paints both signs in the modified pane, including the deletion zone.
+    pane = ".editor.modified" if inline else ".editor"
+    lanes = page.js(
+        """pane => [...document.querySelectorAll(
+        '.monaco-diff-editor ' + pane + ' :is(.insert-sign,.delete-sign)'
+    )].map(e => e.getBoundingClientRect().toJSON())""",
+        pane,
+    )
+    assert len(lanes) == (2 if inline else 4), lanes
+    for lane in lanes:
+        assert lane["width"] >= 16, lane
+        box = tuple(round(2 * lane[k]) for k in ("left", "top", "right", "bottom"))
+        ink = ImageChops.invert(image.crop(box)).getbbox()
+        assert ink, lane
+        left, right = ink[0], box[2] - box[0] - ink[2]
+        # Allow one raster pixel of variation between the two antialiased tips.
+        assert min(left, right) >= 6 and abs(left - right) <= 1, (lane, ink)
+        print("Indicator lane (CSS px)", lane["width"], "white margins (PNG px)", left, right)
+
+
 def walkthrough(page, base, work):
     page.open(base + DEMO)
     assert len(page.settle(".rw-comparison", KEYS)["changed"]) == 2
@@ -274,7 +295,9 @@ def walkthrough(page, base, work):
         rows
     )
     assert page.js("document.querySelector('.rw-checks').innerText.startsWith('No checks run')")
-    page.capture().save(work / "review.png", optimize=True)
+    image = page.capture()
+    check_indicators(page, image, inline=False)
+    image.save(work / "review.png", optimize=True)
     print("Review", rows, "No checks run, toasts", review["toasts"])
     return [line for line in state["lines"] if line in KEYS]
 
@@ -291,7 +314,10 @@ def qa_views(page, base):
         w, h = (390, 844) if name == "compare-narrow" else (1200, 800)
         page.open(base + path, w, h)
         page.settle(selector, KEYS if name.startswith("compare") else ())
-        page.capture().save(QA / f"{name}-{w}x{h}.png")
+        image = page.capture()
+        if name == "compare-narrow":
+            check_indicators(page, image, inline=True)
+        image.save(QA / f"{name}-{w}x{h}.png")
 
 
 # Layout uses output pixels. CSS y positions are box tops, SVG y positions are baselines.

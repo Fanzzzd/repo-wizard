@@ -152,6 +152,10 @@
   margin-left: 3px;
   border-left: 2px solid var(--warning);
 }
+.monaco-diff-editor .insert-sign,
+.monaco-diff-editor .delete-sign {
+  justify-content: center;
+}
 .monaco-editor .view-overlays {
   isolation: isolate;
 }

@@ -119,6 +119,7 @@ describe('Monaco diff lifetime', () => {
         readOnly: true,
         originalEditable: false,
         renderIndicators: false,
+        lineDecorationsWidth: 8,
         ignoreTrimWhitespace: false,
         originalAriaLabel: 'Proposal A',
         modifiedAriaLabel: 'Proposal B',
@@ -137,6 +138,7 @@ describe('Monaco diff lifetime', () => {
     for (const pane of [left, right]) {
       expect(pane.updateOptions).toHaveBeenCalledWith(
         expect.objectContaining({
+          lineDecorationsWidth: 8,
           overviewRulerLanes: 0,
           overviewRulerBorder: false,
         })
@@ -159,6 +161,32 @@ describe('Monaco diff lifetime', () => {
       'rw-viewer-paper',
       'rw-viewer-dark',
     ]);
+    surface.dispose();
+  });
+  it('reserves space on both panes for inline and review indicators only', () => {
+    const { diff, left, right, surface } = setup();
+    for (const [purpose, renderSideBySide, renderIndicators, width] of [
+      ['compare', false, true, 18],
+      ['compare', true, false, 8],
+      ['review', true, true, 18],
+      ['review', false, true, 18],
+      ['compare', true, false, 8],
+    ] as const) {
+      surface.update({ ...initial, purpose, renderSideBySide });
+      expect(diff.updateOptions).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          renderIndicators,
+          lineDecorationsWidth: width,
+        })
+      );
+      for (const pane of [left, right])
+        expect(pane.updateOptions).toHaveBeenLastCalledWith(
+          expect.objectContaining({
+            glyphMargin: false,
+            lineDecorationsWidth: width,
+          })
+        );
+    }
     surface.dispose();
   });
   it('reveals once after layout, retaining position across theme, status, and split changes', () => {
