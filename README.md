@@ -1,121 +1,94 @@
 # Repo Wizard
 
-Compare two coding agents' patches side by side, pick a version for each file, and review the combined diff before applying it.
+Compare two coding agents’ patches, pick a version for each file, and review the result before applying it.
 
-[Download desktop](https://github.com/Fanzzzd/repo-wizard/releases/latest) · [Try the sample locally](#try-the-sample-locally) · [`rw` CLI](#rw-cli) · [Benchmarks](./docs/BENCHMARKS.md) · [简体中文](./docs/README.zh-CN.md)
+![Sample comparison. A keeps the event ID across deliveries. B adds the retry test.](docs/assets/banner.png)
 
-<div align="center">
-  <img src="docs/assets/banner.png" alt="Two sample fixes for harness.rs in Repo Wizard Patch Arena. Left keeps both rollback and original verify errors; right reports only the rollback error." width="100%">
-</div>
+Both fixes retry a webhook. Only A keeps the same key when the queue delivers it again. Try the sample from this checkout with Node 22+ and pnpm 10+. No agent required.
 
-*Sample workspace*: both patches report a failed rollback; only the left patch keeps the original verify error (`{diag}`).
-
-## Why use Repo Wizard
-
-1. **Spot the consequential disagreement in Patch Arena.** Send the same prompt to two local ACP agents (`claude-agent-acp`, `codex-acp`, `gemini --experimental-acp`, `goose acp`, or `opencode acp`). Files where proposals match collapse to `Consensus 2/2`; files where they differ open directly in a proposal-vs-proposal diff (`Compare A vs B`) so you do not have to mentally compare two separate diffs against HEAD.
-2. **Pick by file, then review against disk before applying.** Choose A for one file and B for another. Patch Arena requests read-only ACP capabilities (`writeTextFile: false`, no terminal tool) so agents stage proposals instead of editing your tree directly. Selected files enter a risk-descending Monaco diff view with per-file `Apply` and `Revert` backed by a temporary snapshot.
-3. **Pull in files that tend to change together.** Repo Constellation maps static imports alongside Git co-change history (in the sample workspace, `harness.rs` and `turns.ts` changed together in 14 commits) so you can add coupled files to context before asking an agent to edit.
-
-## Try the sample locally
-
-Inspect Patch Arena, Compare A vs B, in-memory Arena-to-Review staging, Constellation, and Tarot in a regular browser with zero provider setup:
-
-```bash
-pnpm install && pnpm web:dev
+```sh
+pnpm install
+pnpm web:dev --open "?demo=1"
 ```
 
-Open `http://localhost:1420/?demo=1&view=arena&compare=src-tauri/src/harness.rs` to jump straight to the rollback-error comparison, pick a version, and click **Review picks (2)**.
+[Open sample](http://localhost:1420/?demo=1) · [Desktop releases](https://github.com/Fanzzzd/repo-wizard/releases) · [rw CLI](#rw-cli) · [简体中文](docs/README.zh-CN.md)
 
-For live multi-agent runs on your own repositories, install the desktop app from [GitHub Releases](https://github.com/Fanzzzd/repo-wizard/releases/latest) (macOS, Windows, Linux) and configure at least one local ACP provider (each model call is billed by your configured provider).
+The sample link works while the dev server runs.
 
-## Visual Tour
+## Choose the implementation and the test
 
-### 1. Patch Arena: Consensus vs Disagreement
-Run multiple models side by side (the trigger button inside Arena is labeled **Launch Wizard Duel**). Identical normalized variants group under `Consensus 2/2`; differing files flag `Disagreement` with a one-click **Compare A vs B** diff.
+[Full comparison](docs/assets/compare.png) · Line 6 uses `event.id` in A and `crypto.randomUUID()` in B.
 
-<div align="center">
-  <img src="docs/assets/step1-arena.png" alt="Patch Arena showing Consensus 2/2 on turns.ts and Disagreement on harness.rs" width="100%">
-</div>
+Use A for `deliver.js`. Use B for `deliver.test.js` because it checks both requests used the same key. Include the identical `retry.js`. Open **Review 3 files**. The sample simulates Apply and Revert in memory.
 
-### 2. Risk-First Diff Review
-Every staged change passes through a 4-tier patch matcher (`Exact`, `Indentation-Normalized`, `Normalized`, and fail-closed `Fuzzy`), sorts highest risk first, auto-scrolls to the first changed hunk, and supports keyboard triage (`j`/`k` navigate, `a` apply, `r` revert, `d` split/inline). Finishing review keeps applied changes and releases the temporary backup.
+![Review compares the original random key with A’s event ID. All three files are pending.](docs/assets/review.png)
 
-<div align="center">
-  <img src="docs/assets/step2-review.png" alt="Risk-first Monaco diff review showing harness.rs rollback error diff and verified status" width="100%">
-</div>
+Review compares three pending files with a snapshot. No checks run. The test covers one retry. A separate replay test should call the worker twice with the same event.
 
-### 3. Repo Constellation (Ghosts Lens)
-Switch to **Ghosts** to highlight files that frequently change together in Git history even when static imports do not link them, then click **Summon Accomplices** to add them to your active context.
+## Use your repository
 
-<div align="center">
-  <img src="docs/assets/step3-constellation.png" alt="Repo Constellation Ghosts lens highlighting co-change arcs between harness.rs and turns.ts" width="100%">
-</div>
+[Download desktop](https://github.com/Fanzzzd/repo-wizard/releases) or [build from source](CONTRIBUTING.md#local-development). Choose **Open repository → Task → Compare → Set up agents**.
 
-### 4. Workspace, Auto-Cast Context & `Run & Verify`
-Pick focus files manually or let **Auto-Cast Context** select source files and AST skeletons for your prompt. When `Auto-Verify` is armed in the Inspector, Repo Wizard runs a closed-loop edit + verify cycle (`Run & Verify`), temporarily writing candidate edits to execute your verification command and restoring on failure.
+Connect a trusted local agent through the Agent Client Protocol (ACP), for example `opencode acp`. After **Probe** succeeds, choose two distinct provider/model pairs. One provider can supply both models. **Run 2 agents** sends code to configured providers and may incur two charges.
 
-<div align="center">
-  <img src="docs/assets/step4-workspace.png" alt="Repo Wizard Workspace showing harness.rs open in Monaco beside the Compose Inspector" width="100%">
-</div>
+**Paste responses** accepts complete files in fenced code blocks under relative-path headings. **Single agent → Generate patch** requests one proposal. **Related files** shows dependencies and files that change together.
 
-### 5. Git Archaeology & 5 Accessible Light/Dark Themes
-Repo Tarot summarizes high-churn files, high-fan-in hubs, and dormant modules using Git history heuristics across 5 WCAG-checked light and dark themes (`Cornflower`, `Ember`, `Sage`, `Violet`, `Effect`), with 1-click SVG poster export.
+## When files change
 
-<div align="center">
-  <img src="docs/assets/step5-tarot-light.png" alt="Repo Tarot light Ember theme showing churn, hub, and dormant file cards" width="100%">
-</div>
+| Action                      | What happens                                                                                                                    |
+| --------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| Compare                     | Requests no ACP writes or terminal access. Local executables retain their OS permissions.                                       |
+| Review                      | Snapshots target files. Apply or revert individually. Batch failures leave earlier writes in place. Finish releases the backup. |
+| Single agent → Run & Verify | Selects context automatically and writes temporary edits. Checks can affect files and services elsewhere.                       |
 
-## `rw` CLI
+Retest the combined files.
 
-The same Rust context packer, patch engine, and verification loop also ships as a standalone headless binary (`rw`) with zero GUI dependencies.
+<details>
+<summary>Review shortcuts</summary>
 
-### Install
+With review controls focused, `j`/`k` navigate, `a` applies, `r` reverts and `d` switches layouts. Disable letter shortcuts in Settings.
 
-Download the prebuilt `rw-<tag>-<target>` archive and `SHA256SUMS.txt` for macOS, Linux, or Windows from [GitHub Releases](https://github.com/Fanzzzd/repo-wizard/releases/latest), or build from source:
+</details>
 
-```bash
-cargo build --manifest-path src-tauri/Cargo.toml --release --no-default-features --bin rw
+## rw CLI
+
+Use the same Rust repository tooling from a terminal to inspect context or run a single task with a check.
+
+Look for `rw-<tag>-<target>` on [Releases](https://github.com/Fanzzzd/repo-wizard/releases). Verify the adjacent `.sha256` and the enclosed `SHA256SUMS.txt`.
+
+**Build from source**
+
+```sh
+cargo build --manifest-path src-tauri/Cargo.toml --locked --release --no-default-features --bin rw
 ```
 
-### Quick Start
+Use `src-tauri/target/release/rw` (`rw.exe` on Windows) or add its directory to `PATH`.
 
-Offline checks (no API keys or model calls):
+**Offline checks**
 
-```bash
-rw --version
+```sh
 rw doctor --json
-rw pack "How does Patch Arena choose a winner per file?" --repo . --budget 4800
+rw pack "Where are review snapshots checked?" --repo . --budget 4800
 ```
 
-Live runs:
+**Live run**
 
-```bash
-# Default ACP mode (routes through local OpenCode ACP)
-rw run "Fix snapshot rollback error propagation" --repo . --verify "cargo test" --max-turns 2
+Install and authenticate OpenCode. Use a trusted agent and check command. Providers may charge. `--dry-run` requests rollback of tracked edits. Commands still run and may leave lasting effects after temporary writes.
 
-# Benchmarked 3-tool hybrid loop (inspect / edit / verify; keeps edits on disk by default)
-rw run "Fix snapshot rollback error propagation" --repo . \
-  --terminal-mode --responses-url http://127.0.0.1:8317/v1 --model gpt-6.3-astra
+```sh
+rw run "Add a regression test for review ordering" --repo . --verify "pnpm test:ui" --max-turns 2 --dry-run
 ```
 
-Use `--` before prompts starting with `-` (`rw run -- -literal prompt`). `-h` and `--help` are side-effect-free on every subcommand.
+See [`rw run --help` and broker modes](docs/BENCHMARKS.md#cli-modes). Use `--terminal-mode` only in a trusted container.
 
-### CLI Benchmark Summary
+## CLI benchmark
 
-In our author-run 76-task paired evaluation on `gpt-6.3-astra` (`medium`), the frozen `rw v13` CLI (`--terminal-mode`) matched stock Codex's solve rate (`62/76` vs `60/76`; identical `22/30` on zero-overlap held-out Python repos) while using **59.4% fewer total tokens** and **33.4% lower estimated USD** at stated rates (`$14.48` vs `$21.73`). All `152/152` grading pairs agreed.
+We compared the frozen `rw v13` CLI in `--terminal-mode` with stock Codex on 76 paired tasks using `gpt-6.3-astra` at medium effort, one rollout per arm per task. They solved 62/76 and 60/76 respectively. The `rw` runs used 59.4% fewer total tokens, had 33.4% lower estimated cost at the stated API rates and had 27.0% lower p90 wall time. On the 30 held-out Python repositories with no overlap with development, both solved 22/30. Tokens fell 62.2% and estimated cost fell 34.4% on that subset.
 
-This evaluation tested the headless CLI only (single model, single rollout per task). Our automated scorer's overall verdict is **`TIE_INCONCLUSIVE`** because the all-task median latency ratio (`0.837`, 95% CI `[0.745, 1.048]`) crosses its `0.90` ceiling, and excluding one budget-capped stock run in dev drops pooled noninferiority below the 3pp margin. See [docs/BENCHMARKS.md](./docs/BENCHMARKS.md) for full tables, mechanism telemetry (43 ms median Turn-0 pack, 43.6% offline search grouping reduction, 99.97% median prefix reuse), sensitivity checks, and reproduction steps.
+Our scorer returned `TIE_INCONCLUSIVE`. The 95% interval for the all-task median latency ratio extended above the 0.90 ceiling. This author-run evaluation covers the CLI only. [Results, uncertainty and sensitivity checks](docs/BENCHMARKS.md).
 
-## Safety Note & Trust Boundary
+## Development
 
-- **Patch Arena**: requests read-only ACP capabilities (`writeTextFile: false`, no terminal tool) so compliant agents return proposals for review rather than mutating disk. Protocol capability flags are not an OS sandbox for untrusted binaries.
-- **Diff Review**: snapshots target files before applying edits so you can revert per file during review; clicking **Finish Review** releases the temporary backup.
-- **`Run & Verify` / `rw run --terminal-mode`**: executes your configured verification command and writes edits to test them. Keep repositories under Git before running automated verification loops.
+Tauri v2, Rust, TypeScript, Effect UI and a lazy-loaded Monaco diff editor.
 
-## Tech Stack & Contributing
-
-- **Desktop & Core**: Rust, Tauri v2, Tokio, `oxc_parser`, native JSON-RPC 2.0 ACP client, 4-tier patch engine
-- **Frontend**: Pure Effect UI (`effect@4.2.1`, zero React/Zustand), TypeScript, Tailwind CSS v4, Vite 6, slimmed Monaco `editor.api` + Monarch grammars
-- **Checks**: Vitest + `@effect/vitest` (86 UI tests), Cargo Test + Clippy (247 lib + 7 `rw` CLI tests), 4 offline Python benchmark suites (130 tests)
-
-Licensed under [Apache-2.0](./LICENSE). See [CONTRIBUTING.md](./CONTRIBUTING.md) for local development and [SECURITY.md](./SECURITY.md) for vulnerability reporting.
+[Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [Apache-2.0](LICENSE)

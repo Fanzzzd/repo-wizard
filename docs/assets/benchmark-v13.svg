@@ -1,82 +1,99 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 980 540" width="980" height="540" role="img" aria-label="rw v13 vs stock Codex across 76 paired tasks on gpt-6.3-astra medium">
+<svg xmlns="http://www.w3.org/2000/svg" width="1040" height="760" viewBox="0 0 1040 760" role="img" aria-labelledby="title desc">
+  <title id="title">rw v13 vs stock Codex</title>
+  <desc id="desc">Author-run CLI evaluation. On 76 tasks rw solved 62 and stock solved 60. On the held-out Python subset both solved 22 of 30. Total tokens, estimated cost and p90 wall time were lower for rw in both groups. TIE_INCONCLUSIVE because the all-task median wall-time ratio was 0.837 with a 95% interval of 0.745 to 1.048, above the 0.90 ceiling at the upper end.</desc>
   <style>
-    text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; }
-    .mono { font-family: "SF Mono", ui-monospace, Menlo, monospace; }
+    svg { font: 18px system-ui, sans-serif; font-variant-numeric: tabular-nums; fill: #191C20 }
+    .note { fill: #41474D }
+    .head { font-size: 20px; font-weight: 600 }
+    .small { font-size: 16px; fill: #41474D }
+    .value { font-size: 19px; font-weight: 600; text-anchor: end }
+    .rw { fill: #184ABD }
+    .stock { fill: #565D64 }
+    .rule { stroke: #D9DCD4; stroke-width: 2; fill: none }
+    .guide { stroke: #D9DCD4; fill: none }
   </style>
-  <rect width="980" height="540" rx="14" fill="#0E0F14"/>
-  <rect x="0.5" y="0.5" width="979" height="539" rx="13.5" fill="none" stroke="#272935" stroke-width="1"/>
-
-  <text x="28" y="42" fill="#ECECF1" font-size="21" font-weight="700">rw v13 vs stock Codex · 76 paired tasks (gpt-6.3-astra medium)</text>
-
-  <!-- Upfront scorer verdict banner -->
-  <rect x="28" y="58" width="924" height="44" rx="8" fill="#1C1A14" stroke="#6B5322" stroke-width="1"/>
-  <text x="44" y="85" fill="#F2B34B" font-size="14" font-weight="700">Scorer verdict: TIE_INCONCLUSIVE</text>
-  <text x="292" y="85" fill="#D4D4DC" font-size="13.5">All-task p50 latency ratio 95% CI upper bound (1.048) exceeds 0.90 ceiling. CLI only; 1 rollout/task.</text>
-
-  <!-- Legend -->
-  <rect x="28" y="118" width="14" height="12" rx="3" fill="#8B9FE8"/>
-  <text x="50" y="129" fill="#ECECF1" font-size="14" font-weight="600">rw v13 (CLI)</text>
-  <rect x="172" y="118" width="14" height="12" rx="3" fill="#52566B"/>
-  <text x="194" y="129" fill="#D4D4DC" font-size="14" font-weight="600">stock Codex (100% baseline)</text>
-
-  <!-- Left panel: All 76 paired tasks -->
-  <rect x="28" y="146" width="452" height="236" rx="10" fill="#14151C" stroke="#272935" stroke-width="1"/>
-  <text x="48" y="176" fill="#ECECF1" font-size="16" font-weight="700">All 76 paired tasks</text>
-  <text x="460" y="176" fill="#D4D4DC" font-size="14" font-weight="600" text-anchor="end">Solved: 62/76 vs 60/76</text>
-  <text x="48" y="198" fill="#A3A6B8" font-size="13">24 coding + 22 dev repos + 30 held-out Python repos</text>
-
-  <!-- Tokens -->
-  <text x="48" y="232" fill="#ECECF1" font-size="14" font-weight="600">Total tokens</text>
-  <text x="460" y="232" fill="#8B9FE8" font-size="14" font-weight="700" text-anchor="end">-59.4% (6.12M vs 15.07M)</text>
-  <rect x="48" y="242" width="240" height="11" rx="4" fill="#52566B"/>
-  <rect x="48" y="258" width="97.5" height="11" rx="4" fill="#8B9FE8"/>
-  <text x="298" y="268" fill="#D4D4DC" font-size="13">40.6% of stock</text>
-
-  <!-- Official USD -->
-  <text x="48" y="308" fill="#ECECF1" font-size="14" font-weight="600">Estimated USD (stated rates)</text>
-  <text x="460" y="308" fill="#86C97A" font-size="14" font-weight="700" text-anchor="end">-33.4% ($14.48 vs $21.73)</text>
-  <rect x="48" y="318" width="240" height="11" rx="4" fill="#52566B"/>
-  <rect x="48" y="334" width="159.9" height="11" rx="4" fill="#86C97A"/>
-  <text x="298" y="344" fill="#D4D4DC" font-size="13">66.6% of stock</text>
-
-  <!-- Right panel: 30 held-out Python repos -->
-  <rect x="500" y="146" width="452" height="236" rx="10" fill="#14151C" stroke="#272935" stroke-width="1"/>
-  <text x="520" y="176" fill="#ECECF1" font-size="16" font-weight="700">30 held-out Python repos</text>
-  <text x="932" y="176" fill="#D4D4DC" font-size="14" font-weight="600" text-anchor="end">Solved: 22/30 vs 22/30</text>
-  <text x="520" y="198" fill="#A3A6B8" font-size="13">Zero repo overlap with dev; identical pass/fail outcomes</text>
-
-  <!-- Tokens blind -->
-  <text x="520" y="232" fill="#ECECF1" font-size="14" font-weight="600">Total tokens</text>
-  <text x="932" y="232" fill="#8B9FE8" font-size="14" font-weight="700" text-anchor="end">-62.2% (2.90M vs 7.67M)</text>
-  <rect x="520" y="242" width="240" height="11" rx="4" fill="#52566B"/>
-  <rect x="520" y="258" width="90.8" height="11" rx="4" fill="#8B9FE8"/>
-  <text x="770" y="268" fill="#D4D4DC" font-size="13">37.8% of stock</text>
-
-  <!-- Official USD blind -->
-  <text x="520" y="308" fill="#ECECF1" font-size="14" font-weight="600">Estimated USD (stated rates)</text>
-  <text x="932" y="308" fill="#86C97A" font-size="14" font-weight="700" text-anchor="end">-34.4% ($6.68 vs $10.17)</text>
-  <rect x="520" y="318" width="240" height="11" rx="4" fill="#52566B"/>
-  <rect x="520" y="334" width="157.5" height="11" rx="4" fill="#86C97A"/>
-  <text x="770" y="344" fill="#D4D4DC" font-size="13">65.6% of stock</text>
-
-  <!-- Bottom panel: Why verdict is TIE_INCONCLUSIVE (all-task p50 ratio + 95% CI vs 0.90 ceiling) -->
-  <rect x="28" y="400" width="924" height="114" rx="10" fill="#14151C" stroke="#272935" stroke-width="1"/>
-  <text x="48" y="430" fill="#ECECF1" font-size="15" font-weight="700">Latency gate (N=76 all-task p50 ratio)</text>
-  <text x="48" y="454" fill="#A3A6B8" font-size="13.5">Point estimate: 0.837x (49.97s vs 59.67s)</text>
-  <text x="48" y="476" fill="#F2B34B" font-size="13.5" font-weight="600">95% CI: [0.745, 1.048] crosses 0.90 threshold</text>
-  <text x="48" y="498" fill="#A3A6B8" font-size="13">152/152 grading pairs agreed · Full data &amp; sensitivity checks in docs/BENCHMARKS.md</text>
-
-  <!-- Axis 0.0 to 1.25 -->
-  <line x1="560" y1="458" x2="900" y2="458" stroke="#3A3E52" stroke-width="2"/>
-  <line x1="804.8" y1="422" x2="804.8" y2="486" stroke="#F2B34B" stroke-width="2" stroke-dasharray="5 4"/>
-  <text x="804.8" y="416" fill="#F2B34B" font-size="12.5" font-weight="700" text-anchor="middle">0.90 ceiling</text>
-  <line x1="832.0" y1="448" x2="832.0" y2="468" stroke="#6B708A" stroke-width="1.5"/>
-  <text x="832.0" y="486" fill="#A3A6B8" font-size="12.5" text-anchor="middle">1.00</text>
-  <text x="560" y="480" fill="#A3A6B8" font-size="12" text-anchor="middle">0.00</text>
-  <!-- CI whisker -->
-  <line x1="762.6" y1="458" x2="845.1" y2="458" stroke="#8B9FE8" stroke-width="5" stroke-linecap="round"/>
-  <line x1="762.6" y1="449" x2="762.6" y2="467" stroke="#8B9FE8" stroke-width="2.5"/>
-  <line x1="845.1" y1="449" x2="845.1" y2="467" stroke="#F2B34B" stroke-width="2.5"/>
-  <circle cx="787.8" cy="458" r="6.5" fill="#ECECF1" stroke="#8B9FE8" stroke-width="2.5"/>
-  <text x="772.0" y="440" fill="#ECECF1" font-size="12.5" font-weight="700" text-anchor="end">0.837</text>
+  <rect width="1040" height="760" fill="#FFFFFF"/>
+  <text x="40" y="48" font-size="28" font-weight="600">rw v13 vs stock Codex</text>
+  <text x="40" y="82" class="note">CLI only · gpt-6.3-astra medium · author-run · one rollout per arm per task</text>
+  <path class="rule" d="M40 104H1000 M40 340H1000 M40 564H1000"/>
+  <g font-weight="600">
+    <text x="40" y="136">Metric</text>
+    <text x="412" y="136" text-anchor="middle">Ratio to stock</text>
+    <g text-anchor="end">
+      <text x="704" y="136" class="rw">rw</text>
+      <text x="842" y="136" class="stock">Stock</text>
+      <text x="1000" y="136">Change</text>
+    </g>
+  </g>
+  <g class="small" text-anchor="middle">
+    <text x="252" y="166">0</text>
+    <text x="412" y="166">0.5</text>
+    <text x="572" y="166">1.0</text>
+  </g>
+  <path class="guide" d="M252 178V322 M412 178V322 M572 178V322 M252 422V546 M412 422V546 M572 422V546"/>
+  <g class="head">
+    <text x="40" y="182">All 76 paired tasks</text>
+    <text x="1000" y="182" text-anchor="end">Solved 62/76 vs 60/76</text>
+    <text x="40" y="378">Held-out Python subset · 30 of 76</text>
+    <text x="1000" y="378" text-anchor="end">Solved 22/30 vs 22/30</text>
+  </g>
+  <text x="40" y="406" class="note">Zero development-repository overlap</text>
+  <g>
+    <text x="40" y="222">Tokens (total)</text>
+    <text x="40" y="268">Estimated API USD</text>
+    <text x="40" y="314">p90 wall time</text>
+    <text x="40" y="444">Tokens (total)</text>
+    <text x="40" y="490">Estimated API USD</text>
+    <text x="40" y="536">p90 wall time</text>
+  </g>
+  <path class="rule" d="M252 215H572 M252 261H572 M252 307H572 M252 437H572 M252 483H572 M252 529H572"/>
+  <path stroke="#565D64" stroke-width="3" d="M572 205v20 M572 251v20 M572 297v20 M572 427v20 M572 473v20 M572 519v20"/>
+  <path stroke="#184ABD" stroke-width="8" d="M252 215H381.92 M252 261H465.12 M252 307H485.60 M252 437H372.96 M252 483H461.92 M252 529H478.88"/>
+  <g class="rw">
+    <circle cx="381.92" cy="215" r="7"/>
+    <circle cx="465.12" cy="261" r="7"/>
+    <circle cx="485.60" cy="307" r="7"/>
+    <circle cx="372.96" cy="437" r="7"/>
+    <circle cx="461.92" cy="483" r="7"/>
+    <circle cx="478.88" cy="529" r="7"/>
+  </g>
+  <g class="value">
+    <g class="rw">
+      <text x="704" y="222">6.12M</text>
+      <text x="704" y="268">$14.48</text>
+      <text x="704" y="314">114.3s</text>
+      <text x="704" y="444">2.90M</text>
+      <text x="704" y="490">$6.68</text>
+      <text x="704" y="536">118.6s</text>
+    </g>
+    <g class="stock">
+      <text x="842" y="222">15.07M</text>
+      <text x="842" y="268">$21.73</text>
+      <text x="842" y="314">156.6s</text>
+      <text x="842" y="444">7.67M</text>
+      <text x="842" y="490">$10.17</text>
+      <text x="842" y="536">167.3s</text>
+    </g>
+    <text x="1000" y="222">−59.4%</text>
+    <text x="1000" y="268">−33.4%</text>
+    <text x="1000" y="314">−27.0%</text>
+    <text x="1000" y="444">−62.2%</text>
+    <text x="1000" y="490">−34.4%</text>
+    <text x="1000" y="536">−29.1%</text>
+  </g>
+  <text x="40" y="600" class="head">TIE_INCONCLUSIVE</text>
+  <text x="320" y="600">All-task median wall-time ratio 0.837 · 95% CI 0.745–1.048</text>
+  <path class="rule" d="M100 655H900 M100 648v14 M900 648v14"/>
+  <path stroke="#565D64" stroke-width="2" stroke-dasharray="5 4" d="M500 637V673"/>
+  <path stroke="#565D64" stroke-width="2" d="M700 637V673"/>
+  <path stroke="#184ABD" stroke-width="4" d="M190 655H796 M190 645v20 M796 645v20"/>
+  <circle cx="374" cy="655" r="8" class="rw"/>
+  <g class="small" text-anchor="middle">
+    <text x="500" y="630">0.90 ceiling</text>
+    <text x="700" y="630">1.00 stock</text>
+    <text x="100" y="681">0.70</text>
+    <text x="900" y="681">1.10</text>
+  </g>
+  <text x="40" y="708" class="note">The upper bound exceeds 0.90. Costs are estimates at the stated rates.</text>
+  <text x="40" y="736" class="note">24 coding tasks + 22 development repositories + 30 held-out repositories.</text>
 </svg>

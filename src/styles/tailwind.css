@@ -147,7 +147,9 @@
 .monaco-editor .cdr.char-delete[style*='width:100%'] {
   background-color: transparent;
 }
-.monaco-editor .rw-compare-rule {
+/* Inline diffs use this lane for Monaco’s +/− indicators. */
+.monaco-diff-editor.side-by-side .rw-compare-rule {
+  margin-left: 3px;
   border-left: 2px solid var(--warning);
 }
 .monaco-editor .view-overlays {

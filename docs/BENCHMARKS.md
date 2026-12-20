@@ -1,12 +1,22 @@
 # Repo Wizard `rw v13` CLI Benchmark Report
 
-This document records our author-run paired evaluation of the standalone headless Rust coding CLI (`rw v13`, `--terminal-mode`, static-PIE `x86_64-unknown-linux-musl` binary SHA-256 `9c7265f8f6d45846b714c76b233914e10cffa219bc86bba760832f3ac27717e0`) against unmodified stock Codex CLI (`codex` SHA-256 `3a06dba71debee8e224a2456767df20081b94478eae5341af05a8ba5f132885f` + `codex-code-mode-host` SHA-256 `474a5207b4124f527318bf391460727269e56a9654238f412009926824e62052`) on a single model (`gpt-6.3-astra`, `medium` reasoning effort).
+We compared the frozen `rw v13` CLI in `--terminal-mode` with unmodified stock Codex CLI on 76 paired tasks using `gpt-6.3-astra` at medium reasoning effort.
 
-**Scope**: This experiment evaluated the headless `rw` CLI only (1 rollout per arm per task). It did not benchmark the multi-model desktop Patch Arena workflow.
+This author-run study covers the CLI only, with one rollout per arm per task. The 30 held-out Python repositories are part of the 76 tasks.
 
-![rw v13 vs stock Codex across 76 paired tasks](./assets/benchmark-v13.svg)
+![rw v13 solved 62 of 76 tasks and stock Codex solved 60. Both solved 22 of 30 held-out tasks. The median wall-time ratio’s 95% interval reached 1.048, above the 0.90 ceiling. Verdict TIE_INCONCLUSIVE.](./assets/benchmark-v13.svg)
+
+Both extra solves occurred in development. Dropping one token-capped stock run moves the pooled lower bound from −2.31 to −3.60 percentage points, outside the −3 point margin.
+
+The figure shows approximate, rounded values. Each blue dot marks the ratio of `rw` to stock for that metric. The gray tick marks stock at 1.0. The interval below covers the all-task median wall-time ratio.
 
 ## Protocol and Controls
+
+We recorded the SHA-256 digests of the evaluated binaries.
+
+- `rw v13` (static-PIE `x86_64-unknown-linux-musl`) · `9c7265f8f6d45846b714c76b233914e10cffa219bc86bba760832f3ac27717e0`
+- `codex` · `3a06dba71debee8e224a2456767df20081b94478eae5341af05a8ba5f132885f`
+- `codex-code-mode-host` · `474a5207b4124f527318bf391460727269e56a9654238f412009926824e62052`
 
 - **Identical model and accounting**: Both arms ran `gpt-6.3-astra medium` behind the same accounting broker. Estimated USD uses stated rates of `$8.00 / 1M` uncached input tokens, `$0.40 / 1M` cached input tokens, and `$40.00 / 1M` output + reasoning tokens (actual provider invoices are not available).
 - **Single frozen candidate binary**: All 76 `rw` cells ran one static-PIE binary (`9c7265f8...`) invoked in `--terminal-mode` (`inspect`, `edit`, `verify` tools, 4,800-token pack flag with 1,200-token large-repo Turn-0 body cap).
@@ -50,6 +60,12 @@ These observations describe the recorded `rw v13` trajectories; no controlled ab
 3. **Sensitivity to one budget-capped stock run**: Both `rw`-only wins (`dbt-databricks-1428`, `rapid-mlx-289`) occurred in Dev Tier 2. On `rapid-mlx-289`, stock Codex stopped at the shared 1.5M-token broker limit (32 generations, 1.43M tokens). Excluding that pair leaves `61/75` vs `60/75` with Tango lower bound `-3.60pp` (outside `-3.0pp`), while token (`-58.9%`) and estimated USD (`-32.6%`) reductions persist.
 4. **Infrastructure replacements**: Two Tier 1 Polyglot tasks (`dot-dsl`, `forth`) used replacement pairs after upstream SSE transport timeouts at 600s; excluding both gives `60/74` vs `58/74` (Tango lower bound `-2.37pp`).
 5. **Single model, single rollout**: Results reflect `gpt-6.3-astra medium` with one solver rollout per arm per task. Dual grading checks verifier determinism on each patch, not run-to-run model variance or generalization to other model families.
+
+## CLI modes
+
+Run `rw run --help` for the options in your build. The default run uses OpenCode over ACP. A Responses broker requires `--responses-url` and `--model`. With a broker, `--hybrid` adds inspect, edit and verify tools. Hybrid runs keep edits by default, including on partial failure.
+
+Use `--terminal-mode` only inside a trusted container. It enables hybrid mode, allows absolute paths and Git workflows, and defaults to 24 turns and 48 tool calls. The standalone `rw pack` command does not reproduce this evaluation’s initial context. The v13 identifier refers to the evaluated solver build.
 
 ## Local Verification & Harness Code
 
