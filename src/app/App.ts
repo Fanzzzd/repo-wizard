@@ -13,8 +13,9 @@ import {
   instanceEvents,
 } from './state/commands';
 import { liveTurn } from './state/acp';
-import { initialModel, taskAction } from './state/domain';
+import { initialModel } from './state/domain';
 import { Header } from './components/Header';
+import { railHidden } from './components/ChangeNavigator';
 import { Sidebar, FileViewer } from './components/Sidebar';
 import { Launchpad } from './components/Launchpad';
 import { WorkspaceInspector } from './components/WorkspaceInspector';
@@ -26,14 +27,14 @@ import { CommandPalette } from './components/CommandPalette';
 import { Modals } from './components/Modals';
 
 function canvas(h: H, m: AppModel) {
+  if (!m.rootPath) return Launchpad(h, m);
   switch (m.view) {
     case 'workspace':
       return h.div
-        .class('rw-workspace')
+        .class('rw-task-stage')
         .children(
-          Sidebar(h, m),
-          m.activeFilePath ? FileViewer(h, m) : Launchpad(h, m),
-          WorkspaceInspector(h, m)
+          !railHidden(m) && Sidebar(h, m),
+          m.activeFilePath ? FileViewer(h, m) : WorkspaceInspector(h, m)
         );
     case 'review':
       return DiffReviewView(h, m);
@@ -53,28 +54,25 @@ const shortcut = (key: string, message: typeof M.Type) => ({
 });
 export function shortcuts(m: AppModel) {
   const inside = { whileTyping: true, whileModal: true };
-  const escape = m.modal
-    ? M.CloseModal()
-    : m.menu
-      ? M.Menu({ menu: null })
-      : m.arenaComparePath && m.view === 'arena'
-        ? M.CloseArenaCompare()
-        : null;
+  const escape = m.confirmation
+    ? M.CancelConfirmation()
+    : m.drawer
+      ? M.SetDrawer({ drawer: null })
+      : m.modal
+        ? M.CloseModal()
+        : m.menu
+          ? M.Menu({ menu: null })
+          : null;
+  const free = !m.modal && !m.menu && !m.drawer && !m.confirmation;
   return HtmlSubscription.keySequences(
     [
-      { ...shortcut('k', M.TogglePalette()), whileModal: true },
-      shortcut('o', M.OpenFolder()),
-      shortcut('p', M.FindFile()),
-      ...(m.view === 'workspace' &&
-      m.rootPath &&
-      !isDemoPath(m.rootPath) &&
-      !m.activeFilePath &&
-      !m.modal &&
-      !m.menu &&
-      !m.drawer &&
-      !m.confirmation
-        ? [shortcut('Enter', taskAction(m).message)]
+      ...(free || m.modal === 'palette'
+        ? [{ ...shortcut('k', M.TogglePalette()), whileModal: true }]
         : []),
+      ...(free && isTauri() && !isDemoPath(m.rootPath)
+        ? [shortcut('o', M.OpenFolder())]
+        : []),
+      ...(free && m.rootPath ? [shortcut('p', M.FindFile())] : []),
       ...(escape ? [{ key: 'Escape', message: escape, ...inside }] : []),
       ...(m.modal === 'palette'
         ? [
@@ -154,6 +152,9 @@ function closeFileEscape(m: AppModel) {
       e.editable ||
       m.modal ||
       m.menu ||
+      e.composing ||
+      m.drawer ||
+      m.confirmation ||
       m.view !== 'workspace' ||
       !m.activeFilePath
     )
@@ -200,6 +201,9 @@ export const Observatory = Html.component({
     return step;
   },
   subscriptions: ({ model: m }) => [
+    HtmlSubscription.onWindow('resize', ({ width }) =>
+      M.SetPaneWidth({ width })
+    ),
     shortcuts(m),
     m.view === 'review' && reviewKeys(m),
     m.view === 'workspace' && !!m.activeFilePath && closeFileEscape(m),

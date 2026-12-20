@@ -71,6 +71,12 @@ export function monacoTheme(
     colors: {
       'editor.background': paper,
       'editor.foreground': ink,
+      ...Object.fromEntries(
+        [1, 2, 3, 4, 5, 6].map(i => [
+          'editorBracketHighlight.foreground' + i,
+          ink,
+        ])
+      ),
       'editorGutter.background': paper,
       'editorLineNumber.foreground': muted,
       'editorLineNumber.activeForeground': muted,
@@ -288,7 +294,8 @@ export function createDiff(api: MonacoApi, node: HTMLElement, initial: Diff) {
     revealed: string | null = null;
   let models: editor.IDiffEditorModel | null = null;
   function layout() {
-    diff.layout();
+    // Without an explicit dimension Monaco reads its own last fixed height.
+    diff.layout({ width: node.clientWidth, height: node.clientHeight });
     if (
       revealed === current.documentKey ||
       !node.clientWidth ||

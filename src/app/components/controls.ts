@@ -149,7 +149,10 @@ export function popover(
               .class('rw-menu-trigger')
               .attrs({ title: label, 'aria-label': label }),
           })
-          .children(icon(h, node), menu === 'spells' && label),
+          .children(
+            icon(h, node),
+            (menu === 'spells' || menu === 'actions') && label
+          ),
         p
           .portal(h.div)
           ?.children(

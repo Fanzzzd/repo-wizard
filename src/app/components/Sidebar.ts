@@ -11,12 +11,12 @@ import {
   Search,
   X,
 } from 'lucide';
-import { formatTokenCount as fmt } from '#lib/token_estimator';
+import { railHidden, filesButton } from './ChangeNavigator';
 import { getLanguageForFilePath } from '#lib/language_service';
 import { AttachMonacoEditor } from '#lib/monaco_mount';
 import type { FileNode } from '../../types';
 import { M, type AppModel, type H } from '../types';
-import { basename, relative, savings, sumTokens } from '../state/domain';
+import { basename, relative } from '../state/domain';
 import { button, icon, iconButton, input } from './controls';
 
 const counts = new WeakMap<FileNode, number>();
@@ -34,9 +34,10 @@ export function Sidebar(h: H, m: AppModel) {
     lite = new Set(m.skeletonFilePaths),
     expanded = new Set(m.expanded);
   const query = m.filter.trim().toLowerCase();
-  const saved = savings(m);
+
   const folderCounts = new Map<string, number>();
-  for (const path of selected) {
+  for (const item of selected) {
+    const path = item.replaceAll('\\', '/');
     for (
       let i = path.lastIndexOf('/');
       i > 0;
@@ -83,15 +84,19 @@ export function Sidebar(h: H, m: AppModel) {
           ),
         chosen &&
           h.button
-            .class('rw-skel')
+            .class('rw-file-mode')
             .attrs({
+              'aria-label':
+                name +
+                ' · Use ' +
+                (lite.has(path) ? 'full content' : 'outline'),
               title: lite.has(path)
                 ? 'Switch to full content'
-                : 'Use a structural skeleton',
+                : 'Use source outline',
               'aria-pressed': lite.has(path) ? 'true' : 'false',
             })
             .on('click', M.ToggleSkeleton({ path }))
-            .children(lite.has(path) ? 'Skel' : 'Full')
+            .children(lite.has(path) ? 'Outline' : 'Full')
       );
   };
   function tree(
@@ -103,7 +108,7 @@ export function Sidebar(h: H, m: AppModel) {
       if (!node.isDirectory) return [fileRow(path, depth)];
       const open = expanded.has(path);
       const total = fileCount(node);
-      const count = folderCounts.get(path) ?? 0;
+      const count = folderCounts.get(path.replaceAll('\\', '/')) ?? 0;
       return [
         h.div
           .key(path)
@@ -149,103 +154,70 @@ export function Sidebar(h: H, m: AppModel) {
           )
           .map(path => fileRow(path, 0, true))
       : tree(m.fileTree?.children ?? [], 0);
-  return h.aside.class('rw-sidebar').children(
-    h.div.class('rw-side-head').children(
-      h.strong('Explorer'),
-      h.span.class('grow'),
-      h.button
-        .attrs({
-          'aria-pressed': m.selectedOnly ? 'true' : 'false',
-          title: 'Show selected files only',
-        })
-        .disabled(!selected.size)
-        .on('click', M.ToggleSelectedOnly())
-        .children(selected.size + ' selected')
-    ),
-    h.div
-      .class('rw-filter')
-      .children(
-        icon(h, Search, 13),
-        input(h, m, 'filter', 'Filter files…'),
-        query &&
-          iconButton(
-            h,
-            'Clear filter',
-            M.SetField({ field: 'filter', value: '' }),
-            X
-          )
+  return h.aside
+    .class('rw-explorer')
+    .attr('aria-label', 'Explorer')
+    .children(
+      h.div.class('rw-side-head').children(
+        h.strong('Files'),
+        h.span.class('grow'),
+        h.button
+          .attrs({
+            'aria-pressed': m.selectedOnly ? 'true' : 'false',
+            title: 'Show selected files only',
+          })
+          .disabled(!selected.size)
+          .on('click', M.ToggleSelectedOnly())
+          .children('Selected ' + selected.size)
       ),
-    h.div
-      .class('rw-tree thin-scrollbar')
-      .children(
-        rows.length
-          ? rows
-          : h.div
-              .class('rw-empty-tree')
-              .children(
-                m.loading
-                  ? 'Opening…'
-                  : m.rootPath
-                    ? 'No matching files'
-                    : button(
-                        h,
-                        'Choose repository',
-                        M.OpenFolder(),
-                        FolderOpen,
-                        'outline'
-                      ),
-                !m.rootPath &&
-                  m.recentProjects
-                    .slice(0, 6)
-                    .map(rootPath =>
-                      h.button
-                        .attr('title', rootPath)
-                        .on('click', M.OpenProject({ rootPath }))
-                        .children(basename(rootPath))
-                    )
-              )
-      ),
-    h.div
-      .class('rw-side-foot')
-      .children(
-        h.div
-          .class('rw-line')
-          .children(
-            h.strong(
-              m.contextPending ? 'Reading…' : fmt(sumTokens(m)) + ' tokens'
-            ),
-            saved > 0 &&
-              h.span.class('rw-saving').children('−' + fmt(saved) + ' skel')
-          ),
-        h.div
-          .class('rw-line')
-          .children(
-            button(
+      h.div
+        .class('rw-filter')
+        .children(
+          icon(h, Search, 13),
+          input(h, m, 'filter', 'Filter files…'),
+          query &&
+            iconButton(
               h,
-              'Summon Deps',
-              M.SummonDeps(),
-              Network,
-              'secondary',
-              m.contextBusy
-            ),
-            button(
-              h,
-              'Clear',
-              M.ClearSelection(),
-              undefined,
-              'ghost',
-              !selected.size
+              'Clear filter',
+              M.SetField({ field: 'filter', value: '' }),
+              X
             )
+        ),
+      h.div
+        .class('rw-tree thin-scrollbar')
+        .children(
+          rows.length
+            ? rows
+            : h.div
+                .class('rw-empty-tree')
+                .children(
+                  m.loading
+                    ? 'Opening…'
+                    : m.files.length
+                      ? 'No matching files'
+                      : 'No files in this repository'
+                )
+        ),
+      h.div
+        .class('rw-related')
+        .children(
+          button(
+            h,
+            'Related files',
+            M.SetDrawer({ drawer: 'related' }),
+            Network
           )
-      )
-  );
+        )
+    );
 }
 export function FileViewer(h: H, m: AppModel) {
   const path = m.activeFilePath!;
-  return h.div.class('rw-viewer').children(
+  return h.div.class('rw-file-view').children(
     h.div
-      .class('rw-viewer-bar')
+      .class('rw-file-toolbar')
       .children(
+        railHidden(m) && filesButton(h, m.files.length),
+        button(h, 'Back to task', M.CloseFile()),
         h.span
           .class('truncate grow')
           .attr('title', path)
@@ -259,26 +231,39 @@ export function FileViewer(h: H, m: AppModel) {
           undefined,
           'secondary'
         ),
-        iconButton(h, 'Close file', M.CloseFile())
+        m.selectedFilePaths.includes(path) &&
+          button(
+            h,
+            m.skeletonFilePaths.includes(path)
+              ? 'Use full content'
+              : 'Use outline',
+            M.ToggleSkeleton({ path })
+          )
       ),
-    m.fileLoading
-      ? h.div
-          .class('rw-viewer-loading')
-          .attrs({ role: 'status', 'aria-live': 'polite' })
-          .children('Loading ' + basename(path) + '…')
-      : m.media?.startsWith('image/')
-        ? h.img.class('rw-media').attrs({ src: m.content, alt: basename(path) })
-        : m.media?.startsWith('video/')
-          ? h.video.class('rw-media').attrs({ src: m.content, controls: '' })
-          : m.media
-            ? h.p.class('p-6').children(m.content)
-            : h.div.class('rw-editor').onMount(
-                AttachMonacoEditor({
-                  content: m.content,
-                  language: getLanguageForFilePath(path) ?? 'plaintext',
-                  dark: m.dark,
-                  readOnly: true,
-                }).pipe(Mount.map(content => M.EditorChanged({ content })))
-              )
+    m.fileError
+      ? h.p
+          .attr('role', 'alert')
+          .children(m.fileError, button(h, 'Retry', M.ReadFile({ path })))
+      : m.fileLoading
+        ? h.div
+            .class('rw-viewer-loading')
+            .attrs({ role: 'status', 'aria-live': 'polite' })
+            .children('Loading ' + basename(path) + '…')
+        : m.media?.startsWith('image/')
+          ? h.img
+              .class('rw-media')
+              .attrs({ src: m.content, alt: basename(path) })
+          : m.media?.startsWith('video/')
+            ? h.video.class('rw-media').attrs({ src: m.content, controls: '' })
+            : m.media
+              ? h.p.class('p-6').children(m.content)
+              : h.div.class('rw-editor').onMount(
+                  AttachMonacoEditor({
+                    content: m.content,
+                    language: getLanguageForFilePath(path) ?? 'plaintext',
+                    dark: m.dark,
+                    readOnly: true,
+                  }).pipe(Mount.map(content => M.EditorChanged({ content })))
+                )
   );
 }

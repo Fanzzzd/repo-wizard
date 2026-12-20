@@ -79,6 +79,8 @@ export function transition(previous: AppModel, message: AppMessage) {
     },
   };
   t.send(message);
+  if (model.confirmation) t.patch({ menu: null, modal: null, drawer: null });
+  if (model.modal || model.drawer) t.patch({ menu: null });
   if (
     message._tag === 'Initialized' ||
     message._tag === 'DemoWorkspaceLoaded' ||
@@ -249,7 +251,13 @@ function update(t: Transition, msg: AppMessage, confirmed = false): void {
       if (!isIdle(m) || session || m.terminalBusy)
         return warn('Finish the current turn or review first.');
       if (!m.loading) {
-        patch({ loading: true, menu: null, modal: null });
+        patch({
+          loading: true,
+          menu: null,
+          modal: null,
+          openingPath: 'outbox',
+          openError: '',
+        });
         issue(cmd.LoadDemoWorkspace.make());
       }
       break;
@@ -259,6 +267,7 @@ function update(t: Transition, msg: AppMessage, confirmed = false): void {
       const submitted = msg.patch.submittedComparison;
       patch({
         ...initialModel(),
+        paneWidth: m.paneWidth,
         ...prefs,
         ...msg.patch,
         savedTheme: msg.patch.theme === undefined ? null : prefs.theme,
@@ -297,6 +306,8 @@ function update(t: Transition, msg: AppMessage, confirmed = false): void {
         issue(cmd.SaveProject.make({ rootPath, data: projectData(m) }));
       patch({
         loading: true,
+        openingPath: msg.rootPath,
+        openError: '',
         menu: null,
         modal: null,
         graphVersion: serial,
@@ -335,6 +346,7 @@ function update(t: Transition, msg: AppMessage, confirmed = false): void {
         const nextWorkspaceVersion = switched ? serial : m.workspaceVersion;
         patch({
           ...initialModel(),
+          paneWidth: m.paneWidth,
           ...preferences(m),
           ...msg.project,
           taskMode: msg.project.composerMode === 'qa' ? 'ask' : 'compare',
@@ -459,6 +471,8 @@ function update(t: Transition, msg: AppMessage, confirmed = false): void {
       patch({
         view: 'workspace',
         activeFilePath: path,
+        drawer: null,
+        fileError: '',
         content: '',
         media: null,
         fileLoading: true,
@@ -545,6 +559,7 @@ function update(t: Transition, msg: AppMessage, confirmed = false): void {
     }
     case 'SummonDeps':
     case 'AutoCastContext': {
+      patch({ drawer: null });
       if (!rootPath) return send(M.OpenFolder());
       if (m.contextPending || m.contextBusy)
         return warn('Context is still loading.');
@@ -609,7 +624,15 @@ function update(t: Transition, msg: AppMessage, confirmed = false): void {
     }
     case 'SetView':
       if (msg.view === 'review' && !session) break;
-      patch({ view: msg.view, menu: null, modal: null, drawer: null });
+      patch({
+        view: msg.view,
+        menu: null,
+        modal: null,
+        drawer: null,
+        ...(msg.view === 'workspace'
+          ? { activeFilePath: null, panel: 'compose' as const }
+          : {}),
+      });
       break;
     case 'OpenModal':
       patch({
@@ -878,7 +901,7 @@ function update(t: Transition, msg: AppMessage, confirmed = false): void {
         )
           return patch({ confirmation: Confirmation.ReviewSelection() });
       } else if (!msg.markdown.trim()) return warn('Paste a response first.');
-      patch({ reviewBusy: true, pendingVerification: null });
+      patch({ reviewBusy: true, reviewError: '', pendingVerification: null });
       issue(
         msg._tag === 'StartReviewFromOps'
           ? review.StartReviewFromOps.make({
@@ -907,6 +930,8 @@ function update(t: Transition, msg: AppMessage, confirmed = false): void {
         reviewBusy: false,
         modal: null,
         view: 'review',
+        drawer: null,
+        reviewError: '',
       });
       notice(
         'Review ready · ' +
@@ -915,6 +940,7 @@ function update(t: Transition, msg: AppMessage, confirmed = false): void {
       );
       break;
     case 'SelectChange': {
+      patch({ drawer: null });
       const c = session?.changes.find(x => x.id === msg.id);
       if (session && c && !m.reviewBusy) {
         patch({ review: { ...session, activeId: msg.id } });
@@ -962,7 +988,7 @@ function update(t: Transition, msg: AppMessage, confirmed = false): void {
         )
           break;
       }
-      patch({ reviewBusy: true });
+      patch({ reviewBusy: true, reviewError: '' });
       const args = { rootPath, session };
       if (msg._tag === 'ApplyChange' || msg._tag === 'RevertChange')
         issue(review[msg._tag].make({ ...args, id: msg.id }));
@@ -1035,10 +1061,16 @@ function update(t: Transition, msg: AppMessage, confirmed = false): void {
       )
         break;
       if (scope === 'workspace' || scope === 'demo') patch({ loading: false });
-      if (scope === 'file') patch({ fileLoading: false });
+      if (scope === 'file') patch({ fileLoading: false, fileError: msg.error });
+      if (['workspace', 'demo', 'open', 'init'].includes(scope))
+        patch({ openError: msg.error });
       if (scope === 'evo') patch({ evoLoading: false });
       if (scope === 'review')
-        patch({ reviewBusy: false, pendingVerification: null });
+        patch({
+          reviewBusy: false,
+          pendingVerification: null,
+          reviewError: msg.error,
+        });
       if (scope === 'context')
         patch({ contextBusy: false, contextPending: false });
       if (scope === 'prompt')

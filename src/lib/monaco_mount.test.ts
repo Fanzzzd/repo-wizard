@@ -166,8 +166,9 @@ describe('Monaco diff lifetime', () => {
     Object.assign(node, { clientWidth: 0 });
     ready([change]);
     expect(right.revealLineInCenter).not.toHaveBeenCalled();
-    Object.assign(node, { clientWidth: 944 });
+    Object.assign(node, { clientWidth: 944, clientHeight: 596 });
     resize();
+    expect(diff.layout).toHaveBeenLastCalledWith({ width: 944, height: 596 });
     expect(right.revealLineInCenter).toHaveBeenCalledWith(6);
     surface.update({
       ...initial,

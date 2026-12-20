@@ -1,30 +1,14 @@
-import { Meter, Tabs } from 'effect/ui/kit';
-import { Button } from '#ui/button';
-import { TabsList, TabsTab, TabsIndicator, TabsPanel } from '#ui/tabs';
-import {
-  MeterRoot,
-  MeterLabel,
-  MeterTrack,
-  MeterIndicator,
-  MeterValue,
-} from '#ui/meter';
 import {
   BookOpen,
-  CircleStop,
   Clipboard,
   Clock3,
-  Cpu,
-  FilePenLine,
   History,
   Layers,
-  MessageSquare,
-  Settings2,
   ShieldCheck,
-  Sparkles,
-  Swords,
-  WandSparkles,
-  Zap,
+  CircleStop,
+  Search,
 } from 'lucide';
+import { isDemoPath } from '#lib/demo_sentinel';
 import { ARCANE_SPELLBOOK } from '#lib/spellbook';
 import {
   CONTEXT_BUDGET_PRESETS,
@@ -35,102 +19,132 @@ import {
   analyzePromptContext,
   recommendEditFormat,
 } from '#lib/prompt_optimizer';
-import { getCauldronMood } from '#lib/wizard_lore';
 import { M, type H, type AppModel } from '../types';
-import { allAgents, getProbe, savings, sumTokens } from '../state/domain';
+import {
+  savings,
+  sumTokens,
+  relative,
+  taskAction,
+  canRunTask,
+  isIdle,
+} from '../state/domain';
 import { autoVerifyOn, harnessArmed, maxTurnsOf } from '../state/turns';
 import {
   button,
   icon,
-  iconButton,
-  key,
-  modKey,
   picker,
   popover,
   row,
   toggleButton,
   valueField,
+  modKey,
 } from './controls';
-import { spellIcons } from './Launchpad';
 import { titleCase } from './CommandPalette';
+import {
+  fileCountLabel,
+  filesButton,
+  railHidden,
+  FocusCurrent,
+} from './ChangeNavigator';
+import { AgentInputs } from './AgentInputs';
 
-function cauldron(h: H, m: AppModel) {
+function context(h: H, m: AppModel) {
   const tokens = sumTokens(m) + estimateTokens(m.instructions),
     max = m.contextBudgetLimit,
     saved = savings(m);
-  const mood = getCauldronMood(tokens, max);
+
   const report = analyzePromptContext({
     files: [...m.context],
     instructions: m.instructions,
     totalTokens: tokens,
     budgetLimit: max,
     uShapedOrdering: m.uShapedOrdering,
-    arcaneQuips: m.arcaneQuipsEnabled,
+    arcaneQuips: false,
   });
-  return h.section.class('rw-cauldron').children(
-    Meter(h, {
-      props: {
-        value: Math.min(tokens, max),
-        max,
-        valueText: fmt(tokens) + ' of ' + fmt(max),
-      },
-      view: meter =>
-        MeterRoot(h, meter, {
-          level:
-            tokens > max ? 'high' : tokens > max * 0.7 ? 'medium' : undefined,
-        })
-          .attr('title', m.arcaneQuipsEnabled ? mood.quip : mood.serious)
+
+  const count = m.selectedFilePaths.length;
+  return h.section
+    .class('rw-context')
+    .attr('aria-label', 'Context estimate')
+    .children(
+      h.details(
+        h.summary
+          .attr('title', 'Selected files + task text')
           .children(
-            MeterLabel(h, meter).children('Token Cauldron'),
-            MeterValue(h, meter).children(fmt(tokens) + ' / ' + fmt(max)),
-            MeterTrack(h, meter, { class: 'h-1.5' }).children(
-              MeterIndicator(h, meter)
+            m.contextPending
+              ? 'Reading files…'
+              : (count ? fileCountLabel(count) : 'No files selected') +
+                  ' · ~' +
+                  fmt(tokens) +
+                  ' / ' +
+                  fmt(max) +
+                  ' tokens',
+            tokens > max
+              ? ' · Over budget by ~' + fmt(tokens - max) + ' tokens'
+              : tokens > max * 0.9
+                ? ' · Near budget'
+                : ''
+          ),
+        h.div.class('rw-stack').children(
+          h.div.class('rw-line').children(
+            'Selected files + task text',
+            picker(
+              h,
+              'Token budget',
+              String(max),
+              CONTEXT_BUDGET_PRESETS.map(p => ({
+                id: String(p.limit),
+                name: fmt(p.limit),
+              })),
+              v => M.SetBudget({ value: Number(v) })
             )
           ),
-    }),
-    h.div.class('rw-line').children(
-      h.small(
-        m.contextPending
-          ? 'Reading files…'
-          : m.selectedFilePaths.length -
-              m.skeletonFilePaths.length +
-              ' full · ' +
-              m.skeletonFilePaths.length +
-              ' skel' +
-              (saved ? ' · −' + fmt(saved) : '')
-      ),
-      picker(
-        h,
-        'Token budget',
-        String(max),
-        CONTEXT_BUDGET_PRESETS.map(p => ({
-          id: String(p.limit),
-          name: fmt(p.limit),
-        })),
-        v => M.SetBudget({ value: Number(v) })
-      )
-    ),
-    report.diagnostics.length > 0 &&
-      h.details(
-        h.summary('Context quality · ' + report.score + '/100'),
-        report.diagnostics.map(d =>
-          h.div.class('rw-hint').children(
-            d.message,
-            d.actionType &&
-              button(
-                h,
-                d.actionLabel!,
-                M.Optimize({
-                  kind: d.actionType,
-                  paths: d.targetPaths ?? [],
-                }),
-                undefined,
-                'secondary'
+          !!saved && h.small('Outlines save ~' + fmt(saved) + ' tokens'),
+          m.selectedFilePaths.map(path =>
+            h.div
+              .class('rw-line')
+              .children(
+                h.span
+                  .class('truncate')
+                  .attr('title', path)
+                  .children(relative(m, path)),
+                button(
+                  h,
+                  m.skeletonFilePaths.includes(path)
+                    ? 'Use full content'
+                    : 'Use outline',
+                  M.ToggleSkeleton({ path })
+                )
               )
+          ),
+          !!count && button(h, 'Clear selection', M.ClearSelection()),
+          report.diagnostics.map(d =>
+            h.div.class('rw-hint').children(
+              d.message,
+              d.actionType &&
+                button(
+                  h,
+                  d.actionLabel!,
+                  M.Optimize({
+                    kind: d.actionType,
+                    paths: d.targetPaths ?? [],
+                  }),
+                  undefined,
+                  'secondary'
+                )
+            )
           )
         )
+      ),
+      button(
+        h,
+        m.contextBusy ? 'Finding files…' : 'Find relevant files',
+        M.AutoCastContext(),
+        Search,
+        'ghost',
+        m.contextBusy || m.contextPending
       )
-  );
+    );
 }
 // One compact row: the command, the turn budget, and the auto-verify switch.
 function verifyRow(h: H, m: AppModel, busy: boolean) {
@@ -184,7 +198,7 @@ function verifyRow(h: H, m: AppModel, busy: boolean) {
         })
         .disabled(busy)
         .on('click', M.ToggleAutoVerify())
-        .children(h.span())
+        .children('Auto-verify', h.span())
     );
 }
 function liveStageSummary(m: AppModel) {
@@ -201,311 +215,255 @@ function liveStageSummary(m: AppModel) {
   const turn = p.turn ? ` · Turn ${p.turn}/${p.maxTurns}` : '';
   return `${stageLabel}${turn} · ${m.single.elapsed}s`;
 }
-function compose(h: H, m: AppModel) {
-  const probe = getProbe(m),
-    advice = recommendEditFormat([...m.context]),
-    edit = m.composerMode === 'edit',
-    closedLoop = harnessArmed(m);
-  const busy = !!m.runs.length || !!m.preparing || m.reviewBusy;
-  const singleRun = m.runs.find(r => r.target === 'single');
-  const agents = allAgents(m).filter(a => a.available);
-  const models = probe?.models ?? [];
-  return h.div.class('rw-compose pb-5').children(
-    h.div.class('rw-line').children(
-      h.div.class('rw-mini-tabs').children(
-        (['edit', 'qa'] as const).map(mode =>
-          h.button
-            .attr('aria-pressed', mode === m.composerMode ? 'true' : 'false')
-            .on('click', M.SetMode({ mode }))
-            .children(
-              icon(h, mode === 'edit' ? FilePenLine : MessageSquare, 13),
-              mode === 'edit' ? 'Edit' : 'Q&A'
-            )
-        )
+
+export function WorkspaceInspector(h: H, m: AppModel) {
+  const armed = harnessArmed(m),
+    busy = !isIdle(m),
+    sample = isDemoPath(m.rootPath),
+    compare = m.taskMode === 'compare',
+    run = taskAction(m),
+    canRun = !sample && canRunTask(m);
+  const singleRun = m.runs.find(r => r.target === 'single'),
+    advice = recommendEditFormat([...m.context]);
+  const title = h.div
+    .class('rw-line')
+    .children(
+      railHidden(m) && filesButton(h, m.files.length),
+      h.h1(
+        m.panel === 'history'
+          ? 'Recent prompts'
+          : m.instructions
+            ? 'Task'
+            : 'New task'
       ),
-      popover(h, m, 'spells', 'Spellbook', BookOpen, () =>
-        h.div(
-          ARCANE_SPELLBOOK.map((spell, i) =>
-            row(h, spell.title, M.ApplySpell({ id: spell.id }), spellIcons[i])
-          )
+      button(
+        h,
+        m.panel === 'history' ? 'Back to task' : 'Recent prompts',
+        M.Panel({ panel: m.panel === 'history' ? 'compose' : 'history' }),
+        History
+      )
+    );
+  if (m.panel === 'history')
+    return h.div.class('rw-task-scroll').children(
+      h.div.class('rw-form').children(
+        title,
+        m.promptHistory.length
+          ? button(h, 'Clear history', M.ClearHistory())
+          : h.p('Your recent prompts will appear here.'),
+        m.promptHistory.map(entry =>
+          h.button
+            .class('rw-history')
+            .on('click', M.RestoreHistory({ id: entry.id }))
+            .children(
+              h.small(new Date(entry.timestamp).toLocaleString()),
+              h.p(entry.instructions)
+            )
         )
       )
-    ),
-    h.div.class('rw-instructions').children(
-      h.label.attr('for', 'instructions').children('Instructions'),
-      h.div.class('rw-prompt-box').children(
-        h.textarea
-          .id('instructions')
-          .attrs({
-            placeholder: edit
-              ? 'Describe the change you want to make…'
-              : 'Ask about the selected code…',
-            spellcheck: 'false',
-          })
-          .value(m.instructions)
-          .on('input', valueField('instructions'))
-      ),
-      h.div
-        .class('rw-line')
-        .children(
-          button(
-            h,
-            m.contextBusy ? 'Finding files…' : 'Auto-Cast Context',
-            M.AutoCastContext(),
-            Sparkles,
-            'ghost',
-            m.contextBusy
-          ),
-          h.small(fmt(estimateTokens(m.instructions)) + ' tok')
-        )
-    ),
-    closedLoop ? h.p('Context will be selected automatically') : cauldron(h, m),
-    h.div.class('rw-agent').children(
-      h.div
-        .class('rw-line')
-        .children(
-          h.strong
-            .class('flex items-center gap-1.5')
-            .children(icon(h, Cpu), 'ACP provider'),
-          iconButton(
-            h,
-            'Configure ACP providers',
-            M.OpenModal({ modal: 'acp' }),
-            Settings2
-          )
-        ),
-      agents.length
-        ? picker(
-            h,
-            'ACP provider',
-            m.selectedAgentId,
-            [
-              ...(!m.selectedAgentId
-                ? [{ id: '', name: 'Choose provider' }]
-                : []),
-              ...agents,
-            ],
-            id => M.SelectAgent({ id }),
-            busy
-          )
-        : button(
-            h,
-            m.discovering ? 'Discovering…' : 'Set up ACP',
-            M.OpenModal({ modal: 'acp' }),
-            undefined,
-            'outline'
-          ),
-      m.selectedAgentId &&
-        picker(
-          h,
-          'ACP model',
-          m.selectedModelId,
-          [
-            ...(!m.selectedModelId
-              ? [
-                  {
-                    id: '',
-                    name: m.probing.includes(m.selectedAgentId)
-                      ? 'Probing…'
-                      : probe?.ok
-                        ? 'Agent default'
-                        : 'Probe provider',
-                  },
-                ]
-              : []),
-            ...models,
-          ],
-          id => M.SelectModel({ id }),
-          busy || !models.length
-        ),
-      edit && verifyRow(h, m, busy),
-      closedLoop &&
-        h.div
-          .class('rw-harness-armed')
-          .attrs({ role: 'note', 'data-harness-note': 'true' })
-          .children(
-            icon(h, Sparkles, 13),
-            h.span(
-              'Temporarily writes candidate files and runs ' +
-                m.verifyCmd +
-                '. Your selected files and prompt options are saved for manual runs.'
-            )
-          )
-    ),
-    Button(h, {
-      onPress: M.RunAcpSingle(),
-      class: 'rw-primary',
-      props: { disabled: busy },
-    }).children(
-      icon(h, closedLoop ? ShieldCheck : WandSparkles),
-      closedLoop ? 'Run & Verify' : edit ? 'Cast Patch via ACP' : 'Ask via ACP',
-      key(h, modKey('↵'))
-    ),
-    singleRun && m.modal !== 'answer'
-      ? h.div
-          .class('rw-live-pill')
-          .attrs({ role: 'status', 'aria-live': 'polite' })
-          .children(
-            h.button
-              .on('click', M.OpenModal({ modal: 'answer' }))
-              .children(
-                icon(h, singleRun.harness ? ShieldCheck : Clock3, 13),
-                h.span.class('truncate').children(liveStageSummary(m))
-              ),
-            button(
-              h,
-              'Cancel',
-              M.CancelAcpRun({ id: singleRun.id }),
-              CircleStop,
-              'outline'
-            )
-          )
-      : (m.single.rawMarkdown || m.single.streamStatus) &&
-          button(
-            h,
-            singleRun
-              ? 'Live response · ' + m.single.elapsed + 's'
-              : 'Last response',
-            M.OpenModal({ modal: 'answer' }),
-            Clock3,
-            'secondary'
-          ),
-    h.div.class('rw-secondary').children(
-      edit &&
-        h.details(
-          h.summary(
-            'Edit format',
-            h.span.class('ml-auto').children(titleCase(m.editFormat))
-          ),
-          h.div.class('rw-mini-tabs').children(
-            (['whole', 'diff', 'unified'] as const).map(format =>
-              h.button
-                .attr(
-                  'aria-pressed',
-                  m.editFormat === format ? 'true' : 'false'
+    );
+  const instructions = h.textarea
+    .id('instructions')
+    .class('rw-field')
+    .attrs({
+      placeholder: 'Describe the change and how to check it.',
+      spellcheck: 'false',
+    })
+    .disabled(!!m.preparing)
+    .value(m.instructions)
+    .on('input', valueField('instructions'));
+  const disclosure = armed
+    ? 'Temporarily writes candidate files and runs ' +
+      m.verifyCmd +
+      '. Builds its own context. Your selected files and prompt options are saved for other modes.'
+    : compare
+      ? (m.contestants.length === 2 ? 'Both' : 'All') +
+        ' agents receive the same prompt. Each provider may charge for its run. ACP file writes and terminal access are disabled. Use trusted local agents.'
+      : (m.taskMode === 'single' && autoVerifyOn(m)
+          ? 'No check configured. This run will only request a patch. '
+          : '') +
+        'The agent receives your task and selected context. Your provider may charge for this run. Use trusted local agents.';
+  return h.section
+    .class('rw-composer')
+    .attr('aria-label', 'Task composer')
+    .children(
+      h.div.class('rw-task-scroll').children(
+        h.div.class('rw-form').children(
+          title,
+          h.div
+            .class('rw-task-modes')
+            .attrs({ role: 'group', 'aria-label': 'Task mode' })
+            .children(
+              (['compare', 'single', 'ask'] as const).map(mode =>
+                button(
+                  h,
+                  { compare: 'Compare', single: 'Single agent', ask: 'Ask' }[
+                    mode
+                  ],
+                  M.SetTaskMode({ mode }),
+                  undefined,
+                  'ghost',
+                  busy,
+                  { pressed: m.taskMode === mode }
                 )
-                .on('click', M.SetFormat({ format }))
-                .children(titleCase(format))
+              )
+            ),
+          h.div.class('rw-line').children(
+            h.label.attr('for', 'instructions').children('Task instructions'),
+            popover(h, m, 'spells', 'Templates', BookOpen, () =>
+              h.div(
+                ARCANE_SPELLBOOK.map(spell =>
+                  row(h, spell.title, M.ApplySpell({ id: spell.id }), BookOpen)
+                )
+              )
             )
           ),
-          advice &&
+          instructions
+            .onMount(FocusCurrent({}))
+            .on('keydown', e =>
+              canRun &&
+              !m.modal &&
+              !m.menu &&
+              !m.drawer &&
+              !m.confirmation &&
+              e.key === 'Enter' &&
+              (e.meta || e.ctrl) &&
+              !e.alt &&
+              !e.shift &&
+              !e.composing &&
+              !e.repeat
+                ? run.message
+                : undefined
+            ),
+          armed
+            ? h.div
+                .class('rw-automatic')
+                .children(
+                  h.strong('Context will be selected automatically'),
+                  h.p(
+                    fileCountLabel(m.selectedFilePaths.length) +
+                      ' saved for manual runs.'
+                  )
+                )
+            : context(h, m),
+          sample
+            ? h.p(
+                'Sample · In memory. Agent runs are available in the desktop app.'
+              )
+            : AgentInputs(h, m),
+          !sample && m.taskMode === 'single' && verifyRow(h, m, busy),
+          h.details.class('rw-advanced').children(
+            h.summary('Advanced', armed ? ' · Saved for manual runs' : ''),
+            m.composerMode === 'edit' &&
+              h.div.class('rw-line').children(
+                'Edit format',
+                picker(
+                  h,
+                  'Edit format',
+                  m.editFormat,
+                  ['whole', 'diff', 'unified'].map(id => ({
+                    id,
+                    name: titleCase(id),
+                  })),
+                  value =>
+                    M.SetFormat({ format: value as AppModel['editFormat'] })
+                )
+              ),
+            advice &&
+              m.composerMode === 'edit' &&
+              h.div
+                .class('rw-hint')
+                .children(
+                  button(
+                    h,
+                    'Suggested format · ' + titleCase(advice.recommended),
+                    M.SetFormat({ format: advice.recommended })
+                  ),
+                  advice.reason
+                ),
+            toggleButton(
+              h,
+              'Put focus files at prompt edges',
+              M.ToggleUOrder(),
+              m.uShapedOrdering,
+              Layers
+            ),
+            row(h, 'Prompt rules', M.OpenModal({ modal: 'meta' }), BookOpen),
             h.div
-              .class('rw-hint')
+              .class('rw-actions')
+              .children(
+                button(h, 'Preview', M.PreviewPrompt()),
+                button(h, 'Copy prompt', M.CopyPrompt(), Clipboard)
+              )
+          )
+        )
+      ),
+      h.footer.class('rw-task-footer').children(
+        singleRun
+          ? h.div
+              .class('rw-live-pill rw-actions')
+              .attr('role', 'status')
               .children(
                 button(
                   h,
-                  'AdaEdit · ' + titleCase(advice.recommended),
-                  M.SetFormat({ format: advice.recommended }),
-                  Zap,
+                  liveStageSummary(m),
+                  M.OpenModal({ modal: 'answer' }),
+                  Clock3
+                ),
+                button(
+                  h,
+                  'Cancel',
+                  M.CancelAcpRun({ id: singleRun.id }),
+                  CircleStop,
+                  'outline'
+                )
+              )
+          : m.review
+            ? button(
+                h,
+                'Resume review',
+                M.SetView({ view: 'review' }),
+                undefined,
+                'brand'
+              )
+            : sample || m.preparingComparison || m.runs.length
+              ? button(
+                  h,
+                  m.submittedComparison || m.preparingComparison
+                    ? 'Open comparison'
+                    : 'Reset sample',
+                  m.submittedComparison || m.preparingComparison
+                    ? M.SetView({ view: 'arena' })
+                    : M.LoadDemoWorkspace(),
+                  undefined,
                   'brand'
-                ),
-                advice.reason
-              )
-        ),
-      toggleButton(
-        h,
-        'U-shaped ordering',
-        M.ToggleUOrder(),
-        m.uShapedOrdering,
-        Layers
-      ),
-      row(
-        h,
-        'Meta prompts' +
-          (m.enabledMetaPromptIds.length
-            ? ' (' + m.enabledMetaPromptIds.length + ')'
-            : ''),
-        M.OpenModal({ modal: 'meta' }),
-        BookOpen
-      ),
-      h.details(
-        h.summary('Manual clipboard'),
-        h.div.class('rw-stack').children(
-          h.div
-            .class('rw-line')
-            .children(
-              button(h, 'Preview', M.PreviewPrompt()),
-              button(h, 'Copy prompt', M.CopyPrompt(), Clipboard, 'secondary')
-            ),
-          h.textarea
-            .class('rw-field')
-            .attrs({
-              placeholder: 'Paste a Markdown patch…',
-              'aria-label': 'Markdown response',
-              rows: '6',
-            })
-            .value(m.legacy)
-            .on('input', valueField('legacy')),
-          button(
-            h,
-            'Review response',
-            M.StartReviewFromMarkdown({
-              markdown: m.legacy,
-              sourceModel: 'Clipboard',
-            }),
-            undefined,
-            'brand',
-            !m.legacy.trim() || busy
-          )
-        )
+                )
+              : [
+                  h.p
+                    .attr('data-harness-note', armed ? 'true' : undefined)
+                    .children(disclosure),
+                  h.div
+                    .class('rw-actions')
+                    .children(
+                      button(
+                        h,
+                        run.label,
+                        run.message,
+                        undefined,
+                        'brand',
+                        !canRun
+                      ).attr(
+                        'title',
+                        modKey('Enter') + ' in Task instructions'
+                      ),
+                      (m.single.rawMarkdown || m.single.streamStatus) &&
+                        button(
+                          h,
+                          'Last response',
+                          M.OpenModal({ modal: 'answer' }),
+                          Clock3
+                        )
+                    ),
+                ]
       )
-    )
-  );
-}
-export function WorkspaceInspector(h: H, m: AppModel) {
-  return h.aside.class('rw-inspector').children(
-    Tabs(h, {
-      key: 'compose',
-      props: {
-        value: m.panel,
-        tabs: [{ value: 'compose' }, { value: 'history' }],
-      },
-      onEmit: {
-        Selected: ({ value }) =>
-          M.Panel({ panel: value === 'history' ? 'history' : 'compose' }),
-      },
-      view: t =>
-        t.root(h.div.class('rw-inspector-tabs')).children(
-          h.div.class('rw-rail-head').children(
-            TabsList(h, t, { class: 'rw-rail-tabs' })
-              .attr('aria-label', 'Inspector')
-              .children(
-                TabsTab(h, t, { value: 'compose' }).children(
-                  icon(h, FilePenLine),
-                  'Compose'
-                ),
-                TabsTab(h, t, { value: 'history' }).children(
-                  icon(h, History),
-                  'History'
-                ),
-                TabsIndicator(h, t)
-              ),
-            iconButton(h, 'Patch Arena', M.SetView({ view: 'arena' }), Swords)
-          ),
-          TabsPanel(h, t, {
-            value: 'compose',
-            class: 'rw-rail-body thin-scrollbar',
-          })?.children(compose(h, m)),
-          TabsPanel(h, t, {
-            value: 'history',
-            class: 'rw-rail-body thin-scrollbar',
-          })?.children(
-            h.div.class('rw-stack p-4').children(
-              m.promptHistory.length
-                ? button(h, 'Clear history', M.ClearHistory())
-                : h.p('Your recent prompts will appear here.'),
-              m.promptHistory.map(entry =>
-                h.button
-                  .class('rw-history')
-                  .on('click', M.RestoreHistory({ id: entry.id }))
-                  .children(
-                    h.small(new Date(entry.timestamp).toLocaleString()),
-                    h.p(entry.instructions)
-                  )
-              )
-            )
-          )
-        ),
-    })
-  );
+    );
 }

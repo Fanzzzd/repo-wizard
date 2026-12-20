@@ -238,7 +238,7 @@ export function updateTurn(t: Transition, msg: AppMessage, confirmed = false) {
         return fail('Finish the current review first.');
       }
       if (live && !m.instructions.trim()) {
-        patch({ view: duel ? 'arena' : 'workspace', panel: 'compose' });
+        patch({ view: 'workspace', panel: 'compose' });
         return fail('Add instructions or choose a spell first.');
       }
       // The closed loop packs its own context, so selection state is irrelevant.
@@ -601,15 +601,13 @@ export function updateTurn(t: Transition, msg: AppMessage, confirmed = false) {
       const draft = contestants.find(c => c.id === msg.id);
       const old = comparison?.slots.find(c => c.id === msg.id);
       // Reanalysis from Run details uses the original response, not a later Task draft.
-      const c =
-        m.view === 'arena' && old?.rawMarkdown && !draft?.rawMarkdown
-          ? old
-          : draft;
+      const c = m.view === 'arena' && old?.rawMarkdown ? old : draft;
       if (!c || old?.isAnalyzing || !c.rawMarkdown.trim())
         return fail('Paste a patch to analyze.');
       const replace =
+        m.view !== 'arena' &&
         comparison &&
-        ((comparison.taskText !== m.instructions && m.view !== 'arena') ||
+        (comparison.taskText !== m.instructions ||
           !old ||
           comparison.slots.some(
             row => !contestants.some(d => d.id === row.id)
@@ -632,6 +630,7 @@ export function updateTurn(t: Transition, msg: AppMessage, confirmed = false) {
           : {}),
         pendingVerification: null,
         view: 'arena',
+        drawer: null,
       });
       analyze(c);
       break;
@@ -719,6 +718,7 @@ export function updateTurn(t: Transition, msg: AppMessage, confirmed = false) {
     }
     case 'OpenComparisonFile':
     case 'OpenArenaCompare':
+      patch({ drawer: null });
       if (!busy)
         focus(msg.path, msg._tag === 'OpenArenaCompare' ? msg.models : null);
       break;

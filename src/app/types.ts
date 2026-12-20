@@ -59,7 +59,7 @@ const Format = S.Literals(['whole', 'diff', 'unified']);
 const Lens = S.Literals(['gravity', 'hotspots', 'ghosts']);
 const Action = S.Literals(['single', 'duel', 'copy', 'preview', 'harness']);
 const Panel = S.Literals(['compose', 'history']);
-const Menu = S.Literals(['studio', 'spells', 'recent']);
+const Menu = S.Literals(['studio', 'spells', 'recent', 'actions']);
 const Fields = S.Literals([
   'instructions',
   'filter',
@@ -311,6 +311,10 @@ export const AppModel = S.Struct({
   contextVersion: num,
   fileVersion: num,
   loading: bool,
+  openingPath: S.optionalKey(str),
+  openError: S.optionalKey(str),
+  fileError: S.optionalKey(str),
+  reviewError: S.optionalKey(str),
   workspaceVersion: num,
   graphVersion: num,
   deps: Deps,

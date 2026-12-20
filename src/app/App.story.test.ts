@@ -13,6 +13,7 @@ import {
   startReviewFromOperations,
 } from '../services/reviewService';
 import * as api from '../services/tauriApi';
+import { FocusCurrent } from './components/ChangeNavigator';
 import { App, Observatory } from './App';
 import { M, type AppModel } from './types';
 import {
@@ -449,57 +450,71 @@ describe('Arena verdicts', () => {
     };
   }
 
-  it.effect('shows per-file inspection in the verdict and consensus pick', () =>
-    Effect.gen(function* () {
-      const scene = yield* HtmlScene.make(Observatory, {});
-      const base = initialModel();
-      const analyzed = patch('fuzzy', 0.94, {
-        canonicalHash: 'ab12cd34ef56ab78',
-        entropy: {
-          meanBits: 7,
-          baselineBits: 3,
-          zScore: 2.35,
-          curseLevel: 'cursed',
-          suspiciousLines: [],
-        },
-      });
-      scene.given({
-        ...base,
-        view: 'arena',
-        contestants: [
-          { ...base.contestants[0], analysis: analyzed },
-          base.contestants[1],
-        ],
-      });
-      for (const parent of ['rw-seat', 'rw-picks']) {
-        const details = Locator.inside(
-          Locator.className(parent),
-          Locator.className('rw-patch-inspection')
-        );
-        scene
-          .expect(details)
-          .toHaveText(/Fuzzy.*1 hunk.*ab12cd34.*Entropy · Cursed · z 2\.35/);
-      }
-      scene.given({
-        ...base,
-        arcaneQuipsEnabled: true,
-        view: 'arena',
-        contestants: [
-          { ...base.contestants[0], analysis: analyzed },
-          base.contestants[1],
-        ],
-      });
-      scene
-        .expect(
-          Locator.inside(
-            Locator.className('rw-seat'),
-            Locator.className('rw-patch-inspection')
-          )
-        )
-        .toHaveText(
-          /Fuzzy.*1 hunk.*ab12cd34.*LOO Curse Meter · Cursed · z 2\.35/
-        );
-    })
+  it.effect(
+    'opens match information from File details in both preference modes',
+    () =>
+      Effect.gen(function* () {
+        const base = initialModel();
+        const analyzed = patch('fuzzy', 0.94, {
+          canonicalHash: 'ab12cd34ef56ab78',
+          entropy: {
+            meanBits: 7,
+            baselineBits: 3,
+            zScore: 2.35,
+            curseLevel: 'cursed',
+            suspiciousLines: [],
+          },
+        });
+        for (const arcaneQuipsEnabled of [false, true]) {
+          const inspection = yield* HtmlScene.make(Observatory, {});
+          const second = patch('exact', 1);
+          second.operations = [
+            {
+              type: 'modify',
+              filePath: 'file.ts',
+              content: 'patch 2',
+              isNewFile: false,
+            },
+          ];
+          const slots = [
+            { ...base.contestants[0], analysis: analyzed },
+            { ...base.contestants[1], analysis: second },
+          ];
+          inspection
+            .given({
+              ...base,
+              rootPath: '/repo',
+              view: 'arena',
+              arcaneQuipsEnabled,
+              arenaComparePath: 'file.ts',
+              submittedComparison: {
+                slots,
+                generation: 1,
+                taskText: 'Inspect',
+                selectedWinners: [],
+              },
+            })
+            .expectMount(
+              AttachMonacoDiff({
+                purpose: 'compare',
+                documentKey: JSON.stringify([1, 'file.ts', 'A', 'B']),
+                originalAriaLabel: 'A · Agent A · file.ts',
+                modifiedAriaLabel: 'B · Agent B · file.ts',
+                language: 'typescript',
+                dark: false,
+                renderSideBySide: true,
+                original: 'patch',
+                modified: 'patch 2',
+              })
+            )
+            .click('Details')
+            .expect(Locator.className('rw-details-body'))
+            .toHaveText(
+              /Fuzzy.*1 hunk.*ab12cd34ef56ab78.*Line surprisal · z 2\.35/
+            );
+          inspection.expect(Locator.text('Cursed')).toHaveCount(0);
+        }
+      })
   );
 
   for (const mode of ['quip', 'serious'] as const) {
@@ -552,6 +567,7 @@ describe('Observatory', () => {
       const drawer = Locator.className('rw-answer-panel');
       scene
         .given(active)
+        .expectMount(FocusCurrent({}))
         .expect(drawer)
         .toHaveText(/0 chars · 0 lines/);
       const chunk = (rawMarkdown: string, elapsed: number) =>
@@ -583,7 +599,7 @@ describe('Observatory', () => {
       const { key } = liveTurn(run);
       const header = (text: string) =>
         Locator.inside(
-          Locator.className('rw-seat'),
+          Locator.className('rw-progress-row'),
           Locator.text(text, { exact: true })
         );
       const chunk = (rawMarkdown: string, elapsed: number) =>
@@ -598,15 +614,23 @@ describe('Observatory', () => {
         });
       scene
         .given(active)
-        .expect(header('Streaming · 0s · 0 chars · 0 lines'))
+        .expect(header('Connecting… · 0s · 0 chars · 0 lines'))
         .toHaveCount(2);
       scene
         .subscription(key, chunk('', 1))
-        .expect(header('Thinking · 1s · 0 chars · 9 thought chars · 2 lines'))
+        .expect(
+          header(
+            'Agent notes · 1s · 0 chars · 0 lines · Agent notes · 9 chars · 2 lines'
+          )
+        )
         .toHaveCount(1);
       scene
         .subscription(key, chunk('one', 2))
-        .expect(header('Streaming · 2s · 3 chars · 1 line · 9 thought'))
+        .expect(
+          header(
+            'Streaming · 2s · 3 chars · 1 line · Agent notes · 9 chars · 2 lines'
+          )
+        )
         .toHaveCount(1);
     })
   );
@@ -617,31 +641,14 @@ describe('Observatory', () => {
       Effect.gen(function* () {
         const scene = yield* HtmlScene.make(Observatory, {});
         scene.given(startTurn('duel'));
-        const shell = Locator.inside(
-          Locator.className('rw-seat'),
-          Locator.and(
-            Locator.className('border'),
-            Locator.className('py-2'),
-            Locator.not(Locator.attr('class', /\b(?:h-|overflow-hidden)/))
+        scene
+          .expect(
+            Locator.inside(
+              Locator.className('rw-tail-frame'),
+              Locator.inside(Locator.className('rw-tail'), Locator.tag('pre'))
+            )
           )
-        );
-        const viewport = Locator.inside(
-          shell,
-          Locator.and(
-            Locator.className('h-[8.75rem]'),
-            Locator.className('justify-end'),
-            Locator.className('overflow-hidden'),
-            Locator.not(Locator.attr('class', /\b(?:p[xybt]?-|border\b)/))
-          )
-        );
-        const lines = Locator.and(
-          Locator.tag('pre'),
-          Locator.className('m-0'),
-          Locator.className('shrink-0'),
-          Locator.className('leading-5'),
-          Locator.className('whitespace-pre-wrap')
-        );
-        scene.expect(Locator.inside(viewport, lines)).toHaveCount(2);
+          .toHaveCount(2);
       })
   );
   it.effect(
@@ -697,7 +704,12 @@ describe('Observatory', () => {
         const palette = HtmlLocator.role('combobox', {
           name: 'Search actions, models, spells and files…',
         });
-        yield* play.focus(HtmlLocator.label('Instructions'));
+        yield* play.click(
+          HtmlLocator.role('button', { name: 'Try sample comparison' })
+        );
+        yield* Effect.promise(() => new Promise(r => setTimeout(r, 25)));
+        yield* play.click(HtmlLocator.role('button', { name: 'Task' }));
+        yield* play.focus(HtmlLocator.label('Task instructions'));
         yield* play.press('k', { meta: true });
         yield* play.expect(palette).toExist();
         yield* play.press('Escape');
@@ -707,7 +719,7 @@ describe('Observatory', () => {
   it.effect('navigates between views and opens and closes the palette', () =>
     Effect.gen(function* () {
       const s = yield* Story.make(Observatory, {});
-      s.given(initialModel())
+      s.given(startTurn('duel'))
         .send(M.SetView({ view: 'arena' }))
         .send(M.TogglePalette());
       assert.strictEqual(s.model.modal, 'palette');
@@ -1179,7 +1191,11 @@ describe('Closed-loop harness', () => {
   it.effect('renders the Run & Verify CTA and the live stage rail', () =>
     Effect.gen(function* () {
       const scene = yield* HtmlScene.make(Observatory, {});
-      scene.given(armed()).expect(Locator.text('Run & Verify')).toHaveCount(1);
+      scene
+        .given(armed())
+        .expectMount(FocusCurrent({}))
+        .expect(Locator.text('Run & Verify'))
+        .toHaveCount(1);
       scene.expect(Locator.attr('data-harness-note', 'true')).toHaveCount(1);
       scene
         .expect(Locator.text('Context will be selected automatically'))
@@ -1196,8 +1212,9 @@ describe('Closed-loop harness', () => {
         .toHaveCount(1);
       scene.expect(Locator.className('rw-turns-label')).toHaveText('Turns');
       scene
-        .given({ ...armed(), composerMode: 'qa' })
-        .expect(Locator.text('Ask via ACP'))
+        .given({ ...armed(), composerMode: 'qa', taskMode: 'ask' })
+        .expectMount(FocusCurrent({}))
+        .expect(Locator.text('Ask agent'))
         .toHaveCount(1);
       const active = startHarness();
       const run = active.runs[0];
@@ -1207,7 +1224,11 @@ describe('Closed-loop harness', () => {
           Locator.className('rw-rail-step'),
           Locator.attr('data-state', state)
         );
-      scene.given(active).expect(step('active')).toHaveCount(1);
+      scene
+        .given(active)
+        .expectMount(FocusCurrent({}))
+        .expect(step('active'))
+        .toHaveCount(1);
       scene
         .subscription(
           key,
@@ -1242,6 +1263,7 @@ describe('Closed-loop harness', () => {
           modal: null,
           harness: { ...active.harness!, stage: 'verify', turn: 2 },
         })
+        .expectMount(FocusCurrent({}))
         .expect(Locator.className('rw-live-pill'))
         .toHaveText(/Verify · Turn 2\/2.*Cancel/);
     })
@@ -1304,10 +1326,9 @@ describe('Closed-loop harness', () => {
         scene
           .given(reviewing(verification))
           .expectMount(editor)
+          .expectMount(FocusCurrent({}))
           .expect(badge('verified'))
-          .toHaveText(
-            /^Verified · pnpm test · 840ms · 4\.2k tok · 1 turn · −3\.4k skel$/
-          );
+          .toHaveText(/^Candidate passed pnpm test$/);
         // Each review mounts Monaco, so the failed case gets its own scene.
         const failed = yield* HtmlScene.make(Observatory, {});
         failed
@@ -1320,6 +1341,7 @@ describe('Closed-loop harness', () => {
             })
           )
           .expectMount(editor)
+          .expectMount(FocusCurrent({}))
           .expect(Locator.and(badge('failed'), Locator.attr('open', '')))
           .toHaveText(/Verify failed · 2 turns[\s\S]*expected 2, got 3/);
         failed.expect(badge('verified')).toHaveCount(0);
@@ -1509,15 +1531,15 @@ describe('UX Craft, State Reliability & Demo Mode', () => {
         const play = yield* HtmlPlay.make(App, {});
         // Open FileViewer by clicking a file after loading demo workspace.
         const demoBtn = HtmlLocator.role('button', {
-          name: 'Load Interactive Demo',
+          name: 'Try sample comparison',
         });
         yield* play.click(demoBtn);
         yield* Effect.promise(() => new Promise(r => setTimeout(r, 15)));
-        yield* play.click(HtmlLocator.role('tab', { name: 'Workspace' }));
+        yield* play.click(HtmlLocator.role('button', { name: 'Task' }));
         const pkgBtn = HtmlLocator.role('button', { name: 'package.json' });
         yield* play.expect(pkgBtn).toExist();
         yield* play.click(pkgBtn);
-        const closeBtn = HtmlLocator.role('button', { name: 'Close file' });
+        const closeBtn = HtmlLocator.role('button', { name: 'Back to task' });
         yield* play.expect(closeBtn).toExist();
         // Focusing the Explorer filter input and pressing Escape must NOT close FileViewer.
         yield* play.focus(HtmlLocator.label('Filter files…'));
@@ -1595,17 +1617,21 @@ describe('UX Craft, State Reliability & Demo Mode', () => {
         scene
           .given(reviewModel)
           .expectMount(editor)
+          .expectMount(FocusCurrent({}))
           .expect(Locator.text('Combo ×0'))
           .toHaveCount(0);
         scene
           .expect(
             Locator.and(
               Locator.className('text-destructive'),
-              Locator.text('error', { exact: true })
+              Locator.text('Error', { exact: true })
             )
           )
           .toHaveCount(1);
-        scene.expect(Locator.text('Entropy · normal · z 0.12')).toHaveCount(1);
+        scene
+          .click('Details')
+          .expect(Locator.text('Line surprisal · z 0.12'))
+          .toHaveCount(1);
 
         scene.expect(Locator.text('Write failed for a.ts')).toHaveCount(1);
         const stepped = transition(
@@ -1628,6 +1654,7 @@ describe('UX Craft, State Reliability & Demo Mode', () => {
               dark: base.dark,
             })
           )
+          .expectMount(FocusCurrent({}))
           .expect(Locator.text('Write failed for a.ts'))
           .toHaveCount(0);
         const toggled = transition(stepped, M.ToggleDiff()).model;
@@ -1678,6 +1705,7 @@ describe('UX Craft, State Reliability & Demo Mode', () => {
         };
         const ws = yield* HtmlScene.make(Observatory, {});
         ws.given({ ...demoModel, view: 'workspace' })
+          .expectMount(FocusCurrent({}))
           .expect(Locator.attr('aria-checked', 'mixed'))
           .toHaveCount(1);
 

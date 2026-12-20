@@ -136,7 +136,7 @@ export function initialModel(): AppModel {
     preparingComparison: null,
     drawer: null,
     confirmation: null,
-    paneWidth: 0,
+    paneWidth: typeof window === 'undefined' ? 0 : window.innerWidth,
     savedDark: null,
     savedTheme: null,
     arenaComparePath: null,
@@ -321,6 +321,30 @@ export function taskAction(m: AppModel) {
   };
 }
 
+export function agentsReady(m: AppModel) {
+  const ready = (id: string) => !!agentConfig(m, id) && !!getProbe(m, id)?.ok;
+  if (m.taskMode !== 'compare') return ready(m.selectedAgentId);
+  return (
+    m.contestants.every(c => ready(c.acpAgentId)) &&
+    new Set(
+      m.contestants.map(c => JSON.stringify([c.acpAgentId, c.acpModelId]))
+    ).size === m.contestants.length
+  );
+}
+export function canRunTask(m: AppModel) {
+  return (
+    !!m.rootPath &&
+    m.view === 'workspace' &&
+    !m.activeFilePath &&
+    m.panel === 'compose' &&
+    !m.review &&
+    !m.loading &&
+    isIdle(m) &&
+    !!m.instructions.trim() &&
+    agentsReady(m) &&
+    (harnessArmed(m) || (!m.contextBusy && !m.contextPending))
+  );
+}
 export const isIdle = (m: AppModel) =>
   !m.runs.length &&
   !m.preparing &&
@@ -399,7 +423,8 @@ export function comparisonFiles(
   }
   return files.sort(
     (a, b) =>
-      groups.indexOf(a.kind) - groups.indexOf(b.kind) || ordinal(a.path, b.path)
+      groups.indexOf(a.kind) - groups.indexOf(b.kind) ||
+      ordinal(a.path.replaceAll('\\', '/'), b.path.replaceAll('\\', '/'))
   );
 }
 
