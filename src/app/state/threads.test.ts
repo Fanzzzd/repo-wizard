@@ -256,6 +256,150 @@ describe('Thread workbench', () => {
     const sample = demo('review');
     expect(step(sample, select(sample.threads[1].id)).review).toBeNull();
   });
+  it('blocks same-worktree sibling threads from overlapping reviews, live runs, or background auto-staging', () => {
+    const a = desktop();
+    const ready = step(
+      { ...a, reviewBusy: true },
+      M.ReviewReady({
+        review: { ...demo('review').review!, backupId: 'native-id' },
+      })
+    );
+    const sibling = step(
+      ready,
+      M.NewThread(),
+      instructions('try overlapping edit'),
+      M.SetField({
+        field: 'legacy',
+        value: '### File: index.ts\n```ts\n1\n```',
+      })
+    );
+    const siblingLegacy = { ...sibling, legacyClipboardEnabled: true };
+    for (const action of [
+      M.StartReviewFromMarkdown({
+        markdown: '### File: index.ts\n```ts\n1\n```',
+        sourceModel: 'Clipboard',
+      }),
+      M.StartReviewFromOps(),
+      M.RunAcpSingle(),
+      M.RunAcpDuel(),
+    ]) {
+      const blocked = transition(siblingLegacy, action);
+      expect(blocked.jobs).toEqual([]);
+      expect(blocked.toasts[0].title).toMatch(
+        /Finish the active review or edit run on this worktree first/
+      );
+    }
+
+    // Background single-agent edit finishing while a sibling holds a desktop review
+    // preserves rawMarkdown on the owning thread instead of staging a second backup.
+    const cleanA = desktop();
+    const aId = cleanA.activeThreadId!;
+    const bgRun = {
+      id: 'bg-desktop-edit',
+      target: 'single',
+      rootPath: root,
+      config: { id: 'a', name: 'A', command: 'acp', args: [] },
+      modelId: '',
+      prompt: 'change',
+      mode: 'edit' as const,
+      label: 'A',
+    };
+    const runningA = step(
+      { ...cleanA, runs: [bgRun], singleLabel: 'A' },
+      M.AcpChunk({ id: bgRun.id, frame: idle })
+    );
+    const siblingB = step(runningA, M.NewThread(), instructions('second edit'));
+    // While A has an active edit run, sibling B cannot start a review or harness run.
+    expect(transition(siblingB, M.RunAcpSingle()).jobs).toEqual([]);
+    const reviewingB = step(
+      { ...siblingB, reviewBusy: true },
+      M.ReviewReady({
+        review: { ...demo('review').review!, backupId: 'b-backup' },
+      })
+    );
+    const doneBg = transition(
+      reviewingB,
+      M.AcpDone({
+        id: bgRun.id,
+        frame: { ...idle, rawMarkdown: '### File: index.ts\n```ts\n2\n```' },
+        error: null,
+      })
+    );
+    expect(doneBg.jobs).toEqual([]);
+    expect(doneBg.toasts[0].title).toMatch(
+      /Finish the active review or edit run on this worktree first/
+    );
+    const resumedA = step(doneBg.model, select(aId));
+    expect(resumedA.review).toBeNull();
+    expect(resumedA.single.rawMarkdown).toContain('### File: index.ts');
+
+    // Prepared async prompt and background HarnessDone also refuse conflicting desktop mutations/backups.
+    const preparedBlocked = transition(
+      { ...siblingLegacy, preparing: 'single' },
+      M.Prepared({ action: 'single', prompt: 'p', time: 1 })
+    );
+    expect(preparedBlocked.jobs).toEqual([]);
+    expect(preparedBlocked.toasts[0].title).toMatch(
+      /Finish the active review or edit run on this worktree first/
+    );
+
+    const hRun = {
+      id: 'bg-harness',
+      target: 'single',
+      rootPath: root,
+      config: { id: 'a', name: 'A', command: 'acp', args: [] },
+      modelId: '',
+      prompt: 'fix',
+      mode: 'edit' as const,
+      label: 'A',
+      harness: {
+        verifyCmd: 'npm test',
+        maxTurns: 2,
+        settings: { respectGitignore: true, customIgnorePatterns: '' },
+      },
+    };
+    const runningH = step(
+      { ...cleanA, runs: [hRun], singleLabel: 'A' },
+      M.AcpChunk({ id: hRun.id, frame: idle })
+    );
+    const reviewingH = step(
+      { ...step(runningH, M.NewThread()), reviewBusy: true },
+      M.ReviewReady({
+        review: { ...demo('review').review!, backupId: 'h-backup' },
+      })
+    );
+    const doneH = transition(
+      reviewingH,
+      M.HarnessDone({
+        id: hRun.id,
+        frame: { ...idle, rawMarkdown: '### File: index.ts\n```ts\n3\n```' },
+        error: null,
+        result: {
+          success: true,
+          verified: true,
+          applyOk: true,
+          firstTryApplyOk: true,
+          turns: 1,
+          promptTokens: 10,
+          totalTokens: 20,
+          naiveFullTokens: 40,
+          skeletonTokensSaved: 20,
+          packMs: 5,
+          verifyMs: 20,
+          wallMs: 100,
+          verifyCmd: 'npm test',
+          verifyOutput: 'ok',
+          finalMarkdown: '### File: index.ts\n```ts\n3\n```',
+          operations: [],
+          error: null,
+        },
+      })
+    );
+    expect(doneH.jobs).toEqual([]);
+    expect(doneH.toasts[0].title).toMatch(
+      /Finish the active review on this worktree before staging this candidate/
+    );
+  });
   it('retires a review cleanly and records only the applied files on the completed round', () => {
     const sample = demo('review');
     const close = (m: AppModel) =>

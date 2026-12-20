@@ -32,6 +32,7 @@ import {
 import * as acp from './acp';
 import * as cmd from './commands';
 import * as review from './review';
+import { siblingWorktreeContention } from './threads';
 import type { Transition } from './AppStore';
 
 export const DEFAULT_MAX_TURNS = 2;
@@ -238,6 +239,10 @@ export function updateTurn(t: Transition, msg: AppMessage, confirmed = false) {
         patch({ view: 'review' });
         return fail('Finish the current review first.');
       }
+      if (live && siblingWorktreeContention(m, rootPath))
+        return fail(
+          'Finish the active review or edit run on this worktree first.'
+        );
       if (live && !m.instructions.trim()) {
         patch({ view: 'workspace', panel: 'compose' });
         return fail('Add task instructions or choose a template first.');
@@ -328,6 +333,18 @@ export function updateTurn(t: Transition, msg: AppMessage, confirmed = false) {
           ].slice(0, m.promptHistoryLimit),
         });
       if (msg.action === 'copy') return send(M.CopyText({ text: msg.prompt }));
+      if (
+        (msg.action === 'single' ||
+          msg.action === 'duel' ||
+          msg.action === 'harness') &&
+        siblingWorktreeContention(m, rootPath)
+      ) {
+        patch({ preparingComparison: null });
+        return notice(
+          'Finish the active review or edit run on this worktree first.',
+          'warning'
+        );
+      }
       sound('cast');
       const duel = msg.action === 'duel',
         closedLoop = msg.action === 'harness';
@@ -484,6 +501,23 @@ export function updateTurn(t: Transition, msg: AppMessage, confirmed = false) {
         run.harness!.verifyCmd,
         progress.diagnostic
       );
+      if (
+        siblingWorktreeContention(t.model, run.rootPath, t.model.activeThreadId)
+      ) {
+        patch({
+          harness: {
+            ...progress,
+            stage: 'done',
+            turn: r.turns,
+            verified: r.verified,
+          },
+          pendingVerification: summary,
+        });
+        return notice(
+          'Finish the active review on this worktree before staging this candidate.',
+          'warning'
+        );
+      }
       patch({
         harness: {
           ...progress,

@@ -9,6 +9,7 @@ import {
   projectPath,
   restoreThreads,
   rightDrawer,
+  siblingWorktreeContention,
   syncThread,
   updateThreads,
   wideDiff,
@@ -1304,6 +1305,10 @@ function update(t: Transition, msg: AppMessage, confirmed = false): void {
         return warn('A repository is loading.');
       if (!isIdle(m) || session)
         return warn('Finish the current turn or review first.');
+      if (siblingWorktreeContention(m, rootPath))
+        return warn(
+          'Finish the active review or edit run on this worktree first.'
+        );
       const items = mergedOperations(m);
       if (!response) {
         if (!m.submittedComparison || !items.length)

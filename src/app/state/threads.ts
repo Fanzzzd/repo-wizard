@@ -38,6 +38,20 @@ export const hasPendingSessions = (m: AppModel) =>
       s.runs.length ||
       s.submittedComparison?.slots.some(c => c.isAnalyzing)
   );
+export const siblingWorktreeContention = (
+  m: AppModel,
+  worktreePath: string,
+  excludeThreadId: string | null | undefined = m.activeThreadId
+) =>
+  !isDemoPath(worktreePath) &&
+  m.threads.some(
+    s =>
+      s.id !== excludeThreadId &&
+      s.worktreePath === worktreePath &&
+      (!!s.review ||
+        s.reviewBusy ||
+        s.runs.some(r => !!r.harness || r.mode === 'edit'))
+  );
 export const projectPath = (m: AppModel) => m.projectRoot || m.rootPath;
 export function localTree(
   path: string,

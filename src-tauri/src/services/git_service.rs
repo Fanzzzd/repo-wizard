@@ -527,7 +527,8 @@ async fn remove_worktree_with_root(
         bail!("Refusing to remove a directory that replaced a missing worktree");
     }
 
-    // Git's own removal check can miss untracked files when status.showUntrackedFiles=no.
+    // Git's own removal check can miss untracked files when status.showUntrackedFiles=no
+    // and treats .gitignore-matched files (e.g. .env, local DBs) as disposable without --force.
     if !force && !entry.prunable && !entry.is_locked {
         let status = run_git_command(
             Path::new(&entry.path),
@@ -535,13 +536,14 @@ async fn remove_worktree_with_root(
                 "status",
                 "--porcelain",
                 "--untracked-files=normal",
+                "--ignored=traditional",
                 "--ignore-submodules=none",
             ],
             MAX_METADATA_OUTPUT_BYTES,
         )
         .await?;
         if !status.is_empty() {
-            bail!("Worktree has uncommitted changes. Commit or stash them, or explicitly confirm force removal to discard them.");
+            bail!("Worktree has uncommitted changes or ignored files. Commit, stash, or move them, or explicitly confirm force removal to discard them.");
         }
     }
 
@@ -800,6 +802,39 @@ mod tests {
             .unwrap_err();
         assert!(err.to_string().contains("uncommitted changes"));
         assert_eq!(fs::read_to_string(path.join("untracked"))?, "keep");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn remove_worktree_protects_gitignored_untracked_files() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let (repo, managed) = worktree_fixture(dir.path()).await?;
+        fs::write(repo.join(".gitignore"), ".env\n.local/\n")?;
+        run_git_command(&repo, &["add", ".gitignore"], MAX_METADATA_OUTPUT_BYTES).await?;
+        run_git_command(
+            &repo,
+            &["commit", "-m", "ignore local secrets"],
+            MAX_METADATA_OUTPUT_BYTES,
+        )
+        .await?;
+        let linked = create_worktree_with_root(&repo, "secrets", None, &managed).await?;
+        let path = Path::new(&linked.path);
+        fs::write(path.join(".env"), "API_KEY=secret\n")?;
+        fs::create_dir_all(path.join(".local"))?;
+        fs::write(path.join(".local/db.sqlite"), "sqlite")?;
+
+        let err = remove_worktree_with_root(&repo, path, false, &managed)
+            .await
+            .unwrap_err();
+        assert!(
+            err.to_string().contains("uncommitted changes") && err.to_string().contains("force")
+        );
+        assert_eq!(fs::read_to_string(path.join(".env"))?, "API_KEY=secret\n");
+        assert_eq!(fs::read_to_string(path.join(".local/db.sqlite"))?, "sqlite");
+
+        remove_worktree_with_root(&repo, path, true, &managed).await?;
+        assert!(!path.exists());
+        assert_eq!(list_worktrees_with_root(&repo, &managed).await?.len(), 1);
         Ok(())
     }
 
