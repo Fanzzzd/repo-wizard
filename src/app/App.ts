@@ -49,7 +49,7 @@ const shortcut = (key: string, message: typeof M.Type) => ({
   mod: true,
   whileTyping: true,
 });
-export function shortcuts(m: AppModel) {
+function shortcuts(m: AppModel) {
   const inside = { whileTyping: true, whileModal: true };
   const escape = m.confirmation
     ? M.CancelConfirmation()

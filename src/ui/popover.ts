@@ -4,7 +4,7 @@ import type { Popover } from 'effect/ui/kit';
 import { cn } from '#lib/cn';
 
 /** What a `Popover`'s `view` closure receives. */
-export type PopoverParts = Component.Headless.Parts<typeof Popover>;
+type PopoverParts = Component.Headless.Parts<typeof Popover>;
 
 interface ClassOption {
   readonly class?: string | undefined;
@@ -16,7 +16,7 @@ const sizes = {
   auto: 'w-auto',
 } as const;
 
-export type PopoverSize = keyof typeof sizes;
+type PopoverSize = keyof typeof sizes;
 
 /** The box the kit places next to the trigger. The popover's `sideOffset` is its padding. */
 export const PopoverPositioner = <Msg>(
@@ -43,73 +43,4 @@ export const PopoverPopup = <Msg>(
         options.class
       )
     )
-  );
-
-/** A small diamond on the popup's edge. The kit points it at the trigger: leave room with `sideOffset: 12`. */
-export const PopoverArrow = <Msg>(
-  h: Html.H<Msg>,
-  popover: PopoverParts,
-  options: ClassOption = {}
-) =>
-  popover.arrow(
-    h.div.class(
-      cn(
-        'size-[10px] rotate-45 bg-popover',
-        'data-[side=bottom]:-top-[5.5px] data-[side=bottom]:border-t data-[side=bottom]:border-l',
-        'data-[side=top]:-bottom-[5.5px] data-[side=top]:border-r data-[side=top]:border-b',
-        'data-[side=right]:-left-[5.5px] data-[side=right]:border-b data-[side=right]:border-l',
-        'data-[side=left]:-right-[5.5px] data-[side=left]:border-t data-[side=left]:border-r',
-        options.class
-      )
-    )
-  );
-
-/**
- * Around content that changes with the trigger, in a popover with several triggers:
- * the content of the last trigger fades out as the new one fades in.
- */
-export const PopoverViewport = <Msg>(
-  h: Html.H<Msg>,
-  popover: PopoverParts,
-  options: ClassOption = {}
-) =>
-  popover.viewport(
-    h.div.class(
-      cn(
-        'relative',
-        '[&>[data-current]]:flex [&>[data-current]]:flex-col [&>[data-current]]:gap-2',
-        '[&>[data-previous]]:flex [&>[data-previous]]:flex-col [&>[data-previous]]:gap-2',
-        '[&>[data-current]]:transition-opacity [&>[data-current]]:duration-200',
-        '[&>[data-previous]]:transition-opacity [&>[data-previous]]:duration-200',
-        '[&>[data-current][data-starting-style]]:opacity-0 [&>[data-previous][data-ending-style]]:opacity-0',
-        options.class
-      )
-    )
-  );
-
-export const PopoverTitle = <Msg>(
-  h: Html.H<Msg>,
-  popover: PopoverParts,
-  options: ClassOption = {}
-) =>
-  popover.title(
-    h.h2.class(
-      cn('m-0 border-0 p-0 text-sm leading-snug font-semibold', options.class)
-    )
-  );
-
-export const PopoverDescription = <Msg>(
-  h: Html.H<Msg>,
-  popover: PopoverParts,
-  options: ClassOption = {}
-) =>
-  popover.description(
-    h.p.class(
-      cn('m-0 text-[13px] leading-normal text-muted-foreground', options.class)
-    )
-  );
-
-export const PopoverFooter = <Msg>(h: Html.H<Msg>, options: ClassOption = {}) =>
-  h.div.class(
-    cn('mt-1 flex flex-wrap items-center justify-end gap-2', options.class)
   );

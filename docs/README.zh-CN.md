@@ -15,7 +15,7 @@ Repo Wizard 是一款能同时处理多个任务的桌面编程工作台。比�
 
 [下载 macOS、Windows 或 Linux 桌面版](https://github.com/Fanzzzd/repo-wizard/releases)。截图来自当前源码。如果发布版还没有你想用的功能，可以[从源码构建](CONTRIBUTING.zh-CN.md#本地开发)。
 
-![左侧列出 outbox 的三个任务，中间是 webhook 修复的第一轮任务说明、两份方案和 src/deliver.js 源码，右侧按 token 数列出三个已选文件。](assets/workspace.png)
+![左侧列出 outbox 的两个活跃任务、一个已完成任务和一个已收起的任务，中间是 webhook 修复的第一轮任务说明、两份方案和 src/deliver.js 源码，右侧按 token 数列出三个已选文件。](assets/workspace.png)
 
 ## 并行处理多个任务
 
@@ -24,6 +24,10 @@ Repo Wizard 是一款能同时处理多个任务的桌面编程工作台。比�
 - **右侧 · Files**　点文件名在 Monaco 中预览源码，勾选后可用 **Full** 发送全文，或用 **Outline** 只发大纲。文件树有 89 种文件和目录图标。**Selected files** 可按预估 token 数或文件名排序，**Related files** 可查导入关系、调用方和依赖图。并排看差异时，右栏自动收起，点顶栏的 **Files** 即可重新打开。
 
 点 **Auto-select** 可以根据任务说明查找相关文件。**Signals** 会结合依赖关系和可用的 Git 历史推荐任务。在 **Meta prompts** 中可以加入通用规则或 Git 差异。
+
+点 **Working** 可以查看正在运行的任务。**Active** 列表里，**2 diff** 表示有两个文件需要比较，**3 pending** 表示还有三处改动等你在 **Review** 中确认。后台任务完成或失败后，标题会加粗，打开任务后恢复正常。
+
+任务显示 **Done** 后，点对勾即可把它收进 **Settled**。点 **···** 可以置顶（**Pin**）、标为未读（**Mark thread unread**）或归档（**Archive**）。收起和归档都会保留工作树。开始新一轮时，任务会自动回到 **Active**。
 
 切回任务时，工作台会恢复任务说明、正在看的文件和已选的补丁。桌面端切换工作树前，请先结束当前审查。删除托管工作树里的最后一个任务时，选 **Keep files on disk** 可以保留工作目录。**Remove worktree** 会移除目录、保留分支。**Force remove** 会丢弃未提交的文件。
 

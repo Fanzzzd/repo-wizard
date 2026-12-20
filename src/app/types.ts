@@ -59,7 +59,6 @@ const Modal = S.Literals([
   'context',
 ]);
 const TaskMode = S.Literals(['clipboard', 'compare', 'single', 'ask']);
-export type TaskMode = typeof TaskMode.Type;
 const EditTaskMode = S.Literals(['compare', 'single']);
 const Mode = S.Literals(['edit', 'qa']);
 const Format = S.Literals(['whole', 'diff', 'unified']);
@@ -196,7 +195,7 @@ export const PromptInput = S.Struct({
   terminalOutput: str,
 });
 // Closed-loop runs carry their verify settings; plain ACP runs omit them.
-export const HarnessSpec = S.Struct({
+const HarnessSpec = S.Struct({
   verifyCmd: str,
   maxTurns: num,
   settings: Ignore,
@@ -252,7 +251,7 @@ export const Run = S.Struct({
   harness: S.optionalKey(HarnessSpec),
 });
 export type Run = typeof Run.Type;
-export const Frame = S.Struct({
+const Frame = S.Struct({
   rawMarkdown: str,
   thought: str,
   elapsed: num,
@@ -261,7 +260,7 @@ export const Frame = S.Struct({
 export const slots = ['A', 'B', 'C', 'D'] as const;
 const Slot = S.Literals(slots);
 export type Slot = typeof Slot.Type;
-export const ArenaContestant = S.Struct({
+const ArenaContestant = S.Struct({
   ...Frame.fields,
   id: Slot,
   slot: Slot,
@@ -310,12 +309,7 @@ export const ReviewSession = S.Struct({
 export type ReviewSessionState = typeof ReviewSession.Type;
 const Pair = S.Tuple([str, str]);
 export type { WorktreeInfo } from '../types';
-export const Worktree = dto<WorktreeInfo>(
-  'path',
-  'branch',
-  'isManaged',
-  'isMain'
-);
+const Worktree = dto<WorktreeInfo>('path', 'branch', 'isManaged', 'isMain');
 const Status = dto<GitStatus>('hasStagedChanges', 'hasUnstagedChanges');
 export type ThreadStatus = 'working' | 'review' | 'failed' | 'done' | 'idle';
 const ThreadFilterMode = S.Literals([

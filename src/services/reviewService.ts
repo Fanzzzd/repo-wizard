@@ -112,20 +112,6 @@ export async function startReviewFromOperations(
   }
 }
 
-export async function processAndStartReview(
-  markdown: string,
-  rootPath: string
-) {
-  const parsedOperations = await tauriApi.parseChangesFromMarkdown(
-    markdown,
-    rootPath
-  );
-  return startReviewFromOperations(
-    parsedOperations.map(operation => ({ operation })),
-    rootPath
-  );
-}
-
 export async function applyChange(change: ReviewChange, rootPath: string) {
   const getAbsPath = (p: string) => `${rootPath}/${p}`;
   const { operation } = change;

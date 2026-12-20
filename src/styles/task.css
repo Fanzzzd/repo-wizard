@@ -1,5 +1,4 @@
 :root {
-  --rail: clamp(254px, 22vw, 318px);
   --surface-shadow: 0 1px 2px #14102f10, 0 2px 5px #18133906;
   --tint: color-mix(in srgb, var(--brand) 5%, var(--card));
 }
@@ -33,11 +32,12 @@
 .rw-top {
   background: var(--card);
   border-bottom: 1px solid var(--border);
-  padding: 0 14px;
+  padding-inline: 12px;
+  --control-size: 30px;
   gap: 5px;
 }
 .rw-identity {
-  margin-right: 16px;
+  margin-right: 6px;
 }
 .rw-product {
   font-size: 16px;
@@ -65,6 +65,7 @@
   color: var(--muted-foreground);
 }
 .rw-top nav {
+  justify-content: center;
   flex: 1;
   gap: 2px;
 }
@@ -121,8 +122,7 @@
   color: var(--muted-foreground);
 }
 .rw-actions,
-.rw-rules,
-.rw-verify {
+.rw-rules {
   flex-wrap: wrap;
 }
 .rw-start {
@@ -259,9 +259,15 @@
 .rw-side-head,
 .rw-file-toolbar {
   flex: none;
-  height: 46px;
-  padding-inline: 16px 10px;
   font-size: 13px;
+}
+.rw-side-head {
+  height: 50px;
+  padding-inline: 14px 10px;
+  gap: 6px;
+}
+.rw-file-toolbar {
+  padding-inline: 16px 10px;
 }
 .rw-side-head > svg {
   color: var(--brand);
@@ -308,7 +314,6 @@
   background: var(--card);
   border: 1px solid var(--border);
   border-radius: 7px;
-  box-shadow: var(--surface-shadow);
   color: var(--muted-foreground);
 }
 .rw-filter .rw-field {
@@ -392,8 +397,7 @@
   color: var(--brand);
 }
 .rw-empty-tree,
-.rw-picked p,
-.rw-viewer-loading {
+.rw-picked p {
   padding: 12px;
   color: var(--muted-foreground);
   font-size: 13px;
@@ -448,17 +452,17 @@
 .rw-status {
   font-size: 12px;
   color: var(--muted-foreground);
-  height: 34px;
-  padding-inline: 16px;
   justify-content: space-between;
 }
 .rw-status {
+  padding-inline: 16px;
   height: 38px;
   flex: none;
   gap: 14px;
   border-top: 1px solid var(--border);
 }
 .rw-related {
+  justify-content: space-between;
   height: 38px;
   border-top: 1px solid var(--border);
   padding-inline: 10px;
@@ -640,11 +644,11 @@
   font-size: 13px;
 }
 .rw-agent-config {
-  gap: 6px;
+  gap: 5px;
 }
 .rw-verify-cmd {
   flex: 1;
-  min-width: 120px;
+  min-width: 0;
   font: 13px/20px var(--font-mono);
   padding: 6px 8px;
   border: 1px solid var(--input);
@@ -681,9 +685,6 @@
   .rw-sample span {
     display: none;
   }
-  .rw-identity {
-    margin-right: 4px;
-  }
 }
 @media (max-width: 959px) {
   .rw-start-inner {
@@ -705,7 +706,6 @@
 }
 @media (max-width: 759px) {
   .rw-top {
-    padding: 0 6px;
     gap: 2px;
   }
   .rw-top nav button svg,
@@ -716,17 +716,8 @@
   .rw-repository {
     max-width: 14vw;
   }
-  .rw-identity {
-    gap: 4px;
-  }
-  .rw-top nav {
-    justify-content: center;
-  }
   .rw-top nav .rw-select {
     max-width: 130px;
-  }
-  .rw-top nav button {
-    font-size: 12px;
   }
   .rw-sample {
     font-size: 10px;
@@ -744,9 +735,6 @@
   }
   .rw-file-toolbar button {
     font-size: 11px;
-  }
-  .rw-top {
-    --control-size: 30px;
   }
 }
 @media (max-width: 479px) {
@@ -806,25 +794,10 @@
 .rw-signal-meter span {
   border-radius: 4px;
 }
-.rw-signal-list {
-  background: var(--background);
-  padding: 16px;
-}
-.rw-signal {
-  background: var(--card);
-  border: 1px solid var(--border);
-  border-radius: 10px;
-  padding: 16px 20px;
-  box-shadow: var(--surface-shadow);
-  margin-bottom: 12px;
-}
 .rw-signal button:not(h3 button) {
   color: var(--brand);
   background: var(--tint);
   border-color: transparent;
-}
-.rw-related {
-  justify-content: space-between;
 }
 .rw-response .rw-line {
   gap: 2px;
@@ -883,9 +856,6 @@
 .rw-context .rw-line .rw-select {
   min-width: 86px;
 }
-.rw-verify-cmd {
-  min-width: 0;
-}
 .rw-verify {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr);
@@ -900,38 +870,6 @@
   grid-column: 2;
   justify-self: end;
 }
-.rw-sample-agents {
-  display: grid;
-  gap: 8px;
-  min-width: 0;
-  margin-top: 4px;
-}
-.rw-sample-slots {
-  overflow: hidden;
-  background: var(--background);
-  border: 1px solid var(--border);
-  box-shadow: none;
-  border-radius: 8px;
-}
-.rw-sample-slot,
-.rw-sample-verify {
-  display: flex;
-  align-items: center;
-  gap: 9px;
-  padding: 10px 12px;
-}
-.rw-sample-slot + .rw-sample-slot {
-  border-top: 1px solid var(--border);
-}
-.rw-sample-slot small {
-  white-space: nowrap;
-}
-.rw-sample-slot .rw-source-mark {
-  height: 22px;
-  width: 22px;
-  background: var(--source);
-  color: var(--brand-foreground);
-}
 .rw-insertions,
 .rw-deletions {
   font: 600 12px/18px var(--font-mono);
@@ -941,19 +879,6 @@
 }
 .rw-deletions {
   color: var(--destructive);
-}
-.rw-sample-verify {
-  align-items: start;
-  background: var(--tint);
-  border-radius: 8px;
-}
-.rw-sample-verify svg {
-  color: var(--brand);
-  margin-top: 2px;
-}
-.rw-sample-verify p {
-  font-size: 12px;
-  color: var(--text-secondary);
 }
 .rw-agents > .rw-line button {
   --control-size: 26px;
@@ -975,9 +900,4 @@
 }
 .rw-legacy-settings small {
   display: block;
-}
-@media (max-height: 760px) {
-  .rw-sample-slot {
-    padding-block: 8px;
-  }
 }

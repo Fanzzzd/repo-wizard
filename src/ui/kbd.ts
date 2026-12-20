@@ -11,10 +11,10 @@ const sizes = {
   lg: 'h-6 min-w-6 px-1.5 text-xs',
 } as const;
 
-export type KbdSize = keyof typeof sizes;
+type KbdSize = keyof typeof sizes;
 
 /** A key's classes, for an element that should look like one. */
-export const kbdVariants = (
+const kbdVariants = (
   options: {
     readonly size?: KbdSize | undefined;
     readonly class?: string | undefined;
@@ -29,16 +29,3 @@ export const Kbd = <Msg>(
     readonly class?: string | undefined;
   } = {}
 ) => h.kbd.class(kbdVariants(options));
-
-/** Keys pressed together, drawn side by side: `KbdGroup(h, ["⌘", "K"])`. */
-export const KbdGroup = <Msg>(
-  h: Html.H<Msg>,
-  keys: ReadonlyArray<string>,
-  options: {
-    readonly size?: KbdSize | undefined;
-    readonly class?: string | undefined;
-  } = {}
-) =>
-  h.span
-    .class(cn('inline-flex items-center gap-1', options.class))
-    .children(...keys.map(key => Kbd(h, { size: options.size }).children(key)));

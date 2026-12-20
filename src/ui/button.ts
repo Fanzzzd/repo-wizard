@@ -36,7 +36,7 @@ const sizes = {
 } as const;
 
 export type ButtonVariant = keyof typeof variants;
-export type ButtonSize = keyof typeof sizes;
+type ButtonSize = keyof typeof sizes;
 
 /** The button's classes, for an element that should look like one: a link, a kit trigger. */
 export const buttonVariants = (

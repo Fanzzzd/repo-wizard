@@ -2,7 +2,7 @@ import type { Html } from 'effect/ui/html';
 import type { IconNode } from 'lucide';
 import { cn } from '#lib/cn';
 
-export interface IconOptions {
+interface IconOptions {
   readonly size?: number | undefined;
   readonly strokeWidth?: number | undefined;
   readonly class?: string | undefined;

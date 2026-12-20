@@ -289,7 +289,7 @@ export const proposal = (op: ChangeOperation) =>
     : op.type === 'move'
       ? 'MOVE ' + op.fromPath + ' TO ' + op.toPath
       : op.content;
-export const variant = (op: ChangeOperation) =>
+const variant = (op: ChangeOperation) =>
   op.type === 'delete'
     ? 'delete'
     : op.type === 'move'
@@ -297,9 +297,6 @@ export const variant = (op: ChangeOperation) =>
       : op.matchInfo?.canonicalHash
         ? 'hash:' + op.matchInfo.canonicalHash
         : 'content:' + op.content;
-export function operationFor(c: ArenaContestantState, path: string) {
-  return c.analysis?.operations.find(op => getOperationTargetPath(op) === path);
-}
 export function computeFileConsensus(rows: AppModel['contestants']) {
   // A contestant gets at most one vote per file, even if the reply repeats an operation.
   const votes = new Map<string, Map<string, string>>();
@@ -371,7 +368,7 @@ export function taskAction(m: AppModel) {
   };
 }
 
-export function agentsReady(m: AppModel) {
+function agentsReady(m: AppModel) {
   const ready = (id: string) => !!agentConfig(m, id) && !!getProbe(m, id)?.ok;
   if (m.taskMode !== 'compare') return ready(m.selectedAgentId);
   return (
@@ -401,9 +398,9 @@ export const isIdle = (m: AppModel) =>
   !m.reviewBusy &&
   !m.submittedComparison?.slots.some(c => c.isAnalyzing || c.isStreaming);
 
-export const ordinal = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
+const ordinal = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
 
-export function sameOperation(a: ChangeOperation, b: ChangeOperation) {
+function sameOperation(a: ChangeOperation, b: ChangeOperation) {
   if (
     a.type !== b.type ||
     getOperationTargetPath(a) !== getOperationTargetPath(b)
@@ -424,7 +421,7 @@ export function sameOperation(a: ChangeOperation, b: ChangeOperation) {
       return b.type === 'modify' && a.isNewFile === b.isNewFile;
   }
 }
-export const identical = (a: ChangeOperation, b: ChangeOperation) =>
+const identical = (a: ChangeOperation, b: ChangeOperation) =>
   sameOperation(a, b) && proposal(a) === proposal(b);
 
 const groups = ['different', 'normalized', 'single', 'identical'] as const;

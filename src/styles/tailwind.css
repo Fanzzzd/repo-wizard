@@ -59,17 +59,6 @@
   --shadow-float: var(--shadow-float);
 }
 
-@theme {
-  --animate-indeterminate: indeterminate 1.4s ease-in-out infinite;
-  @keyframes indeterminate {
-    from {
-      transform: translateX(-100%);
-    }
-    to {
-      transform: translateX(350%);
-    }
-  }
-}
 @layer base {
   * {
     border-color: var(--border);

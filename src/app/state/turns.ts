@@ -35,8 +35,8 @@ import * as review from './review';
 import { siblingWorktreeContention } from './threads';
 import type { Transition } from './AppStore';
 
-export const DEFAULT_MAX_TURNS = 2;
-export const verifyCommand = (m: AppModel) => (m.verifyCmd ?? '').trim();
+const DEFAULT_MAX_TURNS = 2;
+const verifyCommand = (m: AppModel) => (m.verifyCmd ?? '').trim();
 export const autoVerifyOn = (m: AppModel) => m.autoVerify ?? true;
 export const maxTurnsOf = (m: AppModel) => m.maxTurns ?? DEFAULT_MAX_TURNS;
 export { harnessArmed } from './domain';
@@ -44,7 +44,7 @@ export { harnessArmed } from './domain';
 const COMPACT_LINES = 40,
   COMPACT_CHARS = 2400;
 /** Keep the tail of the verify log, where test runners print failures. */
-export function compactVerifyOutput(raw: string | null | undefined) {
+function compactVerifyOutput(raw: string | null | undefined) {
   const text = (raw ?? '').replace(/\x1b\[[0-9;]*m/g, '').trimEnd();
   const tail = text.split('\n').slice(-COMPACT_LINES).join('\n');
   return tail.length > COMPACT_CHARS ? '…' + tail.slice(-COMPACT_CHARS) : tail;

@@ -26,7 +26,7 @@ import type {
 import { estimateTokens } from './token_estimator';
 import { localTree, makeThread, snapshot } from '../app/state/threads';
 import { DEMO_ROOT } from './demo_sentinel';
-export { DEMO_ROOT, isDemoPath } from './demo_sentinel';
+export { DEMO_ROOT } from './demo_sentinel';
 
 const taskText =
   'Retry a webhook once on 504. Reuse the idempotency key on retries and queue redelivery. Keep 503 handling. Add a test.';
@@ -406,7 +406,7 @@ function comparePath(path: string) {
   const resolved = aliases.get(path) ?? path;
   return targets.includes(resolved) ? resolved : deliver;
 }
-export interface DemoUrlOverrides {
+interface DemoUrlOverrides {
   demo: boolean;
   view?: ViewMode;
   theme?: ThemeName;

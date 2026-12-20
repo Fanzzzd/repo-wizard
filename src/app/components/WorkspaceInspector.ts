@@ -73,7 +73,6 @@ function context(h: H, m: AppModel) {
     totalTokens: tokens,
     budgetLimit: max,
     uShapedOrdering: m.uShapedOrdering,
-    arcaneQuips: false,
   });
 
   const count = m.selectedFilePaths.length;
@@ -106,9 +105,9 @@ function context(h: H, m: AppModel) {
               h,
               'Token budget',
               String(max),
-              CONTEXT_BUDGET_PRESETS.map(p => ({
-                id: String(p.limit),
-                name: fmt(p.limit),
+              CONTEXT_BUDGET_PRESETS.map(limit => ({
+                id: String(limit),
+                name: fmt(limit),
               })),
               v => M.SetBudget({ value: Number(v) })
             )
@@ -319,7 +318,7 @@ export function ContextOptions(h: H, m: AppModel) {
       )
   );
 }
-export function TaskSpec(h: H, m: AppModel) {
+function TaskSpec(h: H, m: AppModel) {
   const armed = harnessArmed(m),
     busy = !isIdle(m),
     sample = isDemoPath(m.rootPath),

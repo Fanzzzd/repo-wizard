@@ -1,14 +1,14 @@
 import { estimateTokens } from './token_estimator';
 import { getLockfileRoast } from './wizard_lore';
 
-export interface PromptContextFile {
+interface PromptContextFile {
   path: string;
   content: string;
   isSkeleton?: boolean;
   tokens?: number;
 }
 
-export interface ContextDiagnostic {
+interface ContextDiagnostic {
   id: string;
   severity: 'info' | 'warn' | 'roast';
   message: string;
@@ -17,7 +17,7 @@ export interface ContextDiagnostic {
   targetPaths?: string[];
 }
 
-export interface PromptQualityReport {
+interface PromptQualityReport {
   score: number;
   diagnostics: ContextDiagnostic[];
   isOptimalOrder: boolean;
@@ -28,7 +28,7 @@ export interface PromptQualityReport {
 const LOCKFILE_RE =
   /(^|\/)(pnpm-lock\.yaml|package-lock\.json|yarn\.lock|Cargo\.lock|poetry\.lock|uv\.lock|go\.sum)$|\.min\.(js|css)$|\.map$/i;
 
-export function isLockfileOrBundle(path: string): boolean {
+function isLockfileOrBundle(path: string): boolean {
   return LOCKFILE_RE.test(path);
 }
 
@@ -72,16 +72,9 @@ export function analyzePromptContext(params: {
   totalTokens: number;
   budgetLimit: number;
   uShapedOrdering: boolean;
-  arcaneQuips: boolean;
 }): PromptQualityReport {
-  const {
-    files,
-    instructions,
-    totalTokens,
-    budgetLimit,
-    uShapedOrdering,
-    arcaneQuips,
-  } = params;
+  const { files, instructions, totalTokens, budgetLimit, uShapedOrdering } =
+    params;
 
   let score = 100;
   const diagnostics: ContextDiagnostic[] = [];
@@ -96,8 +89,7 @@ export function analyzePromptContext(params: {
       id: 'lockfiles',
       severity: 'roast',
       message: getLockfileRoast(
-        lockfilePaths[0].split('/').pop() || lockfilePaths[0],
-        arcaneQuips
+        lockfilePaths[0].split('/').pop() || lockfilePaths[0]
       ),
       actionLabel: `Remove ${lockfilePaths.length} files from context`,
       actionType: 'remove-lockfiles',
@@ -162,7 +154,7 @@ export function analyzePromptContext(params: {
   };
 }
 
-export interface EditFormatAdvice {
+interface EditFormatAdvice {
   recommended: 'whole' | 'diff' | 'unified';
   reason: string;
   maxLoc: number;

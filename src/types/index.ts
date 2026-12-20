@@ -11,9 +11,9 @@ export interface FileNode {
 }
 
 export type ComposerMode = 'edit' | 'qa';
-export type PromptMode = 'universal' | 'edit' | 'qa';
+type PromptMode = 'universal' | 'edit' | 'qa';
 export type EditFormat = 'diff' | 'whole' | 'unified';
-export type ReviewStatus = 'pending' | 'applied' | 'error' | 'identical';
+type ReviewStatus = 'pending' | 'applied' | 'error' | 'identical';
 
 export type MatchStrategy =
   | 'exact'
@@ -23,15 +23,15 @@ export type MatchStrategy =
   | 'rewrite'
   | 'new_file';
 
-export type CurseLevel = 'calm' | 'mild' | 'arcane' | 'cursed';
+type CurseLevel = 'calm' | 'mild' | 'arcane' | 'cursed';
 
-export interface SuspiciousLine {
+interface SuspiciousLine {
   lineNumber: number;
   preview: string;
   bits: number;
 }
 
-export interface EntropyTelemetry {
+interface EntropyTelemetry {
   meanBits: number;
   baselineBits: number;
   zScore: number;
@@ -97,20 +97,6 @@ export interface ArenaAnalysis {
   errors: string[];
 }
 
-export interface ArenaContestant {
-  id: string;
-  name: string;
-  color: 'indigo' | 'emerald' | 'amber' | 'rose';
-  rawMarkdown: string;
-  analysis: ArenaAnalysis | null;
-  isAnalyzing: boolean;
-  error: string | null;
-  acpAgentId?: string;
-  acpModelId?: string;
-  isStreaming?: boolean;
-  streamStatus?: string | null;
-}
-
 export interface SummonedFile {
   path: string;
   relativePath: string;
@@ -151,7 +137,7 @@ export interface ConstellationNode {
   archetype: string;
 }
 
-export interface ConstellationEdge {
+interface ConstellationEdge {
   source: string;
   target: string;
   weight: number;
@@ -170,7 +156,7 @@ export interface RepoConstellation {
   hermitCount: number;
 }
 
-export interface EvoRecordSummary {
+interface EvoRecordSummary {
   id: string;
   kind: string;
   title: string;
@@ -205,7 +191,7 @@ export interface AcpDiscoveredAgent {
   note: string;
 }
 
-export interface AcpModelOption {
+interface AcpModelOption {
   id: string;
   name: string;
 }
@@ -227,9 +213,9 @@ export type AcpStreamEvent =
   | { type: 'done'; data: { stopReason: string; fullText: string } }
   | { type: 'error'; data: string };
 
-export type HarnessPackMode = 'autoCast' | 'naiveFull';
+type HarnessPackMode = 'autoCast' | 'naiveFull';
 
-export interface HarnessFileInfo {
+interface HarnessFileInfo {
   path: string;
   mode: 'full' | 'skeleton';
   tokens: number;
@@ -310,7 +296,7 @@ export interface FileHotspot {
   dangerScore: number;
 }
 
-export interface CoChangePair {
+interface CoChangePair {
   fileA: string;
   fileB: string;
   coCommits: number;
@@ -325,8 +311,8 @@ export interface RepoArchaeology {
   forgottenTombs: FileHotspot[];
 }
 
-export type PromptType = 'meta' | 'magic';
-export type MagicPromptType = 'file-tree' | 'git-diff' | 'terminal-command';
+type PromptType = 'meta' | 'magic';
+type MagicPromptType = 'file-tree' | 'git-diff' | 'terminal-command';
 
 export interface FileTreeConfig {
   scope: 'all' | 'selected';
@@ -339,7 +325,7 @@ export interface GitDiffConfig {
   hash: string | null;
 }
 
-export interface TerminalCommandConfig {
+interface TerminalCommandConfig {
   command: string;
 }
 
@@ -358,12 +344,6 @@ export interface MetaPromptDefinition {
 // This is a transient type for UI, combining definition with project-specific 'enabled' status.
 export interface MetaPrompt extends MetaPromptDefinition {
   enabled: boolean;
-}
-
-export interface PromptHistoryEntry {
-  id: string;
-  timestamp: number;
-  instructions: string;
 }
 
 export interface GitStatus {

@@ -15,7 +15,7 @@ Repo Wizard is a desktop coding workbench for parallel tasks. Put a webhook fix 
 
 [Download Repo Wizard](https://github.com/Fanzzzd/repo-wizard/releases) for macOS, Windows or Linux. These screenshots show this checkout. For features newer than the latest release, [build from source](CONTRIBUTING.md#local-development).
 
-![Three outbox threads on the left. The center shows Round 1 of the webhook fix, two proposals and src/deliver.js. The right pane lists three selected files by token count.](docs/assets/workspace.png)
+![The outbox sidebar shows two active threads, one done and one settled. The center shows Round 1 of the webhook fix, two proposals and src/deliver.js. The right pane lists three selected files by token count.](docs/assets/workspace.png)
 
 ## Work on parallel tasks
 
@@ -24,6 +24,10 @@ Repo Wizard is a desktop coding workbench for parallel tasks. Put a webhook fix 
 - **Right · Files** — Click a filename to preview it in Monaco. Check it to include it in the task, then choose **Full** or **Outline**. The tree uses 89 file and folder icons. **Selected files** sorts by estimated tokens or name. **Related files** shows imports, callers and the dependency map. **Files** folds away for split diffs. Click **Files** in the top bar to bring it back.
 
 Use **Auto-select** to find files from your instructions. **Signals** suggests tasks based on dependencies and available Git history. Add shared instructions or a Git diff under **Meta prompts**.
+
+**Working** shows live runs. In **Active**, a count like **2 diff** flags files to compare. **3 pending** means three changes need a decision in **Review**. Background results and failures appear in bold until you open the thread.
+
+When a thread is **Done**, click the checkmark to move it into **Settled**. Use **···** to pin it, mark it unread or archive it. Settling and archiving keep the checkout. Starting another round brings the thread back to **Active**.
 
 Switching threads restores the task, focused file and patch choices. Finish an active desktop review before switching worktrees. If you delete the last thread in a managed worktree, choose **Keep files on disk** to retain the checkout. **Remove worktree** keeps the branch. **Force remove** discards uncommitted files.
 

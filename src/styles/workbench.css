@@ -1,13 +1,3 @@
-.rw-top {
-  padding-inline: 12px;
-  --control-size: 30px;
-}
-.rw-identity {
-  margin-right: 6px;
-}
-.rw-top nav {
-  justify-content: center;
-}
 .rw-top .rw-files-toggle,
 .rw-thread-group,
 .rw-thread-heading,
@@ -66,11 +56,6 @@
 .rw-files-drawer :is(.rw-threads, .rw-explorer) {
   width: 100%;
   border: 0;
-}
-.rw-side-head {
-  height: 50px;
-  padding-inline: 14px 10px;
-  gap: 6px;
 }
 .rw-side-head > strong {
   font-size: 14px;
@@ -227,6 +212,7 @@ button.rw-thread-label:hover {
 }
 .rw-thread-meta {
   justify-content: space-between;
+  letter-spacing: -0.15px;
   gap: 3px;
 }
 .rw-thread-options {
@@ -249,14 +235,16 @@ button.rw-thread-label:hover {
 .rw-thread-status,
 .rw-round {
   flex: none;
-  background: var(--muted);
   border-radius: 5px;
   font-size: 11px;
   font-weight: 600;
-  color: var(--text-secondary);
-  padding: 2px 5px;
   line-height: 16px;
   white-space: nowrap;
+}
+.rw-round {
+  background: var(--muted);
+  color: var(--text-secondary);
+  padding: 2px 5px;
 }
 .rw-thread-row[data-state='review'] {
   --status-color: var(--warning);
@@ -300,9 +288,6 @@ button.rw-thread-label:hover {
 }
 .rw-total button:first-child:hover {
   text-decoration: underline;
-}
-.rw-selection {
-  height: clamp(140px, var(--selection-size, 28%), 55%);
 }
 .rw-spec {
   --control-size: 28px;
@@ -369,6 +354,7 @@ button.rw-thread-label:hover {
   font-size: 11px;
 }
 .rw-spec #instructions {
+  box-sizing: border-box;
   padding: 8px 10px;
   resize: none;
   line-height: 20px;
@@ -416,29 +402,50 @@ button.rw-thread-label:hover {
   flex-direction: row-reverse;
 }
 .rw-sample-agents {
+  display: grid;
   gap: 6px;
-  margin: 0;
+  min-width: 0;
+}
+.rw-sample-slots {
+  overflow: hidden;
+  background: var(--background);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+.rw-sample-slot + .rw-sample-slot {
+  border-top: 1px solid var(--border);
+}
+.rw-sample-slot small {
+  white-space: nowrap;
 }
 .rw-sample-slot {
+  display: flex;
+  align-items: center;
   font-size: 13px;
   gap: 7px;
   padding: 6px 9px;
 }
 .rw-sample-slot .rw-source-mark {
-  width: 20px;
-  height: 20px;
+  background: var(--source);
+  color: var(--brand-foreground);
   font-size: 12px;
 }
-.rw-sample-slot small,
 .rw-sample-agents small {
   font-size: 11px;
 }
 .rw-sample-verify {
+  display: flex;
+  align-items: start;
   padding: 3px 0;
   gap: 6px;
-  background: transparent;
+}
+.rw-sample-verify svg {
+  color: var(--brand);
+  margin-top: 2px;
 }
 .rw-sample-verify p {
+  font-size: 12px;
+  color: var(--text-secondary);
   line-height: 15px;
 }
 .rw-sample-draft {
@@ -450,9 +457,6 @@ button.rw-thread-label:hover {
 }
 .rw-dispatch-box .rw-agents {
   gap: 4px;
-}
-.rw-agent-config {
-  gap: 5px;
 }
 .rw-dispatch-box .rw-agents > .rw-line {
   justify-content: flex-end;
@@ -534,13 +538,6 @@ button.rw-thread-label:hover {
   height: 42px;
   background: var(--background);
 }
-.rw-workbench .rw-status {
-  height: 38px;
-}
-.rw-center .rw-changes {
-  display: flex;
-  flex-direction: column;
-}
 .rw-original {
   border-bottom: 1px solid var(--border);
   flex: none;
@@ -614,12 +611,7 @@ button.rw-thread-label:hover {
 .rw-changes .rw-sheet {
   flex: 1;
 }
-.rw-changes .rw-change-footer {
-  grid-template-columns: auto minmax(0, 1fr);
-  flex: none;
-}
 .rw-changes .rw-change-footer .rw-rail-actions {
-  border: 0;
   padding-inline: 8px;
 }
 .rw-changes .rw-change-footer .rw-decision {
@@ -658,9 +650,6 @@ button.rw-thread-label:hover {
   .rw-spec-tools button {
     font-size: 11px;
   }
-  .rw-spec-tools > button:last-child {
-    margin-left: 0;
-  }
   .rw-spec-heading {
     gap: 3px;
   }
@@ -676,6 +665,11 @@ button.rw-thread-label:hover {
   .rw-changes .rw-decision {
     gap: 5px;
     padding-inline: 8px;
+  }
+}
+@container (560px < width <= 690px) {
+  .rw-spec-tools > button:last-child {
+    margin-left: 0;
   }
 }
 @container (max-width:560px) {
@@ -713,9 +707,6 @@ button.rw-thread-label:hover {
   }
   .rw-sample-slot {
     padding: 4px 8px;
-  }
-  .rw-spec-tools > button:last-child {
-    margin-left: auto;
   }
   .rw-workbench .rw-file-toolbar {
     height: 46px;
@@ -829,9 +820,6 @@ button.rw-thread-label:hover {
 }
 .rw-files-drawer .rw-threads .rw-side-head .grow {
   display: none;
-}
-.rw-spec #instructions {
-  box-sizing: border-box;
 }
 @container (min-width:691px) and (max-width:740px) {
   .rw-spec-heading {

@@ -52,19 +52,9 @@ export const estimateTokens = (text: string): number => {
   return Math.ceil(tokens);
 };
 
-export interface BudgetPreset {
-  id: string;
-  label: string;
-  limit: number;
-  sweetSpot: number;
-}
-
-export const CONTEXT_BUDGET_PRESETS: BudgetPreset[] = [
-  { id: 'snipe', label: '32k', limit: 32_000, sweetSpot: 18_000 },
-  { id: 'focus', label: '64k', limit: 64_000, sweetSpot: 36_000 },
-  { id: 'deep', label: '128k', limit: 128_000, sweetSpot: 64_000 },
-  { id: 'titan', label: '200k', limit: 200_000, sweetSpot: 96_000 },
-];
+export const CONTEXT_BUDGET_PRESETS = [
+  32_000, 64_000, 128_000, 200_000,
+] as const;
 
 /**
  * Formats a token count for display, using 'k' for thousands.

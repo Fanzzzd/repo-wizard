@@ -36,6 +36,9 @@ THREADS = [
 PUBLIC = ("workspace", "compare", "review", "banner", "social-preview", "social-preview-zh-square")
 QA_VIEWS = (
     "workbench-dark-1200x800",
+    "compare-dark-1200x800",
+    "review-dark-1200x800",
+    "threads-narrow-390x844",
     "workbench-narrow-390x844",
     "compare-narrow-390x844",
     "settings-legacy-1200x800",
@@ -233,12 +236,17 @@ def check_layout(page, view, *, narrow=False):
         const widths = ['.rw-threads','.rw-center','.rw-explorer'].map(s =>
             document.querySelector(s)?.offsetWidth ?? 0);
         const tabs = all('.rw-change-nav .rw-change-row').map(e=>e.getBoundingClientRect());
-        const nodes = all('.rw-top,.rw-zones,.rw-threads,.rw-thread-list,.rw-center,.rw-spec,.rw-spec-heading,.rw-explorer,.rw-decision,.rw-path,.rw-source,.rw-change-list');
+        const nodes = all('.rw-top,.rw-zones,.rw-threads,.rw-thread-filters,.rw-thread-list,.rw-center,.rw-spec,.rw-spec-heading,.rw-explorer,.rw-decision,.rw-path,.rw-source,.rw-change-list');
         return {
             widths, overflow: [document.documentElement,...nodes].filter(e=>e.scrollWidth>e.clientWidth)
                 .map(e=>e.className || 'root'),
             header:document.querySelector('.rw-top').offsetHeight,
             threads:all('.rw-thread').map(e=>[e.ariaLabel,e.querySelector('.rw-branch').textContent.trim()]),
+            filters:all('.rw-thread-filters button').map(e=>[e.ariaLabel, e.querySelector('span')?.textContent ?? '',e.ariaPressed]),
+            states:all('.rw-thread-row').map(e=>e.dataset.state),
+            times:all('.rw-thread-heading small').map(e=>e.textContent),
+            sections:all('.rw-thread-label').map(e=>e.textContent.trim()),
+            settled:document.querySelector('button.rw-thread-label')?.ariaExpanded,
             badges:all('.rw-thread-status').map(e=>e.textContent),
             active:text('.rw-thread[aria-current] strong'),
             round:text('.rw-round'),
@@ -255,13 +263,29 @@ def check_layout(page, view, *, narrow=False):
         assert layout["widths"] == [0, 390, 0], layout
         return
     assert page.js("""[...document.querySelectorAll('.rw-thread .truncate,.rw-original summary .truncate')]
-        .every(e=>e.scrollWidth<=e.clientWidth)"""), layout
+        .every(e=>{
+            const range = document.createRange();
+            range.selectNodeContents(e);
+            return range.getBoundingClientRect().width <= e.getBoundingClientRect().width;
+        })"""), layout
     assert layout["threads"] == THREADS and layout["active"] == THREADS[0][0], layout
     assert layout["badges"] == [
         "3 pending" if view == "review" else "2 diff",
         "Draft",
-        "Applied",
+        "Done",
     ], layout
+    assert layout["states"] == ["review", "idle", "done"], layout
+    assert layout["times"] == ["now", "2m", "1h"], layout
+    assert layout["sections"] == ["Active", "Done", "Settled (1)"], layout
+    assert layout["settled"] == "false", layout
+    assert layout["filters"] == [
+        ["Active", "3", "true"],
+        ["Working", "", "false"],
+        ["Done", "1", "false"],
+        ["Settled", "1", "false"],
+    ], layout
+    assert page.js("""[...document.querySelectorAll('.rw-thread-dot')].every(e =>
+        e.offsetWidth === 7 && e.offsetHeight === 7)""")
     assert layout["widths"] == ([228, 704, 268] if view == "workspace" else [228, 972, 0]), layout
     if view == "workspace":
         assert page.js("""(() => {
@@ -435,8 +459,28 @@ def qa_views(page, base):
             continue
         image = page.capture()
         if name == "compare-narrow":
+            # Monaco's inline deletion zone can paint after its DOM bounds settle.
+            for _ in range(4):
+                page.settle(selector, KEYS)
+                frame = page.capture()
+                if not ImageChops.difference(image, frame).getbbox():
+                    break
+                image = frame
+            else:
+                raise AssertionError("Inline diff pixels did not settle")
             check_indicators(page, image, inline=True)
         image.save(QA / f"{name}-{w}x{h}.png")
+        if name == "workbench-narrow":
+            page.js("document.querySelector('button[aria-label=Threads]').click()")
+            page.settle(".rw-files-drawer .rw-thread")
+            page.click("Settled (1)")
+            page.settle(".rw-thread[aria-label='Drop stale retry headers']")
+            assert page.js("""[...document.querySelectorAll('.rw-thread')].map(e=>e.ariaLabel)""") == [
+                *[title for title, _ in THREADS], "Drop stale retry headers"
+            ]
+            page.capture().save(QA / "threads-narrow-390x844.png")
+            page.js("document.querySelector('.rw-files-drawer button[aria-label=Close]').click()")
+            wait_for(lambda: page.js("!document.querySelector('.rw-files-drawer')"))
 
 
 def check_chart(page):
@@ -622,10 +666,6 @@ h1{font-size:68px;letter-spacing:-2px;line-height:1.12;font-weight:720}
 """
 
 
-def wallpaper():
-    return ""
-
-
 def framed_capture(page, work):
     """Reject stale or tiled compositor frames before publishing a screenshot."""
     src, left, top, width, height = page.js("""(() => {
@@ -681,7 +721,7 @@ def render_cards(page, work, changed_bottom):
     def render(name, w, h, body, cls=""):
         path = work / f"{name}.html"
         path.write_text(f"""<!doctype html><meta charset="utf-8"><style>{STYLE}</style>
-        <body class="{cls}" style="height:{h}px">{wallpaper()}{body}</body>""")
+        <body class="{cls}" style="height:{h}px">{body}</body>""")
         page.open(path.as_uri(), w, h)
         page.settle(".window img")
         assert page.js("[...document.images].every(i=>i.complete && i.naturalWidth>0)")

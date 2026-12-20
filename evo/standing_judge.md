@@ -1,9 +1,0 @@
-# Standing Judge Rubric — Repo Wizard Evolution
-
-Strict, adversarial 50-point rubric (5 dimensions × 0–10). A score of **10/10** on a dimension requires concrete observed evidence (passing tests, clean build, AND real visual/interactive inspection on the running app) with **zero P0/P1 defects**.
-
-1. **Unprecedented Fun & Delight (0–10)**: Original, memorable, playful mechanics grounded in real codebase telemetry (Repo Tarot with procedural SVG art & 1-click Cast Fix Spells, Multi-Lens Animated Constellation with Hotspot/Co-Change Ghost Beams, Arcane Spellbook Recipes, Procedural Web Audio SFX, Review Combo). Zero gimmick clutter; serious mode stays 1 click away.
-2. **SOTA Engineering & Science Depth (0–10)**: Real algorithms backed by EvoKit primary leads (`L-001`..`L-009`): GraphCoder PageRank, Lost-in-the-Middle U-Order, LongCodeZip Skeletons, Diff-XYZ/Aider 4-tier fail-closed patcher, AdaEdit Format Advisor, Agentless Canonical Consensus, Fregnan Risk-First Review, Ray 3-gram Local Entropy Curse Meter, Zimmermann Temporal Co-Change Archaeology.
-3. **ACP-First Workflow & Utility (0–10)**: Pure-Rust ACP stdio client auto-discovers local agents, probes live models, enforces read-only staging safety (`writeTextFile: false`), streams into Compose (Edit + Q&A) and concurrent Multi-Model ACP Duel, with legacy clipboard cleanly collapsed.
-4. **Live Visual & Interaction Polish (0–10)**: Verified via real screenshots & live clicks on `Repo Wizard Dev` (virtual display at ~1200x800). Zero clipped labels, zero awkward overflow, crisp hierarchy, smooth view switching (Editor / Constellation / Tarot / ACP / Grimoire / Arena).
-5. **Codebase Hygiene, Safety & Zero-Defect Build (0–10)**: `cargo test` 100% pass, `cargo clippy -- -D warnings` 0 warnings, `pnpm check:web` & `pnpm web:build` 0 errors, `evo check --strict` 0 errors, zero P0/P1 bugs or race conditions.

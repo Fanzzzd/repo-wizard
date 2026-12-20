@@ -1,13 +1,13 @@
 import type { ArenaAnalysis } from '../types';
 
-export interface ArenaVerdict {
+interface ArenaVerdict {
   title: string;
   quip: string;
   serious: string;
   tone: 'emerald' | 'indigo' | 'amber' | 'rose';
 }
 
-export const formatConfidence = (confidence: number) =>
+const formatConfidence = (confidence: number) =>
   Math.round(confidence * 1000) / 10 + '%';
 
 export function getArenaVerdict(analysis: ArenaAnalysis): ArenaVerdict {
@@ -131,7 +131,7 @@ export function getArenaVerdict(analysis: ArenaAnalysis): ArenaVerdict {
   };
 }
 
-export function getLockfileRoast(filename: string, _arcaneQuips: boolean) {
+export function getLockfileRoast(filename: string) {
   return (
     filename +
     ' is a lockfile or generated bundle. Remove it if it is unrelated to the task.'

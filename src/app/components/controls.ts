@@ -8,7 +8,7 @@ import { Popover } from 'effect/ui/kit';
 import { PopoverPopup, PopoverPositioner } from '#ui/popover';
 import { M, type AppMessage, type H, type AppModel } from '../types';
 
-export const isMac = () =>
+const isMac = () =>
   typeof navigator !== 'undefined' &&
   /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent || '');
 export const modKey = (suffix: string) =>

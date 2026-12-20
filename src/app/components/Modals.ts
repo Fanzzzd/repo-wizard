@@ -992,7 +992,12 @@ export function Modals(h: H, m: AppModel) {
                   ].includes(kind)
                     ? 'default'
                     : 'lg',
-                  class: 'rw-dialog rw-dialog-' + kind,
+                  class:
+                    kind === 'settings'
+                      ? 'rw-dialog max-w-[640px]'
+                      : kind === 'acp'
+                        ? 'rw-dialog max-w-[672px]'
+                        : 'rw-dialog',
                 }).children(
                   DialogTitle(h, d).children(titles[kind]),
                   DialogCloseIcon(h, d),

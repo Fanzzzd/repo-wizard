@@ -4,7 +4,7 @@ import type { ToastItem, ToastProvider } from 'effect/ui/kit';
 import { cn } from '#lib/cn';
 
 /** What the `view` closure of the kit's `ToastProvider` receives. */
-export type ToastProviderParts = Component.Headless.Parts<typeof ToastProvider>;
+type ToastProviderParts = Component.Headless.Parts<typeof ToastProvider>;
 
 const positions = {
   'top-left': 'inset-[1rem_auto_auto_1rem] [--toast-direction:1]',
@@ -15,7 +15,7 @@ const positions = {
   'bottom-right': 'inset-[auto_1rem_1rem_auto] [--toast-direction:-1]',
 } as const;
 
-export type ToastPosition = keyof typeof positions;
+type ToastPosition = keyof typeof positions;
 
 type ClassOption = { readonly class?: string | undefined };
 
@@ -25,7 +25,7 @@ type ClassOption = { readonly class?: string | undefined };
  * corner. With `topLayer: false` on the provider it is an ordinary element:
  * pass `class: "absolute"` to place it inside a `relative` ancestor.
  */
-export const ToastViewport = <Msg>(
+const ToastViewport = <Msg>(
   h: Html.H<Msg>,
   toastProvider: ToastProviderParts,
   options: ClassOption & { readonly position?: ToastPosition | undefined } = {}
@@ -50,7 +50,7 @@ export const ToastViewport = <Msg>(
  * while the pointer or keyboard focus is on the stack they fan out, each
  * moved by the heights the kit measured.
  */
-export const Toast = <Msg>(
+const Toast = <Msg>(
   h: Html.H<Msg>,
   toastProvider: ToastProviderParts,
   toast: ToastItem,
@@ -79,7 +79,7 @@ export const Toast = <Msg>(
   });
 
 /** The visible content of a toast, hidden while the toast sits behind the front one. */
-export const ToastContent = <Msg>(
+const ToastContent = <Msg>(
   h: Html.H<Msg>,
   toastProvider: ToastProviderParts,
   toast: ToastItem,
@@ -97,10 +97,10 @@ export const ToastContent = <Msg>(
   });
 
 /** The column that holds the title and the description. */
-export const ToastText = <Msg>(h: Html.H<Msg>, options: ClassOption = {}) =>
+const ToastText = <Msg>(h: Html.H<Msg>, options: ClassOption = {}) =>
   h.div.class(cn('grid min-w-0 flex-1 gap-0.5', options.class));
 
-export const ToastTitle = <Msg>(
+const ToastTitle = <Msg>(
   h: Html.H<Msg>,
   toastProvider: ToastProviderParts,
   toast: ToastItem,
@@ -110,7 +110,7 @@ export const ToastTitle = <Msg>(
     .title({ element: h.div.class(cn('font-medium', options.class)), toast })
     .children(toast.title);
 
-export const ToastDescription = <Msg>(
+const ToastDescription = <Msg>(
   h: Html.H<Msg>,
   toastProvider: ToastProviderParts,
   toast: ToastItem,
@@ -123,25 +123,7 @@ export const ToastDescription = <Msg>(
     })
     .children(toast.description);
 
-/** A button for the consumer's own action. Chain `.on("click", message)` and the label. */
-export const ToastAction = <Msg>(
-  h: Html.H<Msg>,
-  toastProvider: ToastProviderParts,
-  toast: ToastItem,
-  options: ClassOption = {}
-) =>
-  toastProvider.action({
-    element: h.button.class(
-      cn(
-        'inline-flex h-6.5 shrink-0 items-center self-center rounded-sm bg-primary px-2.5 text-xs font-medium',
-        'text-primary-foreground transition-opacity duration-150 hover:opacity-85',
-        options.class
-      )
-    ),
-    toast,
-  });
-
-export const ToastClose = <Msg>(
+const ToastClose = <Msg>(
   h: Html.H<Msg>,
   toastProvider: ToastProviderParts,
   toast: ToastItem,
@@ -196,7 +178,7 @@ const icons: Record<string, { readonly class: string; readonly path: string }> =
   };
 
 /** An icon for the toast's `type`: success, error, warning, info, or a spinner for loading. Nothing for any other. */
-export const ToastIcon = <Msg>(
+const ToastIcon = <Msg>(
   h: Html.H<Msg>,
   toast: ToastItem,
   options: ClassOption = {}
@@ -233,7 +215,6 @@ export const ToastIcon = <Msg>(
  * The whole stack with the usual toast: icon, title, description and a close
  * button. Draw it once inside the provider's `view` closure, next to the app:
  * `ToastProvider(h, { view: (toastProvider) => h.div(App(h, {}), Toaster(h, toastProvider)) })`.
- * For a toast with other content, compose the parts above yourself.
  */
 export const Toaster = <Msg>(
   h: Html.H<Msg>,

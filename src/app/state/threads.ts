@@ -574,7 +574,7 @@ function activate(t: Transition, s: ThreadSession) {
       t.send(M.ReloadThreadFiles());
   }
 }
-export function removable(m: AppModel, s: ThreadSession) {
+function removable(m: AppModel, s: ThreadSession) {
   return (
     s.isManagedWorktree &&
     s.worktreePath !== s.projectRoot &&

@@ -1,8 +1,8 @@
 import type { ComposerMode, EditFormat } from '../types';
 
-export type SpellTone = 'indigo' | 'emerald' | 'amber' | 'rose' | 'violet';
+type SpellTone = 'indigo' | 'emerald' | 'amber' | 'rose' | 'violet';
 
-export interface SpellRecipe {
+interface SpellRecipe {
   id: string;
   title: string;
   seriousTagline: string;

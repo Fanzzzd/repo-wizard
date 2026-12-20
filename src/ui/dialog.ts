@@ -4,7 +4,7 @@ import type { Dialog } from 'effect/ui/kit';
 import { cn } from '#lib/cn';
 
 /** What a `Dialog`'s `view` closure receives. */
-export type DialogParts = Component.Headless.Parts<typeof Dialog>;
+type DialogParts = Component.Headless.Parts<typeof Dialog>;
 
 interface ClassOption {
   readonly class?: string | undefined;
@@ -19,7 +19,7 @@ const sizes = {
     'data-[ending-style]:scale-100 data-[starting-style]:scale-100',
 } as const;
 
-export type DialogSize = keyof typeof sizes;
+type DialogSize = keyof typeof sizes;
 
 /** The layer that dims the page. Leave it out of a non-modal dialog. */
 export const DialogBackdrop = <Msg>(
@@ -76,9 +76,6 @@ export const DialogPopup = <Msg>(
     )
   );
 
-export const DialogHeader = <Msg>(h: Html.H<Msg>, options: ClassOption = {}) =>
-  h.div.class(cn('flex flex-col gap-1.5 pr-6', options.class));
-
 export const DialogTitle = <Msg>(
   h: Html.H<Msg>,
   dialog: DialogParts,
@@ -91,36 +88,6 @@ export const DialogTitle = <Msg>(
         options.class
       )
     )
-  );
-
-export const DialogDescription = <Msg>(
-  h: Html.H<Msg>,
-  dialog: DialogParts,
-  options: ClassOption = {}
-) =>
-  dialog.description(
-    h.p.class(
-      cn('m-0 text-[13px] leading-normal text-muted-foreground', options.class)
-    )
-  );
-
-/** The content between the header and the footer. `scrollable` lets it scroll when the dialog is taller than the screen. */
-export const DialogBody = <Msg>(
-  h: Html.H<Msg>,
-  options: ClassOption & { readonly scrollable?: boolean | undefined } = {}
-) =>
-  h.div.class(
-    cn(
-      'flex flex-col gap-3 text-[13px]',
-      options.scrollable === true &&
-        '-mx-6 min-h-0 overflow-y-auto border-y px-6 py-4 text-muted-foreground',
-      options.class
-    )
-  );
-
-export const DialogFooter = <Msg>(h: Html.H<Msg>, options: ClassOption = {}) =>
-  h.div.class(
-    cn('flex flex-wrap items-center justify-end gap-2', options.class)
   );
 
 /** The small close button in the popup's corner. */
