@@ -8,7 +8,7 @@ This author-run study covers the CLI only, with one rollout per arm per task. Th
 
 Both extra solves occurred in development. Dropping one token-capped stock run moves the pooled lower bound from −2.31 to −3.60 percentage points, outside the −3 point margin.
 
-The figure shows approximate, rounded values. Each blue dot marks the ratio of `rw` to stock for that metric. The gray tick marks stock at 1.0. The interval below covers the all-task median wall-time ratio.
+The figure shows approximate, rounded values. Each violet dot marks the ratio of `rw` to stock for that metric. The gray tick marks stock at 1.0. The interval below covers the all-task median wall-time ratio.
 
 ## Protocol and Controls
 

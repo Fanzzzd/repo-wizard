@@ -7,6 +7,7 @@
 import base64
 import io
 import json
+import os
 import re
 import selectors
 import shutil
@@ -22,7 +23,7 @@ from PIL import Image, ImageChops
 
 ROOT = Path(__file__).resolve().parents[1]
 ASSETS = ROOT / "docs/assets"
-QA = Path("/tmp/rw-qa-shots")
+QA = Path(os.environ.get("RW_CAPTURE_DIR") or Path(tempfile.gettempdir()) / "repo-wizard-captures")
 CHROME = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
 DEMO = "/?demo=1&view=arena&compare=src/deliver.js&theme=paper&scheme=light"
 KEYS = ["const key = event.id;", "const key = crypto.randomUUID();"]
@@ -93,6 +94,7 @@ class Page:
                 !b.disabled && b.offsetWidth && (b.innerText.trim() === label ||
                 b.querySelector('.rw-filename strong')?.textContent === label));
             if (!b) return;
+            b.scrollIntoView({block:"nearest"});
             const {x, y, width, height} = b.getBoundingClientRect();
             return {x: x + width/2, y: y + height/2};
         }"""
@@ -118,13 +120,13 @@ class Page:
             while (performance.now() < deadline) {
                 await frame();
                 await document.fonts.ready;
-                const lines = all('.rw-code .view-line').filter(visible);
+                const lines = all('.rw-code .view-line,.rw-editor .view-line').filter(visible);
                 const changed = all('.line-insert,.line-delete').filter(visible);
                 const toasts = all('[data-toast-root]').length;
                 const elements = all(selector).filter(visible);
                 state = {selector, toasts, changed:changed.map(rect),
                     elements:elements.map(rect), lines:lines.map(text)};
-                if (!elements.length || toasts || (keys.length && (!changed.length ||
+                if (!elements.length || toasts || (keys.length && ((!changed.length && !document.querySelector('.rw-editor')) ||
                         !keys.every(k => state.lines.includes(k))))) {
                     frames = 0;
                     continue;
@@ -207,19 +209,19 @@ def compare_measurements(page, image):
         });
         return {rail:box('.rw-change-nav').width, width:diff.width, height:diff.height,
             top:diff.top, seam:box('.editor.modified').left, header:box('.rw-source:last-child').left,
-            sample:box('.rw-path .rw-sample').top, rows};
+            sample:box('.rw-top .rw-sample').top, rows};
     })()""")
     for key, target, tolerance in [
-        ("rail", 256, 1),
-        ("width", 944, 2),
-        ("height", 596, 2),
-        ("top", 152, 0),
-        ("seam", 728, 2),
-        ("header", 728, 2),
+        ("rail", 264, 1),
+        ("width", 936, 2),
+        ("height", 592, 2),
+        ("top", 156, 0),
+        ("seam", 732, 2),
+        ("header", 732, 2),
     ]:
         assert abs(geometry[key] - target) <= tolerance, geometry
     assert abs(geometry["seam"] - geometry["header"]) <= 2
-    assert 52 <= geometry["sample"] < 100
+    assert 0 <= geometry["sample"] < 56
     rows = geometry.pop("rows")
     assert len(rows) == 2
     for row in rows:
@@ -229,7 +231,7 @@ def compare_measurements(page, image):
         ink = ImageChops.invert(image.crop(box)).getbbox()
         assert ink and ink[3] < box[3] - box[1], (box, ink)
         bottom = (box[1] + ink[3]) / 2
-        assert bottom <= 426, bottom
+        assert bottom <= 434, bottom
         geometry.setdefault("line12InkBottom", []).append(bottom)
     print("Compare geometry (CSS px)", geometry)
 
@@ -280,7 +282,7 @@ def walkthrough(page, base, work):
     ], rows
     compare = page.capture()
     compare_measurements(page, compare)
-    compare.save(work / "compare.png", optimize=True)
+    compare.save(work / "compare-raw.png")
     print("Compare", rows, "toasts", state["toasts"])
 
     page.click("Review 3 files")
@@ -297,7 +299,7 @@ def walkthrough(page, base, work):
     assert page.js("document.querySelector('.rw-checks').innerText.startsWith('No checks run')")
     image = page.capture()
     check_indicators(page, image, inline=False)
-    image.save(work / "review.png", optimize=True)
+    image.save(work / "review-raw.png")
     print("Review", rows, "No checks run, toasts", review["toasts"])
     return [line for line in state["lines"] if line in KEYS]
 
@@ -305,153 +307,21 @@ def walkthrough(page, base, work):
 def qa_views(page, base):
     for name, path, selector in [
         ("launchpad", "/", ".rw-start"),
-        ("task", "/?demo=1&view=workspace", ".rw-task-footer"),
+        ("task-dark", "/?demo=1&scheme=dark", "html.dark .rw-editor .view-line"),
+        ("review-dark", "/?demo=1&view=review&scheme=dark", "html.dark .rw-review .view-line"),
+        ("workspace-narrow", "/?demo=1", ".rw-editor .view-line"),
         ("compare-dark", DEMO.replace("light", "dark"), "html.dark .rw-comparison"),
         ("compare-narrow", DEMO, ".rw-comparison"),
         ("map", "/?demo=1&view=constellation", ".rw-map .rw-node"),
         ("signals", "/?demo=1&view=tarot", ".rw-signal"),
     ]:
-        w, h = (390, 844) if name == "compare-narrow" else (1200, 800)
+        w, h = (390, 844) if name.endswith("-narrow") else (1200, 800)
         page.open(base + path, w, h)
         page.settle(selector, KEYS if name.startswith("compare") else ())
         image = page.capture()
         if name == "compare-narrow":
             check_indicators(page, image, inline=True)
         image.save(QA / f"{name}-{w}x{h}.png")
-
-
-# Layout uses output pixels. CSS y positions are box tops, SVG y positions are baselines.
-STYLE = """
-* { box-sizing:border-box; }
-body { margin:0; color:#191C20; background:#F7F7F2; font-family:Sans; white-space:nowrap; }
-div, img { position:absolute; }
-b, .mono { font-family:Mono; }
-b { display:inline-grid; place-items:center; color:#41474D; border:2px solid #747A80;
-    border-radius:18%; font-weight:600; line-height:1; }
-.selected { color:white; background:#184ABD; border-color:#184ABD; }
-.file,.code { display:flex; align-items:center; font-family:Mono; }
-.file { font-weight:600; }
-mark { background:#FFDF7A; color:inherit; }
-.secondary { color:#41474D; }
-.sheet { border:2px solid #D9DCD4; background:white; }
-.rule { background:#D9DCD4; }
-.zh { font-family:"PingFang SC",Sans; }
-"""
-
-
-def wordmark(x, y, size, font):
-    mark = (ROOT / "dist/observatory.svg").as_uri()
-    return f"""
-        <img style="left:{x}px;top:{y}px;width:{size}px;height:{size}px" src="{mark}">
-        <div style="left:{x + size + 16}px;top:{y}px;font:600 {font}px/{size}px Sans">Repo Wizard</div>"""
-
-
-def cell(letter, chosen, size, font):
-    return (
-        f'<b class="{"selected" if chosen else ""}" style="width:{size}px;height:{size}px;'
-        f'font-size:{font}px">{letter}</b>'
-    )
-
-
-def files(square=False):
-    x, y, step, size, font = (112, 756, 94, 60, 38) if square else (88, 392, 68, 48, 28)
-    rows = []
-    for i, name in enumerate(("deliver.js", "deliver.test.js")):
-        marks = "".join(cell(c, j == i, size, font) for j, c in enumerate("AB"))
-        rows.append(f"""<div class="file" style="left:{x}px;top:{y + i * step}px;gap:8px;font-size:{font}px">
-            {marks}<span style="margin-left:8px">{name}</span></div>""")
-    return "".join(rows)
-
-
-def excerpts(lines, square=False):
-    x, y, step, size, font, gap = (
-        (112, 526, 90, 60, 36, 26) if square else (528, 394, 68, 44, 28, 16)
-    )
-    assert lines == KEYS
-    rows = []
-    for i, line in enumerate(lines):
-        prefix, expression = line[:-1].split(" = ")
-        mark = cell("AB"[i], i == 0, size, font)
-        rows.append(f"""<div class="code" style="left:{x}px;top:{y + i * step}px;gap:{gap}px;font-size:{font}px">
-            {mark}<span>{prefix} = <mark>{expression}</mark>;</span></div>""")
-    return "".join(rows)
-
-
-def artboards(lines):
-    yield (
-        "banner",
-        2400,
-        204,
-        f"""
-        {wordmark(64, 78, 48, 38)}
-        <div class="file" style="left:512px;top:58px;gap:24px;font:600 64px/88px Mono">
-            {cell("A", True, 88, 56)}deliver.js</div>
-        <div class="file" style="left:1456px;top:58px;gap:24px;font:600 64px/88px Mono">
-            {cell("B", True, 88, 56)}deliver.test.js</div>
-        <div class="rule" style="top:202px;width:100%;height:2px"></div>""",
-    )
-    yield (
-        "social-preview",
-        1280,
-        640,
-        f"""
-        {wordmark(64, 40, 40, 34)}
-        <div class="secondary" style="top:44px;right:64px;font:24px/32px Sans">Sample</div>
-        <div style="left:64px;top:102px;font:600 84px/92px Sans;letter-spacing:-2px">A’s fix. B’s test.</div>
-        <div class="secondary" style="left:68px;top:204px;font:32px/40px Sans">Compare agent patches one file at a time.</div>
-        <div class="sheet" style="left:64px;top:276px;width:1152px;height:312px"></div>
-        <div class="rule" style="left:496px;top:276px;width:2px;height:312px"></div>
-        {files()}
-        <div style="left:528px;top:336px;font:600 24px/32px Mono">deliver.js · alternatives</div>
-        {excerpts(lines)}""",
-    )
-    yield (
-        "social-preview-zh-square",
-        1080,
-        1080,
-        f"""
-        {wordmark(72, 64, 48, 40)}
-        <div class="zh secondary" style="top:68px;right:72px;font-size:28px;line-height:40px">示例</div>
-        <div class="zh" style="left:72px;top:172px;font-weight:600;font-size:86px;line-height:106px">实现选 A，测试选 B</div>
-        <div class="zh secondary" style="left:72px;top:298px;font-size:42px;line-height:58px">两份补丁，逐个文件挑。</div>
-        <div class="sheet" style="left:72px;top:406px;width:936px;height:568px"></div>
-        <div style="left:112px;top:446px;font:600 36px/48px Mono">deliver.js</div>
-        {excerpts(lines, square=True)}
-        <div class="rule" style="left:112px;top:718px;width:856px;height:2px"></div>
-        {files(square=True)}""",
-    )
-
-
-def render_cards(page, work, lines):
-    fonts = ""
-    for family in ("Sans", "Mono"):
-        for weight in (400, 600):
-            (path,) = (ROOT / "dist/assets").glob(
-                f"ibm-plex-{family.lower()}-latin-{weight}-*.woff2"
-            )
-            fonts += f"@font-face{{font-family:{family};font-weight:{weight};src:url('{path.as_uri()}')}}"
-    for name, width, height, body in artboards(lines):
-        html = work / f"{name}.html"
-        sheet = f"<!doctype html><meta charset=utf-8><style>{fonts}{STYLE}</style>{body}"
-        html.write_text(re.sub(r"(\d+)px", lambda m: f"{int(m[1]) / 2:g}px", sheet))
-        page.open(html.as_uri(), width // 2, height // 2)
-        page.settle(".file")
-        assert page.js("""[...document.fonts].every(f => f.status !== 'error') &&
-            document.images[0].naturalWidth > 0 && document.body.scrollWidth <= innerWidth &&
-            [...document.querySelectorAll('div')].every(e => e.getBoundingClientRect().bottom <= innerHeight)""")
-        if name == "social-preview":
-            assert page.js("""[...document.querySelectorAll('.file')].every(e => e.getBoundingClientRect().right <= 236)
-                && [...document.querySelectorAll('.code')].every(e => e.getBoundingClientRect().right <= 592)""")
-        image = page.capture()
-        if name == "banner":
-            banner = Image.new("RGB", (2400, 960))
-            banner.paste(image)
-            banner.paste(Image.open(work / "compare.png").crop((0, 104, 2400, 860)), (0, 204))
-            image = banner
-        image.save(work / f"{name}.png", optimize=True)
-        image.resize((320, round(320 * image.height / width)), Image.Resampling.LANCZOS).save(
-            QA / f"{name}-320.png"
-        )
 
 
 def check_chart(page):
@@ -476,28 +346,226 @@ def check_chart(page):
     page.capture().save(QA / "benchmark-v13-render.png")
 
 
+def workspace(page, base, work):
+    page.open(base + "/?demo=1&scheme=light&theme=paper")
+    line = "export async function deliver(event, post) {"
+    page.settle(".rw-editor", [line])
+    assert page.js("""document.querySelectorAll('.rw-picked-row').length === 3 &&
+        document.querySelectorAll('.rw-splitter').length === 3 &&
+        document.querySelector('.rw-response textarea').getBoundingClientRect().bottom < innerHeight &&
+        [...document.images].every(i=>i.complete && i.naturalWidth>0)""")
+    page.capture().save(work / "workspace-raw.png")
+    # Exercise the mounted editor across real file changes. A state-only test
+    # won't catch a disposed Monaco instance clearing the next view's DOM.
+    page.click("retry.js")
+    page.settle(".rw-editor", ["export function shouldRetry(status, attempt) {"])
+    page.click("deliver.js")
+    page.settle(".rw-editor", [line])
+    for part, key in [
+        ("explorer", "ArrowRight"),
+        ("selection", "ArrowUp"),
+        ("composer", "ArrowLeft"),
+    ]:
+        width = """part=>{
+            const handle=document.querySelector('[aria-label="Resize '+part+'"]');
+            handle.focus();
+            const box=handle.parentElement.getBoundingClientRect();
+            return part==='selection' ? box.height : box.width;
+        }"""
+        before = page.js(width, part)
+        for press in [key, "Enter"]:
+            for event in ["keyDown", "keyUp"]:
+                page.call("Input.dispatchKeyEvent", type=event, key=press, code=press)
+            after = page.js(width, part)
+            assert abs(after - before - (0 if press == "Enter" else 16)) < 0.6, (
+                part,
+                before,
+                after,
+            )
+    page.click("Manage")
+    page.settle(".rw-meta-row")
+    page.js("document.querySelector('.rw-meta-row summary').click()")
+    page.settle(".rw-meta-row details[open]")
+    page.capture().save(QA / "meta.png")
+    page.call(
+        "Input.dispatchKeyEvent",
+        type="keyDown",
+        key="Escape",
+        code="Escape",
+        windowsVirtualKeyCode=27,
+    )
+    wait_for(lambda: page.js("!document.querySelector('[aria-modal=true]')"))
+    page.click("Try example")
+    page.click("Review")
+    page.settle(".rw-review .monaco-diff-editor", [KEYS[0]])
+    assert page.js("document.querySelector('.rw-sources').innerText.includes('Clipboard')")
+    page.click("Simulate apply")
+    wait_for(lambda: page.js("!!document.querySelector('[data-status=applied]')"))
+    page.click("deliver.js")
+    page.click("Simulate revert")
+    wait_for(lambda: page.js("!document.querySelector('[data-status=applied]')"))
+    print(
+        "File switches, three separators, meta prompts, clipboard review, apply and revert passed"
+    )
+
+
+# Each product view is a single unedited Chrome capture. Only the surrounding
+# presentation frame, wallpaper and type are drawn here.
+STYLE = """
+*{box-sizing:border-box}
+body{margin:0;overflow:hidden;color:white;font-family:system-ui,"PingFang SC",sans-serif;
+ background:radial-gradient(ellipse at 76% -15%,#ffd2da 0%,#f495e7 21%,transparent 58%),
+ radial-gradient(ellipse at 32% 100%,#824af9,transparent 55%),
+ linear-gradient(149deg,#be59eb 0%,#9135da 29%,#6f26bf 52%,#361572 100%)}
+#sky{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
+.window{position:absolute;border-radius:14px;overflow:hidden;box-shadow:0 28px 56px -10px #29044475,0 5px 14px #310c552d,0 0 0 1px #ffffff80}
+.window>img{width:100%;display:block}
+.titlebar{height:28px;display:flex;align-items:center;gap:7px;padding-left:13px;background:linear-gradient(#fcfbff,#f6f4fa);border-bottom:1px solid #dfddeb}
+.titlebar i{width:12px;height:12px;border-radius:50%;background:#ff5f57;box-shadow:inset 0 0 0 1px #0001}
+.titlebar i+i{background:#ffbd2e}.titlebar i+i+i{background:#28c840}
+.titlebar strong{position:absolute;left:50%;transform:translateX(-50%);font-size:12px;color:#474153;font-weight:550}
+h1,p{margin:0;position:relative}
+h1{font-size:68px;letter-spacing:-2px;line-height:1.12;font-weight:720}
+.hero{position:absolute;left:0;top:0;width:553px;height:100%;display:flex;align-items:center;justify-content:center;flex-direction:column;text-align:center;padding-bottom:28px}
+.hero p{margin-top:23px;font-size:30px;font-weight:450;line-height:1.37;letter-spacing:-.7px}
+.hero .wand{width:196px;margin-bottom:12px}
+.wand{display:block;filter:drop-shadow(0 0 14px #ffffff77)}
+.small{position:absolute;top:14px;left:28px;display:flex;align-items:center;gap:8px;font-size:17px;font-weight:650;letter-spacing:-.45px}
+.small .wand{width:34px}
+.social #sky use:not(:last-child){display:none}.social #sky use:last-child{transform:translate(656px,-186px)}.social #sky{opacity:.62}.social{background:linear-gradient(125deg,#7726bc,#7f33da 45%,#ee97ea)}.social h1{position:absolute;top:56px;left:28px;font-size:45px;letter-spacing:-1px}
+.social p{position:absolute;left:29px;top:112px;font-size:16px;letter-spacing:-.2px}
+.social .window{width:585px;left:28px;top:149px;border-radius:8px}
+.social .titlebar{display:none}
+.square .small{top:28px;left:34px;font-size:21px}
+.square .small .wand{width:43px}
+.square h1{top:86px;left:32px;font-size:44px;line-height:1.2;letter-spacing:-1px}
+.square p{top:148px;left:35px;font-size:19px}
+.square .window{width:464px;left:38px;top:188px}
+.square .titlebar{display:flex;height:18px;gap:4px;padding-left:8px}
+.square .titlebar strong{font-size:9px}
+.square .titlebar i{height:7px;width:7px}
+"""
+
+
+def wallpaper():
+    return """<svg id="sky" viewBox="0 0 1440 650" preserveAspectRatio="none" xmlns="http://www.w3.org/2000/svg">
+    <defs>
+      <linearGradient id="veil" x1="0" x2=".9" y1="1" y2=".2">
+       <stop stop-color="#5c22ba"/><stop offset=".23" stop-color="#b255ff"/>
+       <stop offset=".52" stop-color="#ffa2ed"/><stop offset="1" stop-color="#ffddca"/>
+      </linearGradient>
+      <linearGradient id="deep" x1=".6" y1="0" x2=".25" y2="1">
+       <stop stop-color="#ffb0f9"/><stop offset=".28" stop-color="#a670ff"/>
+       <stop offset=".75" stop-color="#5325cc"/><stop offset="1" stop-color="#34188d"/>
+      </linearGradient>
+      <radialGradient id="orb"><stop stop-color="#fff3db"/><stop offset="1" stop-color="#fff3db" stop-opacity="0"/></radialGradient>
+      <path id="star" d="M0-12Q1-1 10 0Q1 1 0 12Q-1 1-10 0Q-1-1 0-12" fill="white"/>
+    </defs>
+    <ellipse fill="url(#orb)" cx="1310" cy="84" rx="400" ry="270"/>
+    <path d="M-80 30C360 454 456-60 1160-58L1260-200H-80Z" fill="url(#veil)" opacity=".34"/>
+    <path d="M-30 105C320 386 474 64 940-10" fill="none" stroke="white" opacity=".3"/>
+    <path d="M-20 694Q310 695 570 455T1480 65V700H-20" fill="url(#veil)"/>
+    <path d="M-30 675Q316 678 598 484T1500 122V700H-30" fill="url(#deep)"/>
+    <path d="M-60 584C465 790 570 422 840 519S1370 492 1540 245V710H-60" fill="url(#deep)" opacity=".79"/>
+    <path d="M-40 596C465 777 570 420 840 517S1370 489 1540 242" stroke="white" fill="none" opacity=".54"/>
+    <g opacity=".85"><use href="#star" x="69" y="203"/><use href="#star" x="442" y="111"/>
+    <use href="#star" x="122" y="546"/><use href="#star" x="1399" y="415"/>
+    <use href="#star" x="483" y="292"/></g>
+    </svg>"""
+
+
+def render_cards(page, work):
+    mark = (ROOT / "public/wand.svg").read_text()
+    # Use the original paths with the transparent background of the release banner.
+    mark = re.sub(r"<rect [^>]*/>", "", mark, count=1).replace("<svg ", '<svg class="wand" ', 1)
+    mark = mark.replace('width="512" height="512"', "", 1).replace(
+        'viewBox="0 0 512 512"', 'viewBox="30 72 455 440"'
+    )
+
+    def window(src, css=""):
+        return f"""<div class="window" style="{css}">
+        <div class="titlebar"><i></i><i></i><i></i><strong>Repo Wizard</strong></div>
+        <img src="{src}-raw.png"></div>"""
+
+    def render(name, w, h, body, cls=""):
+        path = work / f"{name}.html"
+        path.write_text(f"""<!doctype html><meta charset="utf-8"><style>{STYLE}</style>
+        <body class="{cls}" style="height:{h}px">{wallpaper()}{body}</body>""")
+        page.open(path.as_uri(), w, h)
+        page.settle(".window img")
+        assert page.js("[...document.images].every(i=>i.complete && i.naturalWidth>0)")
+        image = page.capture()
+        assert image.size == (2 * w, 2 * h)
+        if name == "banner":
+            # Guard against a zero-size SVG clip path silently erasing the mark.
+            assert sum(min(rgb) > 244 for rgb in image.crop((330, 230, 760, 590)).getdata()) > 6500
+        image.save(work / f"{name}.png", optimize=True)
+        print(name, image.size, (work / f"{name}.png").stat().st_size)
+
+    for name in ["workspace", "compare", "review"]:
+        render(name, 1296, 924, window(name, "top:48px;left:48px;width:1200px"))
+    render(
+        "banner",
+        1440,
+        656,
+        f'<div class="hero">{mark}<h1>Repo Wizard</h1><p>Pick files. Ask any AI.<br>Review every change.</p></div>'
+        + window("workspace", "top:38px;left:553px;width:828px"),
+    )
+    lockup = f'<div class="small">{mark}Repo Wizard</div>'
+    # The upper comparison crop includes actual chosen rows, both sources,
+    # and the differing key. No reconstructed code or simulated model output.
+    render(
+        "social-preview",
+        640,
+        320,
+        lockup
+        + "<h1>A’s fix. B’s test.</h1><p>Compare AI patches file by file.</p>"
+        + window("compare"),
+        "social",
+    )
+    render(
+        "social-preview-zh-square",
+        540,
+        540,
+        lockup
+        + "<h1>实现选 A，测试选 B</h1><p>把两份 AI 补丁并排看，逐个文件挑。</p>"
+        + window("compare"),
+        "social square",
+    )
+
+
 def main():
     subprocess.run(["pnpm", "web:build"], cwd=ROOT, check=True)
-    QA.mkdir(exist_ok=True)
+    QA.mkdir(parents=True, exist_ok=True)
+    print("QA", QA)
     with tempfile.TemporaryDirectory() as directory:
         work = Path(directory)
         with browser(work) as (page, base):
-            lines = walkthrough(page, base, work)
+            workspace(page, base, work)
+            walkthrough(page, base, work)
             qa_views(page, base)
-            render_cards(page, work, lines)
             check_chart(page)
-        for name, size, limit in [
-            ("compare", (2400, 1600), 1024),
-            ("review", (2400, 1600), 1024),
-            ("banner", (2400, 960), 700),
-            ("social-preview", (1280, 640), 350),
-            ("social-preview-zh-square", (1080, 1080), 350),
+            render_cards(page, work)
+        for name in [
+            "workspace",
+            "compare",
+            "review",
+            "banner",
+            "social-preview",
+            "social-preview-zh-square",
+            "benchmark-v13-render",
         ]:
-            path = work / f"{name}.png"
-            assert Image.open(path).size == size and path.stat().st_size <= limit * 1024, path
-            print(name, size, path.stat().st_size, "bytes")
-        for path in work.glob("*.png"):
-            shutil.copyfile(path, ASSETS / path.name)
+            if name == "benchmark-v13-render":
+                path = QA / (name + ".png")
+            else:
+                path = work / (name + ".png")
+                target = ASSETS / path.name
+                if not target.exists() or path.read_bytes() != target.read_bytes():
+                    shutil.copyfile(path, target)
+            with Image.open(path) as image:
+                image.resize(
+                    (320, round(320 * image.height / image.width)), Image.Resampling.LANCZOS
+                ).save(QA / (name + "-320.png"))
 
 
 if __name__ == "__main__":

@@ -2,20 +2,25 @@
   <title id="title">rw v13 vs stock Codex</title>
   <desc id="desc">Author-run CLI evaluation. On 76 tasks rw solved 62 and stock solved 60. On the held-out Python subset both solved 22 of 30. Total tokens, estimated cost and p90 wall time were lower for rw in both groups. TIE_INCONCLUSIVE because the all-task median wall-time ratio was 0.837 with a 95% interval of 0.745 to 1.048, above the 0.90 ceiling at the upper end.</desc>
   <style>
-    svg { font: 18px system-ui, sans-serif; font-variant-numeric: tabular-nums; fill: #191C20 }
-    .note { fill: #41474D }
+    svg { font: 18px system-ui, sans-serif; font-variant-numeric: tabular-nums; fill: #24243D }
+    .note { fill: #555775 }
     .head { font-size: 20px; font-weight: 600 }
-    .small { font-size: 16px; fill: #41474D }
+    .small { font-size: 16px; fill: #555775 }
     .value { font-size: 19px; font-weight: 600; text-anchor: end }
-    .rw { fill: #184ABD }
-    .stock { fill: #565D64 }
-    .rule { stroke: #D9DCD4; stroke-width: 2; fill: none }
-    .guide { stroke: #D9DCD4; fill: none }
+    .rw { fill: #6040D9 }
+    .stock { fill: #636580 }
+    .rule { stroke: #DFDFEC; stroke-width: 2; fill: none }
+    .guide { stroke: #DFDFEC; fill: none }
   </style>
-  <rect width="1040" height="760" fill="#FFFFFF"/>
-  <text x="40" y="48" font-size="28" font-weight="600">rw v13 vs stock Codex</text>
+  <rect width="1040" height="760" fill="#faf9ff" rx="20"/>
+  <rect x="16" y="105" width="1008" height="456" rx="14" fill="#fff" stroke="#e9e6f3"/>
+  <rect x="28" y="152" width="984" height="44" rx="8" fill="#f4f0ff"/>
+  <rect x="28" y="350" width="984" height="68" rx="8" fill="#f4f0ff"/>
+  <rect x="29" y="574" width="237" height="40" rx="9" fill="#eae3ff"/>
+  <rect x="100" y="642" width="400" height="26" fill="#ede8ff" rx="5"/>
+  <text x="40" y="48" font-size="30" font-weight="700">rw v13 vs stock Codex</text>
   <text x="40" y="82" class="note">CLI only · gpt-6.3-astra medium · author-run · one rollout per arm per task</text>
-  <path class="rule" d="M40 104H1000 M40 340H1000 M40 564H1000"/>
+  <path class="rule" d="M40 340H1000"/>
   <g font-weight="600">
     <text x="40" y="136">Metric</text>
     <text x="412" y="136" text-anchor="middle">Ratio to stock</text>
@@ -26,11 +31,11 @@
     </g>
   </g>
   <g class="small" text-anchor="middle">
-    <text x="252" y="166">0</text>
-    <text x="412" y="166">0.5</text>
-    <text x="572" y="166">1.0</text>
+    <text x="252" y="181">0</text>
+    <text x="412" y="181">0.5</text>
+    <text x="572" y="181">1.0</text>
   </g>
-  <path class="guide" d="M252 178V322 M412 178V322 M572 178V322 M252 422V546 M412 422V546 M572 422V546"/>
+  <path class="guide" d="M252 196V322 M412 196V322 M572 196V322 M252 422V546 M412 422V546 M572 422V546"/>
   <g class="head">
     <text x="40" y="182">All 76 paired tasks</text>
     <text x="1000" y="182" text-anchor="end">Solved 62/76 vs 60/76</text>
@@ -47,8 +52,8 @@
     <text x="40" y="536">p90 wall time</text>
   </g>
   <path class="rule" d="M252 215H572 M252 261H572 M252 307H572 M252 437H572 M252 483H572 M252 529H572"/>
-  <path stroke="#565D64" stroke-width="3" d="M572 205v20 M572 251v20 M572 297v20 M572 427v20 M572 473v20 M572 519v20"/>
-  <path stroke="#184ABD" stroke-width="8" d="M252 215H381.92 M252 261H465.12 M252 307H485.60 M252 437H372.96 M252 483H461.92 M252 529H478.88"/>
+  <path stroke="#636580" stroke-width="3" d="M572 205v20 M572 251v20 M572 297v20 M572 427v20 M572 473v20 M572 519v20"/>
+  <path stroke="#6040D9" stroke-width="9" stroke-linecap="round" d="M252 215H381.92 M252 261H465.12 M252 307H485.60 M252 437H372.96 M252 483H461.92 M252 529H478.88"/>
   <g class="rw">
     <circle cx="381.92" cy="215" r="7"/>
     <circle cx="465.12" cy="261" r="7"/>
@@ -81,12 +86,12 @@
     <text x="1000" y="490">−34.4%</text>
     <text x="1000" y="536">−29.1%</text>
   </g>
-  <text x="40" y="600" class="head">TIE_INCONCLUSIVE</text>
-  <text x="320" y="600">All-task median wall-time ratio 0.837 · 95% CI 0.745–1.048</text>
+  <text x="40" y="600" class="head rw">TIE_INCONCLUSIVE</text>
+  <text x="286" y="600">All-task median wall-time ratio 0.837 · 95% CI 0.745–1.048</text>
   <path class="rule" d="M100 655H900 M100 648v14 M900 648v14"/>
-  <path stroke="#565D64" stroke-width="2" stroke-dasharray="5 4" d="M500 637V673"/>
-  <path stroke="#565D64" stroke-width="2" d="M700 637V673"/>
-  <path stroke="#184ABD" stroke-width="4" d="M190 655H796 M190 645v20 M796 645v20"/>
+  <path stroke="#636580" stroke-width="2" stroke-dasharray="5 4" d="M500 637V673"/>
+  <path stroke="#636580" stroke-width="2" d="M700 637V673"/>
+  <path stroke="#6040D9" stroke-width="4" d="M190 655H796 M190 645v20 M796 645v20"/>
   <circle cx="374" cy="655" r="8" class="rw"/>
   <g class="small" text-anchor="middle">
     <text x="500" y="630">0.90 ceiling</text>
