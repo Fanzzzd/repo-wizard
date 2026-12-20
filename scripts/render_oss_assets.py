@@ -302,6 +302,17 @@ def check_layout(page, view, *, narrow=False):
                 tokens.length===3 && tokens.every((n,i)=>n>0 && (!i || n<=tokens[i-1])) &&
                 document.querySelector('.rw-total strong').innerText==='~'+tokens.reduce((a,b)=>a+b)+' tokens';
         })()"""), layout
+        # The spec never scrolls, the thread title is whole and the run hint
+        # says what Open Patch Arena leads to.
+        assert page.js("""(() => {
+            const spec = document.querySelector('.rw-spec');
+            const title = document.querySelector('.rw-spec-heading h1');
+            return spec.scrollHeight <= spec.clientHeight && title.scrollWidth <= title.clientWidth &&
+                document.querySelector('.rw-run-hint').innerText === '2 prepared patches. You pick per file.' &&
+                document.querySelector('.rw-format span').innerText === 'Format' &&
+                [...document.querySelectorAll('.rw-file-toolbar .rw-mode button')]
+                    .map(b => b.innerText + ':' + b.ariaPressed).join('|') === 'Full:true|Outline:false';
+        })()"""), layout
     else:
         tabs = layout["tabs"]
         assert len(tabs) == 3 and len({tab[1] for tab in tabs}) == 1, tabs
@@ -423,6 +434,14 @@ def walkthrough(page, base, work):
         rows
     )
     assert page.js("document.querySelector('.rw-checks').innerText.startsWith('No checks run')")
+    # The sample cannot run a check: the control says so and no verdict shows.
+    assert page.js("""(() => {
+        const run = document.querySelector('.rw-check-line button');
+        return run.innerText.trim() === 'Run check' && run.disabled &&
+            !document.querySelector('.rw-verified') &&
+            /^Selected · A \\+\\d+ −\\d+$/.test(
+                document.querySelectorAll('.rw-source')[1].innerText.replace(/\\s+/g, ' '));
+    })()""")
     page.assert_agent_ui()
     image = page.capture()
     check_diff(page, image, "review")
@@ -559,7 +578,9 @@ def workspace(page, base, work):
                 before,
                 after,
             )
-    page.click("Meta prompts")
+    assert page.js("""[...document.querySelectorAll('.rw-attach .rw-chip')]
+        .map(b => b.innerText.split('\\n')[0]).join('|')""") == "File tree|Git diff|Terminal|Rules"
+    page.js("""document.querySelector('.rw-attach button[aria-label^="Rules"]').click()""")
     page.settle(".rw-meta-row")
     page.js("document.querySelector('.rw-meta-row summary').click()")
     page.settle(".rw-meta-row details[open]")

@@ -19,11 +19,11 @@ Repo Wizard is a desktop coding workbench for parallel tasks. Put a webhook fix 
 
 ## Work on parallel tasks
 
-- **Left · Threads** — **+ New** starts a thread in the current worktree. It has its own draft and file selection, but shares files on disk. For changes that need separate checkouts, click the **New worktree thread** icon beside **New**. Enter a new branch name and an optional base ref.
-- **Center · Workbench** — The task spec and round stay above the code. During a run, each agent gets a card with its stage, elapsed time, output and cancel control. Open **Patch Arena** or **Review** in the same space. Use **+ Round** for a revision and **History** to revisit earlier instructions and outcomes. There’s no chat transcript to scroll through.
-- **Right · Files** — Click a filename to preview it in Monaco. Check it to include it in the task, then choose **Full** or **Outline**. The tree uses 89 file and folder icons. **Selected files** sorts by estimated tokens or name. **Related files** shows imports, callers and the dependency map. **Files** folds away for split diffs. Click **Files** in the top bar to bring it back.
+- **Left · Threads** — **New thread** starts a thread in the current worktree. It has its own draft and file selection, but shares files on disk. For changes that need a separate checkout, click **Worktree** beside the project name. Enter a new branch name and an optional base ref.
+- **Center · Workbench** — The task spec and round stay above the code. The line under the run button says what the run will produce or what is still missing. During a run, each agent gets a card with its stage, elapsed time, output and cancel control. Open **Patch Arena** or **Review** in the same space. Use **New round** for a revision and **History** to revisit earlier instructions and outcomes. There’s no chat transcript to scroll through.
+- **Right · Files** — Click a filename to preview it in Monaco. Check it to include it in the task, then choose **Full** to send the whole file or **Outline** to send signatures without function bodies. The tree uses 89 file and folder icons. **Selected files** shows each file's mode and token cost against the budget, sorted by estimated tokens or name. **Related files** shows imports, callers and the dependency map. **Files** folds away for split diffs. Click **Files** in the top bar to bring it back.
 
-Use **Auto-select** to find files from your instructions. **Signals** suggests tasks based on dependencies and available Git history. Add shared instructions or a Git diff under **Meta prompts**.
+Use **Auto-select** to find files from your instructions. **Signals** suggests tasks based on dependencies and available Git history. Under **Attach**, switch on **File tree**, **Git diff** or **Terminal** output for the prompt, and open **Rules** for shared instructions. **Format** sets how the agent returns edits.
 
 **Working** shows live runs. In **Active**, a count like **2 diff** flags files to compare. **3 pending** means three changes need a decision in **Review**. Background results and failures appear in bold until you open the thread.
 
@@ -48,11 +48,11 @@ Both proposals retry a webhook after a 504. Look at line 6. A uses `event.id`. B
 
 ![Patch Arena highlights the two keys in yellow. The file tabs show A selected for the sender, B for the test and the shared retry policy included.](docs/assets/compare.png)
 
-Choose **Use A** for `deliver.js`, **Use B** for `deliver.test.js`, and **Use shared version** for `retry.js`. B’s test checks that two HTTP attempts use the same key. To cover queue redelivery, call `deliver()` twice with the same event and compare the keys.
+The tabs group files as **Different** or **Identical**. Each tab shows which version you picked and its added and removed lines. Choose **Use A** for `deliver.js`, **Use B** for `deliver.test.js`, and **Use shared version** for `retry.js`. B’s test checks that two HTTP attempts use the same key. To cover queue redelivery, call `deliver()` twice with the same event and compare the keys.
 
 ### Review against the snapshot
 
-Click **Review 3 files**. Red and green show how your choices change the original files. **Selected · A** identifies the source of this file. **No checks run** means the combination still needs testing.
+Click **Review 3 files**. Red and green show how your choices change the original files. **Selected · A** identifies the source of this file. **No checks run** means the combination still needs testing. On desktop, **Run check** runs the detected check command in Terminal and reports its exit status. Without a detected command it opens Terminal. A pass counts only for the files applied when it ran. Apply your picks, then run it again.
 
 ![Snapshot Review shows the random key replaced by the event ID. Three files are pending and no checks have run.](docs/assets/review.png)
 
@@ -60,7 +60,7 @@ On desktop, commit or back up your work first. **Apply file** writes immediately
 
 ## Connect a coding agent
 
-Open a repository in the desktop app. Choose **More → Set up agents** to configure a trusted Agent Client Protocol (ACP) command such as `opencode acp`. Click **Probe** to see available models. Choosing or probing a provider can start its local executable with its operating-system permissions. Providers may receive code and charge for each run. A Git worktree separates files but does not sandbox commands.
+Open a repository in the desktop app. Until an agent is connected, the run button reads **Connect** plus the agent name, for example **Connect Claude Code**. Click it to list the agent's models. Choose **Set up** to add a trusted Agent Client Protocol (ACP) command such as `opencode acp` or to change the default agent. Choosing or connecting a provider can start its local executable with its operating-system permissions. Providers may receive code and charge for each run. A Git worktree separates files but does not sandbox commands.
 
 - **Agent** — Choose **Q&A** to ask about code or **Edit** to request a patch. With automatic checks off, **Generate patch** sends your task and selected context. Review opens when a patch arrives.
 - **Run & Verify** — Enable **Auto-verify** and set a trusted check command. This mode selects its own context, writes temporary edits and runs the command. Set **Turns** to 2 for one repair attempt after failure. Commands can have lasting effects outside the repository.

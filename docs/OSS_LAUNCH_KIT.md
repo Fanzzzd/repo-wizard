@@ -50,9 +50,9 @@ https://github.com/Fanzzzd/repo-wizard/blob/main/docs/BENCHMARKS.md
 
 Keep changes on separate branches, switch between running tasks and review the combined patch for each task against a snapshot.
 
-- **Left · Threads** — **+ New** shares the current checkout. **New worktree thread** creates a separate Git worktree on a new branch. Finish a review before switching worktrees. Removing a managed checkout keeps its branch. Force removal discards uncommitted files.
-- **Center · Workbench** — The task spec and numbered rounds stay above Monaco. Follow each run on an agent card, expand the log or cancel. **Compare** sends the same prompt to two to four distinct ACP provider/model pairs. Pick one version per file in **Patch Arena** and check the combined changes in **Review**. There’s no chat transcript to scroll through.
-- **Right · Files** — Browse the tree with 89 file and folder icons, sort selected files by token count and follow dependencies under **Related files**. The inspector folds away for split diffs. Click **Files** to reopen it.
+- **Left · Threads** — **New thread** shares the current checkout. **Worktree** creates a separate Git worktree on a new branch. Finish a review before switching worktrees. Removing a managed checkout keeps its branch. Force removal discards uncommitted files.
+- **Center · Workbench** — The task spec and numbered rounds stay above Monaco. Until an agent is connected, the run button connects it and the line below says what is missing. Follow each run on an agent card, expand the log or cancel. **Compare** sends the same prompt to two to four distinct ACP provider/model pairs. Pick one version per file in **Patch Arena**, where each tab shows the pick and its line count, and check the combined changes in **Review**. **Run check** reports the exit status of your check command for the applied files. There’s no chat transcript to scroll through.
+- **Right · Files** — Browse the tree with 89 file and folder icons, send each selected file as **Full** or **Outline**, sort selected files by token count and follow dependencies under **Related files**. The inspector folds away for split diffs. Click **Files** to reopen it.
 
 Manual **Copy & Paste** is off by default and can be enabled under **Settings → Legacy**.
 
@@ -109,7 +109,7 @@ https://github.com/Fanzzzd/repo-wizard
 ## Maintainer checklist
 
 - After `pnpm install`, run `uv run scripts/render_oss_assets.py` on macOS with Chrome and PingFang SC. It builds the app and takes 2× screenshots in a disposable browser profile. The macOS window frame is presentation artwork. The [CLI figure](assets/benchmark-v13.svg) is checked separately.
-- Inspect the [banner](assets/banner.png) and [Workbench](assets/workspace.png) at native resolution and 320 px. Check the three outbox branches, Round 1, Agent and Compare, `src/deliver.js` and the three selected files. The [Patch Arena](assets/compare.png) tabs should show A’s sender, B’s test and the shared policy. In [Review](assets/review.png), check three pending files, clear +/− signs and “No checks run”.
+- Inspect the [banner](assets/banner.png) and [Workbench](assets/workspace.png) at native resolution and 320 px. Check the three outbox branches, the full thread title, Round 1, Agent and Compare, the **Attach** chips, `src/deliver.js` with all 21 lines and the three selected files. The [Patch Arena](assets/compare.png) tabs should show A’s sender, B’s test and the shared policy, each with its line count. In [Review](assets/review.png), check three pending files, clear +/− signs, “No checks run” and the disabled **Run check**.
 - The default QA directory is `/tmp/rw-v2-qa/`. Check dark Workbench, narrow Workbench and Patch Arena, and the disabled Legacy switch in Settings. Review the 320 px thumbnails before publishing. Use `RW_CAPTURE_DIR` to choose a different output directory.
 - Use the [English card](assets/social-preview.png) for GitHub and X. For 小红书 and 朋友圈, start with the [square card](assets/social-preview-zh-square.png), then show Patch Arena and Review.
 - Replace `[tag]`, use absolute links in published release notes, and verify downloads, checksums and platform requirements for that build. Keep the [benchmark report](BENCHMARKS.md) separate from product claims.
