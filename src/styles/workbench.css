@@ -10,6 +10,7 @@
 }
 .rw-top .rw-files-toggle,
 .rw-thread-group,
+.rw-thread-heading,
 .rw-thread-meta,
 .rw-branch,
 .rw-spec-heading,
@@ -81,9 +82,38 @@
 .rw-threads .rw-side-head button:first-of-type {
   background: var(--brand-wash);
 }
+.rw-thread-filters {
+  display: flex;
+  flex: none;
+  justify-content: space-between;
+  overflow-x: auto;
+  scrollbar-width: thin;
+  margin: 0 6px 10px;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--muted-foreground);
+  font-variant-numeric: tabular-nums;
+}
+.rw-thread-filters button {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  padding: 4px 5px;
+  border-radius: 7px;
+}
+.rw-thread-filters:has(svg) button {
+  padding-inline: 3px;
+}
+.rw-thread-filters button:hover,
+.rw-thread-row:is(:hover, :focus-within) .rw-thread {
+  background: var(--accent);
+}
+.rw-thread-filters [aria-pressed='true'] {
+  color: var(--brand);
+  background: var(--brand-wash);
+}
 .rw-thread-group {
-  padding: 8px 14px;
-  margin-bottom: 4px;
+  padding: 4px 14px;
   font-size: 13px;
   color: var(--text-secondary);
 }
@@ -94,54 +124,118 @@
 .rw-thread-list {
   flex: 1;
   overflow: auto;
-  padding: 0 8px;
+  padding: 0 8px 12px;
 }
 .rw-thread-list > p {
   padding: 8px;
   font-size: 12px;
   color: var(--text-secondary);
 }
+.rw-thread-list .rw-thread-label {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 10px 8px 5px;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--muted-foreground);
+}
+button.rw-thread-label:hover {
+  color: var(--foreground);
+}
 .rw-thread-row {
   position: relative;
-  margin-bottom: 4px;
+  margin-bottom: 2px;
+  --status-color: var(--text-secondary);
+  --status-wash: var(--muted);
 }
 .rw-thread {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  gap: 6px;
+  gap: 4px;
   width: 100%;
   text-align: left;
-  padding: 10px 9px 10px 12px;
+  padding: 8px;
   border-radius: 7px;
   font-size: 13px;
-}
-.rw-thread:hover,
-.rw-thread-row:focus-within {
-  background: var(--accent);
 }
 .rw-thread[aria-current] {
   background: color-mix(in srgb, var(--brand) 9%, var(--card));
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--brand) 18%, transparent);
 }
-.rw-thread[aria-current] strong {
-  color: var(--foreground);
+.rw-thread-heading strong {
+  flex: 1;
+  font-weight: 500;
+  letter-spacing: -0.15px;
 }
-.rw-thread-row > button:last-child {
+.rw-thread-heading small {
+  font-size: 11px;
+  white-space: nowrap;
+}
+.rw-thread-dot {
+  width: 7px;
+  height: 7px;
+  flex: none;
+  border-radius: 50%;
+  background: var(--status-color);
+}
+.rw-thread-row[data-state='idle'] .rw-thread-dot {
+  background: transparent;
+  border: 1px solid var(--muted-foreground);
+}
+.rw-thread-row[data-unread] strong {
+  font-weight: 600;
+}
+.rw-thread-row[data-unread] .rw-thread-dot {
+  outline: 1px solid var(--brand);
+  outline-offset: 2px;
+}
+.rw-thread-row[data-state='working'] {
+  --status-color: var(--brand);
+}
+.rw-thread-row[data-state='working'] small {
+  color: var(--brand);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .rw-thread-row[data-state='working'] .rw-thread-dot {
+    animation: thread-pulse 1.25s ease-in-out infinite alternate;
+  }
+}
+@keyframes thread-pulse {
+  to {
+    opacity: 0.4;
+  }
+}
+.rw-thread-actions {
+  display: flex;
   position: absolute;
-  right: 3px;
+  right: 4px;
   top: 6px;
-  --control-size: 25px;
+  --control-size: 24px;
   opacity: 0;
-  background: var(--card);
+  pointer-events: none;
 }
-.rw-thread-row:is(:hover, :focus-within) > button:last-child {
+.rw-thread-row:is(:hover, :focus-within) .rw-thread-actions {
   opacity: 1;
+  pointer-events: auto;
 }
-.rw-thread-row:is(:hover, :focus-within) strong {
-  padding-right: 23px;
+.rw-thread-row:is(:hover, :focus-within) small {
+  display: none;
+}
+.rw-thread-row:is(:hover, :focus-within) .rw-thread-heading {
+  padding-right: 44px;
 }
 .rw-thread-meta {
   justify-content: space-between;
+  gap: 3px;
+}
+.rw-thread-options {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(154px, 1fr));
+  gap: 4px;
+}
+.rw-thread-options button {
+  justify-content: start;
 }
 .rw-branch {
   font: 400 11px/18px var(--font-mono);
@@ -164,23 +258,22 @@
   line-height: 16px;
   white-space: nowrap;
 }
-.rw-thread-status[data-state='compared'],
-.rw-thread-status[data-state='running'] {
-  color: var(--brand);
-  background: var(--card);
+.rw-thread-row[data-state='review'] {
+  --status-color: var(--warning);
+  --status-wash: var(--compare-line);
 }
-.rw-thread-status[data-state='applied'] {
-  background: var(--add-line);
-  color: var(--success);
+.rw-thread-row[data-state='done'] {
+  --status-color: var(--success);
+  --status-wash: var(--add-line);
 }
-.rw-thread-meta:has([data-state='reviewing']) {
-  gap: 3px;
-  letter-spacing: -0.2px;
+.rw-thread-row[data-state='failed'] {
+  --status-color: var(--destructive);
+  --status-wash: var(--remove-line);
 }
-.rw-thread-status[data-state='reviewing'] {
-  padding-inline: 3px;
-  background: var(--compare-line);
-  color: var(--warning);
+.rw-thread-status {
+  color: var(--status-color);
+  background: var(--status-wash);
+  padding: 1px 4px;
 }
 .rw-thread-foot {
   color: var(--muted-foreground);
@@ -692,12 +785,15 @@
   }
 }
 @media (hover: none) {
-  .rw-thread-row > button:last-child {
+  .rw-thread-actions {
     opacity: 1;
-    background: transparent;
+    pointer-events: auto;
   }
-  .rw-thread-row strong {
-    padding-right: 20px;
+  .rw-thread-heading {
+    padding-right: 44px;
+  }
+  .rw-thread-heading small {
+    display: none;
   }
 }
 .rw-agent-slots {
@@ -730,13 +826,6 @@
 }
 .rw-files-drawer .rw-side-head {
   height: 42px;
-}
-.rw-files-drawer .rw-thread-row > button:last-child {
-  opacity: 1;
-  background: transparent;
-}
-.rw-files-drawer .rw-thread-row strong {
-  padding-right: 22px;
 }
 .rw-files-drawer .rw-threads .rw-side-head .grow {
   display: none;

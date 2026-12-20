@@ -574,15 +574,25 @@ export function createDemoWorkspacePatch(
     'sample-validate',
     test
   );
+  const fourth = draft(
+    'Drop stale retry headers',
+    'Clear retry headers after a successful delivery.',
+    [deliver, test],
+    main,
+    'sample-headers'
+  );
+  const now = Date.now();
   return {
     ...patch,
     worktrees: [main, fix, jitter],
     activeThreadId: first.id,
     threads: [
       snapshot(sample, first),
-      second,
+      { ...second, createdAt: now - 120000, updatedAt: now - 120000 },
       {
         ...third,
+        createdAt: now - 7200000,
+        updatedAt: now - 3600000,
         rounds: [
           {
             ...third.rounds[0],
@@ -590,6 +600,22 @@ export function createDemoWorkspacePatch(
             summary: 'Validated event IDs before dispatch',
             touchedFiles: [deliver, test],
             addedLines: 8,
+          },
+        ],
+      },
+      {
+        ...fourth,
+        createdAt: now - 14400000,
+        updatedAt: now - 10800000,
+        settled: true,
+        rounds: [
+          {
+            ...fourth.rounds[0],
+            status: 'applied',
+            summary: 'Removed stale headers after delivery',
+            touchedFiles: [deliver, test],
+            addedLines: 5,
+            removedLines: 2,
           },
         ],
       },

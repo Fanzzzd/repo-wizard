@@ -1,5 +1,14 @@
 import {
+  Archive,
+  ArchiveRestore,
+  Check,
+  ChevronDown,
+  ChevronRight,
   Ellipsis,
+  Mail,
+  Pin,
+  PinOff,
+  Undo2,
   GitBranch,
   GitFork,
   Plus,
@@ -8,10 +17,17 @@ import {
   X,
 } from 'lucide';
 import { isDemoPath } from '#lib/demo_sentinel';
-import { M, type H, type AppModel } from '../types';
+import {
+  M,
+  type H,
+  type AppModel,
+  type ThreadSession,
+  type ThreadFilterMode,
+} from '../types';
 import { basename } from '../state/domain';
 import {
-  activeRound,
+  threadGroups,
+  threadStatus,
   leftDrawer,
   projectPath,
   threadBadge,
@@ -28,12 +44,113 @@ export const branchBadge = (h: H, branch: string) =>
       h.span.class('truncate').children(branch)
     );
 
+export function threadActions(s: ThreadSession) {
+  const { id, pinned, settled, archived } = s;
+  return [
+    {
+      title: pinned ? 'Unpin thread' : 'Pin thread',
+      node: pinned ? PinOff : Pin,
+      action: M.PinThread({ id, pinned: !pinned }),
+    },
+    {
+      title: settled ? 'Unsettle thread' : 'Settle thread',
+      node: settled ? Undo2 : Check,
+      action: M.SettleThread({ id, settled: !settled }),
+    },
+    {
+      title: 'Mark thread unread',
+      node: Mail,
+      action: M.MarkThreadUnread({ id }),
+    },
+    {
+      title: archived ? 'Unarchive thread' : 'Archive thread',
+      node: archived ? ArchiveRestore : Archive,
+      action: M.ArchiveThread({ id, archived: !archived }),
+    },
+  ];
+}
+
+function activity(updatedAt: number) {
+  const minutes = Math.floor((Date.now() - updatedAt) / 60000);
+  if (minutes < 1) return 'now';
+  if (minutes < 60) return minutes + 'm';
+  if (minutes < 1440) return Math.floor(minutes / 60) + 'h';
+  return Math.floor(minutes / 1440) + 'd';
+}
+
+function threadRow(h: H, m: AppModel, s: ThreadSession) {
+  const { id, title, settled } = s;
+  const status = threadStatus(s);
+  const badge = threadBadge(s);
+  const time = status === 'working' ? badge : activity(s.updatedAt);
+  return h.div
+    .key(id)
+    .class('rw-thread-row')
+    .attrs({
+      'data-state': status,
+      'data-unread': s.unread ? 'true' : undefined,
+    })
+    .children(
+      h.button
+        .class('rw-thread')
+        .attrs({
+          title: title + ' · ' + s.worktreePath,
+          'aria-current': id === m.activeThreadId ? 'true' : undefined,
+          'aria-label': title,
+          'aria-description': [
+            s.unread && 'Unread',
+            s.branch,
+            badge,
+            s.pinned && 'Pinned',
+            settled && 'Settled',
+            s.archived && 'Archived',
+          ]
+            .filter(Boolean)
+            .join(', '),
+        })
+        .on('click', M.SelectThread({ id }))
+        .children(
+          h.span
+            .class('rw-thread-heading')
+            .children(
+              h.span.class('rw-thread-dot'),
+              h.strong.class('truncate').children(title),
+              h.small(time)
+            ),
+          h.span
+            .class('rw-thread-meta')
+            .children(
+              branchBadge(h, s.branch),
+              status !== 'working' &&
+                h.span.class('rw-thread-status').children(badge)
+            )
+        ),
+      h.div
+        .class('rw-thread-actions')
+        .children(
+          status !== 'working' &&
+            iconButton(
+              h,
+              (settled ? 'Unsettle ' : 'Settle ') + title,
+              M.SettleThread({ id, settled: !settled }),
+              settled ? Undo2 : Check
+            ),
+          iconButton(h, 'Manage ' + title, M.EditThread({ id }), Ellipsis)
+        )
+    );
+}
+
 export function ThreadSidebar(h: H, m: AppModel) {
   const sample = isDemoPath(m.rootPath),
-    query = m.threadFilter.trim().toLowerCase();
-  const visible = m.threads.filter(s =>
-    (s.title + ' ' + s.branch).toLowerCase().includes(query)
-  );
+    query = m.threadFilter.trim(),
+    mode = m.threadFilterMode;
+  const { lists, groups } = threadGroups(m);
+  const expanded = m.settledExpanded;
+  const disclosure = mode === 'active' && lists.settled.length > 0;
+  const filters: ThreadFilterMode[] = ['active', 'working', 'done', 'settled'];
+  if (m.threads.some(s => s.archived) || mode === 'archived')
+    filters.push('archived');
+  if (mode === 'all') filters.push('all');
   const unused = m.worktrees.filter(
     w =>
       !w.isBare &&
@@ -60,6 +177,27 @@ export function ThreadSidebar(h: H, m: AppModel) {
             M.OpenModal({ modal: 'worktree' }),
             GitFork
           )
+        ),
+      h.div
+        .class('rw-thread-filters')
+        .attrs({ role: 'group', 'aria-label': 'Thread status' })
+        .children(
+          filters.map(filter => {
+            const label = filter[0].toUpperCase() + filter.slice(1);
+            const count = lists[filter].length;
+            return h.button
+              .key(filter)
+              .attrs({
+                'aria-pressed': filter === mode ? 'true' : 'false',
+                'aria-label': label,
+                title: label + ' (' + count + ')',
+              })
+              .on('click', M.SetThreadFilterMode({ mode: filter }))
+              .children(
+                filter === 'archived' ? icon(h, Archive, 13) : label,
+                count > 0 && h.span(String(count))
+              );
+          })
         ),
       (m.threads.length >= 4 || !!query) &&
         h.div
@@ -89,42 +227,27 @@ export function ThreadSidebar(h: H, m: AppModel) {
           )
         ),
       h.div.class('rw-thread-list thin-scrollbar').children(
-        !visible.length && query && h.p('No matching threads'),
-        visible.map(s => {
-          const current = s.id === m.activeThreadId;
-          return h.div
-            .key(s.id)
-            .class('rw-thread-row')
+        !groups.length &&
+          !disclosure &&
+          h.p(query ? 'No matching threads' : 'No threads in this view'),
+        groups.map(({ title, items }) =>
+          h.div.key(title || mode).children(
+            title && h.h3.class('rw-thread-label').children(title),
+            items.map(s => threadRow(h, m, s))
+          )
+        ),
+        disclosure &&
+          h.button
+            .class('rw-thread-label')
+            .attr('aria-expanded', expanded ? 'true' : 'false')
+            .on('click', M.ToggleSettled())
             .children(
-              h.button
-                .class('rw-thread')
-                .attrs({
-                  title: s.title + ' · ' + s.worktreePath,
-                  'aria-current': current ? 'true' : undefined,
-                  'aria-label': s.title,
-                })
-                .on('click', M.SelectThread({ id: s.id }))
-                .children(
-                  h.strong.class('truncate').children(s.title),
-                  h.span
-                    .class('rw-thread-meta')
-                    .children(
-                      branchBadge(h, s.branch),
-                      h.span
-                        .class('rw-thread-status')
-                        .attr('data-state', activeRound(s).status)
-                        .children(threadBadge(s))
-                    )
-                ),
-              iconButton(
-                h,
-                'Manage ' + s.title,
-                M.EditThread({ id: s.id }),
-                Ellipsis
-              )
-            );
-        }),
+              icon(h, expanded ? ChevronDown : ChevronRight, 12),
+              'Settled (' + lists.settled.length + ')'
+            ),
+        disclosure && expanded && lists.settled.map(s => threadRow(h, m, s)),
         !query &&
+          mode === 'active' &&
           unused.map(w =>
             button(
               h,

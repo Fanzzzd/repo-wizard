@@ -1,5 +1,6 @@
 import { isDemoPath } from '#lib/demo_sentinel';
-import { Schema } from 'effect';
+import { Schema, Stream } from 'effect';
+import { Subscription } from 'effect/ui';
 import { Html, HtmlSubscription } from 'effect/ui/html';
 import { ToastProvider } from 'effect/ui/kit';
 import { isTauri } from '@tauri-apps/api/core';
@@ -188,6 +189,10 @@ function closeFileEscape(m: AppModel) {
     return M.CloseFile();
   });
 }
+const threadClock = Subscription.make(
+  'thread-clock',
+  Stream.tick('1 minute').pipe(Stream.drop(1), Stream.as(M.ThreadClockTick()))
+);
 export const Observatory = Html.component({
   name: 'Observatory',
   model: AppModel,
@@ -229,6 +234,9 @@ export const Observatory = Html.component({
       M.SetPaneWidth({ width })
     ),
     shortcuts(m),
+    !!m.threads.length &&
+      (m.drawer === 'threads' || (m.leftRailOpen && !leftDrawer(m))) &&
+      threadClock,
     m.view === 'review' && reviewKeys(m),
     m.view === 'workspace' && !!m.activeFilePath && closeFileEscape(m),
     isTauri() && instanceEvents,

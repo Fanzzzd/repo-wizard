@@ -5,6 +5,7 @@ import {
   type AppModel,
   type AppMessage,
   type ThreadSession,
+  type ThreadStatus,
   type ThreadRound,
   type WorktreeInfo,
   type Project,
@@ -83,6 +84,8 @@ function workingState(m: AppModel | ThreadSession) {
     verifyCmd: m.verifyCmd ?? '',
     maxTurns: m.maxTurns ?? 2,
     autoVerify: m.autoVerify ?? true,
+    preparing: m.preparing,
+    preparingComparison: m.preparingComparison,
     runs: m.runs,
     harness: m.harness ?? null,
     pendingVerification: m.pendingVerification ?? null,
@@ -126,51 +129,163 @@ export function makeThread(
     worktreePath: tree.path,
     branch: tree.branch ?? (tree.head.slice(0, 8) || 'Detached'),
     isManagedWorktree: tree.isManaged && !tree.isMain,
+    pinned: false,
+    settled: false,
+    archived: false,
+    unread: false,
     createdAt: now,
     updatedAt: now,
     rounds: [round],
     activeRoundId: round.id,
   };
 }
-export function threadBadge(s: ThreadSession) {
-  if (s.review) {
-    const n = reviewCounts(s.review);
-    return n.pending + n.error ? n.pending + n.error + ' pending' : 'Review';
-  }
+function working(s: ThreadSession | AppModel) {
+  return !!(
+    s.runs.length ||
+    s.preparing ||
+    s.preparingComparison ||
+    (s.reviewBusy && !s.review) ||
+    s.submittedComparison?.slots.some(c => c.isAnalyzing)
+  );
+}
+export function threadStatus(s: ThreadSession): ThreadStatus {
+  if (working(s)) return 'working';
+  if (s.review) return 'review';
   const { status } = activeRound(s);
-  if (status === 'compared') {
-    const files = comparisonFiles(s);
-    const n = files.filter(f => f.kind === 'different').length;
-    return n ? n + ' diff' : files.length + ' files';
+  if (status === 'failed') return 'failed';
+  if (status === 'applied' || status === 'done') return 'done';
+  const slots = s.submittedComparison?.slots;
+  if (slots?.some(c => c.analysis?.operations.length)) return 'review';
+  if (slots?.some(c => c.error) || s.harness?.stage === 'failed')
+    return 'failed';
+  return slots?.some(c => c.analysis) ? 'done' : 'idle';
+}
+export function threadBadge(s: ThreadSession) {
+  switch (threadStatus(s)) {
+    case 'working': {
+      const slots = s.submittedComparison?.slots;
+      if (
+        !slots ||
+        slots.length < 2 ||
+        !slots.some(c => c.isStreaming || c.isAnalyzing)
+      )
+        return 'Working';
+      return (
+        'Working · ' +
+        slots.filter(c => !c.isStreaming && !c.isAnalyzing).length +
+        '/' +
+        slots.length
+      );
+    }
+    case 'review': {
+      if (s.review) {
+        const n = reviewCounts(s.review);
+        return n.pending + n.error
+          ? n.pending + n.error + ' pending'
+          : 'Review';
+      }
+      const files = comparisonFiles(s);
+      const n = files.filter(f => f.kind === 'different').length;
+      return n
+        ? n + ' diff'
+        : files.length + (files.length === 1 ? ' file' : ' files');
+    }
+    case 'failed':
+      return 'Failed';
+    case 'done':
+      return 'Done';
+    case 'idle':
+      return 'Draft';
   }
-  return status[0].toUpperCase() + status.slice(1);
+}
+
+export function threadGroups(m: AppModel) {
+  const query = m.threadFilter.trim().toLowerCase();
+  const all = m.threads.filter(s =>
+    (s.title + ' ' + s.branch).toLowerCase().includes(query)
+  );
+  const active = all.filter(s => !s.archived && !s.settled);
+  const working: ThreadSession[] = [],
+    done: ThreadSession[] = [],
+    other: ThreadSession[] = [];
+  for (const s of active) {
+    const status = threadStatus(s);
+    if (status === 'working') working.push(s);
+    else if (status === 'done') done.push(s);
+    else if (!s.pinned) other.push(s);
+  }
+  const settled = all.filter(s => !s.archived && s.settled);
+  const archived = all.filter(s => s.archived);
+  const lists = { active, working, done, settled, archived, all };
+  const mode = m.threadFilterMode;
+  const groups =
+    mode === 'active'
+      ? [
+          { title: 'Pinned', items: active.filter(s => s.pinned) },
+          { title: 'Working', items: working.filter(s => !s.pinned) },
+          { title: 'Active', items: other },
+          { title: 'Done', items: done.filter(s => !s.pinned) },
+        ]
+      : [{ title: '', items: lists[mode] }];
+  return { lists, groups: groups.filter(g => g.items.length) };
+}
+
+type Result = 'failed' | 'done';
+function runResult(
+  s: ThreadSession,
+  m: AppModel,
+  msg: AppMessage
+): Result | undefined {
+  switch (msg._tag) {
+    case 'Failed':
+      if (msg.scope === 'prompt' || msg.scope === 'review') return 'failed';
+      break;
+    case 'AcpDone':
+      if (s.runs.some(r => r.id === msg.id && r.target === 'single'))
+        return msg.error ? 'failed' : 'done';
+      break;
+    case 'HarnessDone':
+      if (s.runs.some(r => r.id === msg.id && r.harness))
+        return m.harness?.stage === 'failed' ? 'failed' : 'done';
+      break;
+  }
 }
 function outcome(
   m: AppModel,
   round: ThreadRound,
-  completed?: AppModel['review']
+  completed?: AppModel['review'],
+  result?: Result
 ): ThreadRound {
   const applied = completed && reviewCounts(completed).applied;
   const review = applied ? completed : m.review;
-  const comparison = review?.origin === 'task' ? null : m.submittedComparison;
-  const status = applied
-    ? 'applied'
-    : review
-      ? 'reviewing'
-      : !isIdle(m)
-        ? 'running'
-        : comparison
-          ? 'compared'
-          : round.status === 'applied'
-            ? 'applied'
-            : 'draft';
-  if (status === 'applied' && !applied) return round;
+  const comparison =
+    result || review?.origin === 'task' ? null : m.submittedComparison;
+  let status: ThreadRound['status'];
+  if (applied) status = 'applied';
+  else if (review) status = 'reviewing';
+  else if (result) status = result;
+  else if (m.runs.length || comparison?.slots.some(c => c.isAnalyzing))
+    status = 'running';
+  else if (
+    round.status === 'applied' ||
+    round.status === 'done' ||
+    round.status === 'failed'
+  )
+    return round;
+  else if (comparison) {
+    const slots = comparison.slots;
+    status =
+      !slots.some(c => c.analysis?.operations.length) &&
+      slots.some(c => c.error)
+        ? 'failed'
+        : 'compared';
+  } else status = completed ? 'done' : 'draft';
   const changes = review?.changes.filter(
     c => !applied || c.status === 'applied'
   );
   const touchedFiles =
     changes?.map(c => getOperationTargetPath(c.operation)) ??
-    comparisonFiles(m).map(f => f.path);
+    comparisonFiles({ submittedComparison: comparison }).map(f => f.path);
   // Before review the counts describe the first proposal, never a sum of
   // overlapping alternatives. Once staged, count only the selected operations.
   const baseline = comparison?.slots.find(c => c.analysis);
@@ -232,15 +347,17 @@ function outcome(
 export function snapshot(
   m: AppModel,
   s: ThreadSession,
-  completed?: AppModel['review']
+  completed?: AppModel['review'],
+  result?: Result
 ): ThreadSession {
   const state = workingState(m);
   const keys = Object.keys(state) as (keyof typeof state)[];
   const before = activeRound(s);
   if (
     !completed &&
+    !result &&
     keys.every(k => state[k] === s[k]) &&
-    (before.status === 'applied' ||
+    (['applied', 'done', 'failed'].includes(before.status) ||
       before.instructions ===
         (m.submittedComparison?.taskText ?? m.instructions))
   )
@@ -250,7 +367,7 @@ export function snapshot(
     m.review.changes === s.review?.changes &&
     before.status === 'reviewing'
       ? before
-      : outcome(m, before, completed);
+      : outcome(m, before, completed, result);
   return {
     ...s,
     ...state,
@@ -262,13 +379,41 @@ export function syncThread(t: Transition, previous: AppModel, msg: AppMessage) {
   const m = t.model,
     s = activeThread(m);
   if (s) {
-    const next = snapshot(
+    const result = runResult(s, m, msg);
+    let next = snapshot(
       m,
       s,
-      msg._tag === 'ReviewFinished' && !m.review ? previous.review : null
+      msg._tag === 'ReviewFinished' && !m.review ? s.review : null,
+      result
     );
-    if (next !== s)
+    if (next !== s) {
+      const background = s.id !== previous.activeThreadId;
+      const finished =
+        !!result ||
+        msg._tag === 'AcpDone' ||
+        msg._tag === 'ReviewReady' ||
+        msg._tag === 'AnalysisFailed' ||
+        (msg._tag === 'Analyzed' && !working(next));
+      const resume =
+        working(next) ||
+        (!s.reviewBusy && m.reviewBusy) ||
+        (!s.review && m.review) ||
+        (m.submittedComparison &&
+          s.submittedComparison?.generation !==
+            m.submittedComparison.generation) ||
+        (finished && threadStatus(next) === 'failed');
+      if (resume && (s.archived || s.settled)) {
+        next = { ...next, archived: false, settled: false };
+        if (
+          !background &&
+          (m.threadFilterMode === 'settled' ||
+            m.threadFilterMode === 'archived')
+        )
+          t.patch({ threadFilterMode: 'active' });
+      }
+      if (background && finished) next = { ...next, unread: true };
       t.patch({ threads: m.threads.map(x => (x === s ? next : x)) });
+    }
   }
   if (
     previous.view !== m.view ||
@@ -304,6 +449,8 @@ export function restoreThreads(
       content: '',
       context: [],
       media: null,
+      preparing: null,
+      preparingComparison: null,
       runs: [],
       reviewBusy: false,
       reviewError: '',
@@ -503,7 +650,7 @@ export function updateThreads(t: Transition, msg: AppMessage) {
       expanded: sample || w.path === m.rootPath ? m.expanded : [],
     };
     const s = makeThread(fresh, w, title);
-    patch({ threads: [s, ...m.threads] });
+    patch({ threads: [s, ...m.threads], threadFilterMode: 'active' });
     activate(t, s);
   }
   if (!active) return;
@@ -521,6 +668,37 @@ export function updateThreads(t: Transition, msg: AppMessage) {
     if (s) removeSession(t, s, true);
     return;
   }
+  switch (msg._tag) {
+    case 'PinThread':
+    case 'SettleThread':
+    case 'ArchiveThread':
+    case 'MarkThreadUnread': {
+      const s = m.threads.find(x => x.id === msg.id);
+      if (!s) return;
+      const state = s === active ? m : s;
+      if (
+        msg._tag === 'ArchiveThread' &&
+        msg.archived &&
+        (state.review || state.reviewBusy || working(state))
+      )
+        return warn('Finish the active turn or review before archiving.');
+      if (msg._tag === 'SettleThread' && msg.settled && working(state))
+        return warn('Wait for the active run to finish before settling.');
+      const changes =
+        msg._tag === 'PinThread'
+          ? { pinned: msg.pinned }
+          : msg._tag === 'SettleThread'
+            ? { settled: msg.settled }
+            : msg._tag === 'ArchiveThread'
+              ? { archived: msg.archived }
+              : { unread: true };
+      patch({
+        threads: m.threads.map(x => (x === s ? { ...x, ...changes } : x)),
+        ...(m.modal === 'thread' ? { modal: null, threadTarget: null } : {}),
+      });
+      return;
+    }
+  }
   if (
     m.worktreeBusy ||
     m.loading ||
@@ -535,6 +713,10 @@ export function updateThreads(t: Transition, msg: AppMessage) {
       if (!s || !switching(s.worktreePath)) break;
       if (!m.worktrees.some(w => w.path === s.worktreePath))
         return warn('This worktree is no longer available.');
+      if (s.unread)
+        patch({
+          threads: m.threads.map(x => (x === s ? { ...x, unread: false } : x)),
+        });
       if (s === active) return patch({ drawer: null });
       activate(t, s);
       break;
@@ -654,9 +836,17 @@ export function updateThreads(t: Transition, msg: AppMessage) {
       patch({
         threads: m.threads.map(s =>
           s === active
-            ? { ...s, rounds: [...s.rounds, round], activeRoundId: round.id }
+            ? {
+                ...s,
+                updatedAt: Date.now(),
+                settled: false,
+                archived: false,
+                rounds: [...s.rounds, round],
+                activeRoundId: round.id,
+              }
             : s
         ),
+        threadFilterMode: 'active',
         view: 'workspace',
         panel: 'compose',
         specCollapsed: false,

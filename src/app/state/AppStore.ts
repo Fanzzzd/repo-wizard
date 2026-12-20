@@ -95,7 +95,11 @@ export function transition(previous: AppModel, message: AppMessage) {
       jobs.push(...commands);
     },
     send: msg => {
-      if (msg._tag !== 'AcpChunk' && msg._tag !== 'TerminalChunk')
+      if (
+        msg._tag !== 'AcpChunk' &&
+        msg._tag !== 'TerminalChunk' &&
+        msg._tag !== 'ThreadClockTick'
+      )
         model = { ...model, log: [msg._tag, ...model.log.slice(0, 59)] };
       update(t, msg);
     },
@@ -116,8 +120,6 @@ export function transition(previous: AppModel, message: AppMessage) {
         ...hydrate(foreground, s),
         activeThreadId: owner,
         loading: false,
-        preparing: null,
-        preparingComparison: null,
         worktreeBusy: false,
       };
       t.send(message);
@@ -327,6 +329,19 @@ function update(t: Transition, msg: AppMessage, confirmed = false): void {
     case 'ToggleSpec':
       patch({ specCollapsed: !m.specCollapsed, panel: 'compose' });
       break;
+    case 'ThreadClockTick':
+      // Re-render relative activity without changing or persisting the sessions.
+      break;
+    case 'ToggleSettled':
+      patch({ settledExpanded: !m.settledExpanded });
+      break;
+    case 'SetThreadFilterMode':
+      patch({ threadFilterMode: msg.mode });
+      break;
+    case 'PinThread':
+    case 'SettleThread':
+    case 'ArchiveThread':
+    case 'MarkThreadUnread':
     case 'SelectThread':
     case 'NewThreadInWorktree':
     case 'NewThread':

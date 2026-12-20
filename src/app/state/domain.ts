@@ -107,6 +107,8 @@ export function initialModel(): AppModel {
     rightRailWidth: 268,
     specCollapsed: false,
     threadFilter: '',
+    threadFilterMode: 'active',
+    settledExpanded: false,
     threadTitle: '',
     threadTarget: null,
     branchName: '',

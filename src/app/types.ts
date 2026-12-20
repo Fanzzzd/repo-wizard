@@ -1,4 +1,4 @@
-import { Schema as S } from 'effect';
+import { Effect, Schema as S } from 'effect';
 import { UiSchema } from 'effect/ui';
 import type { Html } from 'effect/ui/html';
 import type {
@@ -317,12 +317,30 @@ export const Worktree = dto<WorktreeInfo>(
   'isMain'
 );
 const Status = dto<GitStatus>('hasStagedChanges', 'hasUnstagedChanges');
+export type ThreadStatus = 'working' | 'review' | 'failed' | 'done' | 'idle';
+const ThreadFilterMode = S.Literals([
+  'active',
+  'working',
+  'done',
+  'settled',
+  'archived',
+  'all',
+]);
+export type ThreadFilterMode = typeof ThreadFilterMode.Type;
 export const ThreadRound = S.Struct({
   id: str,
   number: num,
   instructions: str,
   mode: TaskMode,
-  status: S.Literals(['draft', 'running', 'compared', 'reviewing', 'applied']),
+  status: S.Literals([
+    'draft',
+    'running',
+    'compared',
+    'reviewing',
+    'applied',
+    'failed',
+    'done',
+  ]),
   summary: str,
   touchedFiles: paths,
   addedLines: num,
@@ -355,6 +373,7 @@ export const ThreadDraft = S.Struct({
   tokenSort: bool,
   expanded: paths,
 });
+const defaultFalse = bool.pipe(S.withDecodingDefaultKey(Effect.succeed(false)));
 const SavedThread = S.Struct({
   ...ThreadDraft.fields,
   id: str,
@@ -365,12 +384,18 @@ const SavedThread = S.Struct({
   isManagedWorktree: bool,
   createdAt: num,
   updatedAt: num,
+  pinned: defaultFalse,
+  settled: defaultFalse,
+  archived: defaultFalse,
+  unread: defaultFalse,
   rounds: S.Array(ThreadRound),
   activeRoundId: str,
 });
 // Native runs, context buffers and progress never resume from disk.
 export const ThreadSession = S.Struct({
   ...SavedThread.fields,
+  preparing: S.NullOr(Action),
+  preparingComparison: S.NullOr(SubmittedComparison),
   runs: S.Array(Run),
   harness: S.NullOr(HarnessProgress),
   pendingVerification: S.NullOr(HarnessVerification),
@@ -406,6 +431,8 @@ export const AppModel = S.Struct({
   workbenchFilesOpen: bool,
   specCollapsed: bool,
   threadFilter: str,
+  threadFilterMode: ThreadFilterMode,
+  settledExpanded: bool,
   threadTitle: str,
   threadTarget: maybe,
   branchName: str,
@@ -523,6 +550,13 @@ export const AppMessage = UiSchema.TaggedEnum({
   NewThread: {},
   NewThreadInWorktree: { worktreePath: str },
   SelectThread: id,
+  PinThread: { ...id, pinned: bool },
+  SettleThread: { ...id, settled: bool },
+  ArchiveThread: { ...id, archived: bool },
+  MarkThreadUnread: id,
+  SetThreadFilterMode: { mode: ThreadFilterMode },
+  ToggleSettled: {},
+  ThreadClockTick: {},
   EditThread: id,
   RenameThread: { ...id, title: str },
   DeleteThread: {

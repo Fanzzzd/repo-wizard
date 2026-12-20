@@ -5,7 +5,8 @@ import {
   DEMO_FILES,
   DEMO_ROOT,
 } from '#lib/demo_workspace';
-import { M, type AppMessage, type AppModel } from '../types';
+import { M, Project, type AppMessage, type AppModel } from '../types';
+import { paletteItems } from '../components/CommandPalette';
 import { projectData, transition } from './AppStore';
 import { type Job, SaveProject } from './commands';
 import { idle, initialModel, project } from './domain';
@@ -15,6 +16,8 @@ import {
   localTree,
   projectPath,
   threadBadge,
+  threadGroups,
+  threadStatus,
 } from './threads';
 
 const step = (state: AppModel, ...messages: AppMessage[]) =>
@@ -98,14 +101,20 @@ function mockDesktop() {
 afterEach(() => vi.unstubAllGlobals());
 
 describe('Thread workbench', () => {
-  it('binds the three sample drafts to their own files, proposals, and rounds', () => {
+  it('binds the four sample threads to their own files, proposals, and rounds', () => {
     const m = demo(),
       [retry, jitter, validate] = m.threads;
-    expect(m.threads.map(threadBadge)).toEqual(['2 diff', 'Draft', 'Applied']);
+    expect(m.threads.map(threadBadge)).toEqual([
+      '2 diff',
+      'Draft',
+      'Done',
+      'Done',
+    ]);
     expect(m.activeThreadId).toBe(retry.id);
     expect(m.threads.map(s => s.branch)).toEqual([
       'wt/fix-webhook-504',
       'wt/backoff-jitter',
+      'main',
       'main',
     ]);
     const a = step(
@@ -395,6 +404,7 @@ describe('Thread workbench', () => {
         },
       })
     );
+    expect(doneH.model.threads.find(s => s.id === aId)?.unread).toBe(true);
     expect(doneH.jobs).toEqual([]);
     expect(doneH.toasts[0].title).toMatch(
       /Finish the active review on this worktree before staging this candidate/
@@ -440,7 +450,7 @@ describe('Thread workbench', () => {
         sample,
         M.DeleteThread({ id: sample.activeThreadId!, removeWorktree: true })
       ).threads
-    ).toHaveLength(4);
+    ).toEqual(sample.threads);
   });
   it('runs list, status, create, guarded removal and explicit dirty retry through IPC', async () => {
     const { invoke } = mockDesktop();
@@ -580,6 +590,10 @@ describe('Thread workbench', () => {
         error: null,
       })
     );
+    const owner = done.threads.find(s => s.id === id)!;
+    expect(owner.unread).toBe(true);
+    expect(threadStatus(owner)).toBe('done');
+    expect(activeThread(step(done, select(id)))?.unread).toBe(false);
     expect(done.single.rawMarkdown).toBe('');
     expect(done.content).toBe('');
     expect(done.instructions).toBe('next task');
@@ -641,5 +655,328 @@ describe('Thread workbench', () => {
     expect(narrow.drawer).toBe('threads');
     expect(step(narrow, M.ToggleRightRail()).drawer).toBe('inspector');
     expect(step(narrow, M.SetPaneWidth({ width: 1200 })).drawer).toBeNull();
+  });
+});
+
+describe('Thread triage', () => {
+  const settle = (id: string, settled = true) =>
+    M.SettleThread({ id, settled });
+  const archive = (id: string, archived = true) =>
+    M.ArchiveThread({ id, archived });
+  const filter = (mode: AppModel['threadFilterMode']) =>
+    M.SetThreadFilterMode({ mode });
+  const ready = (): AppModel => ({
+    ...desktop(),
+    instructions: 'Explain retry rules',
+    taskMode: 'ask',
+    composerMode: 'qa',
+    agents: [
+      {
+        id: 'native',
+        name: 'OpenCode',
+        source: 'builtin',
+        command: 'opencode',
+        args: [],
+        note: '',
+        available: true,
+      },
+    ],
+    selectedAgentId: 'native',
+    probes: [
+      [
+        'native',
+        {
+          ok: true,
+          agentName: 'OpenCode',
+          protocolVersion: 1,
+          currentModel: 'a',
+          models: [],
+        },
+      ],
+    ],
+  });
+  const prepared = M.Prepared({
+    action: 'single',
+    prompt: 'question',
+    time: 1,
+  });
+  const status = (m: AppModel) => threadStatus(activeThread(m)!);
+
+  it('groups pinned threads once, excludes archives and keeps execution independent of triage', () => {
+    const m = demo(),
+      [retry, jitter, validate, headers] = m.threads;
+    expect(m.threads.map(threadStatus)).toEqual([
+      'review',
+      'idle',
+      'done',
+      'done',
+    ]);
+    expect(threadBadge(activeThread(demo('review'))!)).toBe('3 pending');
+    const pinned = step(m, M.PinThread({ id: jitter.id, pinned: true }));
+    expect(
+      threadGroups(pinned).groups.map(g => [g.title, g.items.map(s => s.id)])
+    ).toEqual([
+      ['Pinned', [jitter.id]],
+      ['Active', [retry.id]],
+      ['Done', [validate.id]],
+    ]);
+    const triaged = step(pinned, settle(validate.id), archive(jitter.id));
+    expect(triaged.worktrees).toBe(m.worktrees);
+    expect(threadGroups(triaged).lists.active).toEqual([retry]);
+    expect(
+      threadGroups(step(triaged, filter('settled'))).groups[0].items.map(
+        s => s.id
+      )
+    ).toEqual([validate.id, headers.id]);
+    expect(
+      threadGroups(step(triaged, filter('archived'))).groups[0].items[0]
+    ).toMatchObject({ id: jitter.id, pinned: true });
+    expect(
+      threadGroups(step(triaged, filter('all'))).groups[0].items
+    ).toHaveLength(4);
+    const restored = step(
+      triaged,
+      archive(jitter.id, false),
+      M.PinThread({ id: jitter.id, pinned: false }),
+      settle(validate.id, false)
+    );
+    expect(restored.threads).toEqual(m.threads);
+    expect(
+      threadGroups(step(restored, filter('done'))).groups[0].items
+    ).toEqual([validate]);
+  });
+
+  it('targets the selected thread in the palette and reverses the same actions', () => {
+    let m = demo();
+    const id = m.activeThreadId!;
+    for (const title of [
+      'Pin thread',
+      'Settle thread',
+      'Mark thread unread',
+      'Archive thread',
+      'Unarchive thread',
+      'Unsettle thread',
+      'Unpin thread',
+    ]) {
+      const command = paletteItems(m).find(item => item.title === title)!;
+      expect(command.action).toMatchObject({ id });
+      m = step(m, command.action);
+    }
+    expect(activeThread(m)).toMatchObject({
+      unread: true,
+      archived: false,
+      settled: false,
+      pinned: false,
+    });
+  });
+
+  it('keeps failures from background harness runs on the owner through restore', () => {
+    const m = ready(),
+      id = m.activeThreadId!;
+    const live = step(
+      { ...m, preparing: 'harness' },
+      M.Prepared({ action: 'harness', prompt: 'fix', time: 1 })
+    );
+    const result = step(
+      live,
+      M.NewThread(),
+      M.HarnessDone({
+        id: live.runs[0].id,
+        error: 'timeout',
+        result: null,
+        frame: idle,
+      })
+    );
+    const owner = result.threads.find(s => s.id === id)!;
+    expect(owner.unread).toBe(true);
+    expect(threadStatus(owner)).toBe('failed');
+    expect(status(result)).toBe('idle');
+    const restored = step(
+      initialModel(),
+      M.LoadedWorkspace({
+        rootPath: root,
+        tree: tree(root),
+        project: projectData(result),
+        version: 0,
+        worktrees: [main],
+      })
+    );
+    expect(status(step(restored, select(id)))).toBe('failed');
+  });
+
+  it('round-trips triage and decodes old projects with all four flags absent', () => {
+    const m = desktop(),
+      id = m.activeThreadId!;
+    const tagged = step(
+      m,
+      M.PinThread({ id, pinned: true }),
+      settle(id),
+      archive(id),
+      M.MarkThreadUnread({ id })
+    );
+    const data = JSON.parse(JSON.stringify(projectData(tagged)));
+    function restore() {
+      return step(
+        initialModel(),
+        M.LoadedWorkspace({
+          rootPath: root,
+          tree: tree(root),
+          version: 0,
+          worktrees: [main],
+          project: Schema.decodeUnknownSync(Project)(data),
+        })
+      );
+    }
+    const restored = restore();
+    expect(activeThread(restored)).toMatchObject({
+      pinned: true,
+      settled: true,
+      archived: true,
+      unread: true,
+      updatedAt: activeThread(m)!.updatedAt,
+    });
+    expect(activeThread(step(restored, select(id)))!.unread).toBe(false);
+    for (const key of ['pinned', 'settled', 'archived', 'unread'])
+      delete data.threads[0][key];
+    expect(activeThread(restore())).toMatchObject({
+      pinned: false,
+      settled: false,
+      archived: false,
+      unread: false,
+    });
+  });
+
+  it('resumes on preparation, new rounds and failures, guards live runs and ignores stale results', () => {
+    const m = ready(),
+      id = m.activeThreadId!;
+    const hidden = step(m, settle(id), archive(id));
+    for (const action of [
+      M.StartNewRound(),
+      M.RunAcpSingle(),
+      M.Failed({ scope: 'prompt', error: 'packing failed' }),
+    ]) {
+      expect(activeThread(step(hidden, action))).toMatchObject({
+        settled: false,
+        archived: false,
+      });
+    }
+    const preparing = step(hidden, M.RunAcpSingle());
+    const running = step(preparing, prepared);
+    for (const state of [preparing, running]) {
+      expect(status(state)).toBe('working');
+      expect(
+        threadGroups(step(state, filter('working'))).groups[0].items
+      ).toEqual(state.threads);
+      expect(transition(state, settle(id)).toasts[0].title).toBe(
+        'Wait for the active run to finish before settling.'
+      );
+      expect(transition(state, archive(id)).toasts[0].title).toBe(
+        'Finish the active turn or review before archiving.'
+      );
+    }
+    const failure = M.AcpDone({
+      id: running.runs[0].id,
+      error: 'offline',
+      frame: idle,
+    });
+    const other = step(running, M.NewThread(), failure);
+    const failed = other.threads.find(s => s.id === id)!;
+    expect(threadBadge(failed)).toBe('Failed');
+    expect(failed.unread).toBe(true);
+    const opened = step(other, select(id), failure);
+    expect(activeThread(opened)!.unread).toBe(false);
+    expect(status(opened)).toBe('failed');
+    expect(status(step(opened, M.RunAcpSingle()))).toBe('working');
+    expect(status(step(opened, M.StartNewRound()))).toBe('idle');
+  });
+
+  it('protects live desktop backups during triage and resumes on staging', () => {
+    const m = desktop(),
+      id = m.activeThreadId!;
+    const hidden = step(m, settle(id), archive(id));
+    const staging = step(
+      { ...hidden, legacyClipboardEnabled: true },
+      M.StartReviewFromMarkdown({ markdown: 'response', sourceModel: 'test' })
+    );
+    expect(staging.reviewBusy).toBe(true);
+    expect(activeThread(staging)).toMatchObject({
+      archived: false,
+      settled: false,
+    });
+    const reviewing = step(
+      staging,
+      M.ReviewReady({
+        review: { ...demo('review').review!, backupId: 'real-backup' },
+      })
+    );
+    const settled = step(reviewing, settle(id));
+    expect(activeThread(settled)).toMatchObject({
+      settled: true,
+      review: { backupId: 'real-backup' },
+    });
+    for (const state of [
+      staging,
+      reviewing,
+      settled,
+      step(settled, M.NewThread()),
+    ]) {
+      const blocked = transition(state, archive(id));
+      expect(blocked.toasts[0].title).toBe(
+        'Finish the active turn or review before archiving.'
+      );
+      expect(blocked.jobs).toEqual([]);
+      expect(blocked.model.worktrees).toBe(m.worktrees);
+    }
+  });
+
+  it('marks completed background analysis unread and retains usable proposals on partial failure', () => {
+    const m = demo('arena'),
+      id = m.activeThreadId!,
+      analysis = m.submittedComparison!.slots[0].analysis!;
+    const pending = step(
+      m,
+      settle(id),
+      archive(id),
+      M.AnalyzeArenaMarkdown({ id: 'A' }),
+      M.Confirm()
+    );
+    expect(status(pending)).toBe('working');
+    expect(activeThread(pending)).toMatchObject({
+      archived: false,
+      settled: false,
+    });
+    const revision = pending.submittedComparison!.slots[0].revision;
+    const other = step(pending, M.NewThread());
+    const failed = M.AnalysisFailed({
+      id: 'A',
+      revision,
+      error: 'broken patch',
+    });
+    const owner = (m: AppModel) => m.threads.find(s => s.id === id)!;
+    for (const message of [
+      M.Analyzed({ id: 'A', revision, analysis }),
+      failed,
+    ]) {
+      const result = step(other, message);
+      expect(owner(result).unread).toBe(true);
+      expect(threadStatus(owner(result))).toBe('review');
+      expect(activeThread(result)?.unread).toBe(false);
+      expect(activeThread(step(result, select(id)))?.unread).toBe(false);
+    }
+    const retry = step(
+      pending,
+      failed,
+      M.AnalyzeArenaMarkdown({ id: 'B' }),
+      M.Confirm()
+    );
+    const bothFailed = step(
+      retry,
+      M.AnalysisFailed({
+        id: 'B',
+        revision: retry.submittedComparison!.slots[1].revision,
+        error: 'offline',
+      })
+    );
+    expect(status(bothFailed)).toBe('failed');
   });
 });

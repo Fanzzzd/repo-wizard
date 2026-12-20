@@ -1971,6 +1971,43 @@ describe('Task, Compare and Review interactions', () => {
   );
 
   it.effect(
+    'filters the thread queue, expands settled work and manages a background thread',
+    () =>
+      Effect.gen(function* () {
+        yield* Effect.promise(() => import('#lib/demo_workspace'));
+        const play = yield* HtmlPlay.make(App, {});
+        const button = (name: string) => HtmlLocator.role('button', { name });
+        yield* play.click(button('Try sample comparison'));
+        yield* Effect.promise(() => new Promise(r => setTimeout(r, 30)));
+        const done = 'Reject malformed event IDs',
+          old = 'Drop stale retry headers',
+          draft = 'Add jitter to 503 backoff';
+        yield* play.expect(button(old)).toBeAbsent();
+        yield* play.click(button('Settled (1)'));
+        yield* play.expect(button(old)).toExist();
+        yield* play.click(button('Working'));
+        yield* play.expect(button(draft)).toBeAbsent();
+        yield* play.click(button('Done'));
+        yield* play.expect(button(done)).toExist();
+        yield* play.click(button('Settle ' + done));
+        yield* play.expect(button(done)).toBeAbsent();
+        yield* play.click(button('Settled'));
+        yield* play.expect(button(old)).toExist();
+        yield* play.click(button('Unsettle ' + done));
+        yield* play.click(button('Active'));
+        yield* play.click(button('Manage ' + draft));
+        yield* play.click(button('Archive thread'));
+        yield* play.expect(button(draft)).toBeAbsent();
+        yield* play.click(button('Archived'));
+        yield* play.expect(button(draft)).toExist();
+        yield* play.click(button('Manage ' + draft));
+        yield* play.click(button('Unarchive thread'));
+        yield* play.click(button('Active'));
+        yield* play.expect(button(draft)).toExist();
+      }).pipe(Effect.provide(TestHost.layer()))
+  );
+
+  it.effect(
     'switches workbench artifacts, opens a new thread and restores the compared thread from the rail',
     () =>
       Effect.gen(function* () {

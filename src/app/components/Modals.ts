@@ -39,6 +39,7 @@ import {
   reviewCounts,
   autoPick,
 } from '../state/domain';
+import { threadActions } from './ThreadSidebar';
 import { ChangeDetails } from './ChangeDetails';
 import { fileCountLabel } from './ChangeNavigator';
 import { issues } from './PatchArenaView';
@@ -826,6 +827,13 @@ function threadDialog(
       .children(s.branch + ' · ' + (sample ? 'In memory' : s.worktreePath)),
     kind === 'thread'
       ? [
+          h.div
+            .class('rw-thread-options')
+            .children(
+              threadActions(s).map(({ title, node, action }) =>
+                button(h, title, action, node)
+              )
+            ),
           h.label(
             'Thread title',
             input(h, m, 'threadTitle', 'Thread title').on('keydown', e =>
@@ -842,14 +850,7 @@ function threadDialog(
                 Trash2,
                 'outline'
               ),
-              button(
-                h,
-                'Save title',
-                rename,
-                Check,
-                'brand',
-                !m.threadTitle.trim()
-              )
+              button(h, 'Rename', rename, Check, 'brand', !m.threadTitle.trim())
             ),
         ]
       : [
