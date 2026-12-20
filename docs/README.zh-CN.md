@@ -1,54 +1,65 @@
+<p align="center">
+  <img src="assets/banner.png" alt="Repo Wizard 桌面工作区。选文件、写提示，逐个文件审查 AI 的改动。">
+</p>
+
+<p align="center">
+  <a href="https://github.com/Fanzzzd/repo-wizard/releases">下载桌面版</a> ·
+  <a href="#试用工作区">试用示例</a> ·
+  <a href="#rw-命令行">rw 命令行</a> ·
+  <a href="../README.md">English</a>
+</p>
+
 # Repo Wizard
 
-把两个编程助手的补丁并排看，逐个文件选版本，审完再写入项目。
+在 Repo Wizard 里，你可以边看代码边写提示，把提示复制到常用的 AI 对话里，再把整段回复贴回来，逐个文件看改动。也可以直接连接本机的编程助手。喜欢 A 的实现、B 的测试？两份都能留下。
 
-![示例对比。实现选 A，沿用事件 ID。重试测试选 B。](assets/banner.png)
+## 试用工作区
 
-两份补丁都会重试 webhook。队列再次投递同一事件时，只有 A 还会用原来的幂等键。在仓库根目录用 Node 22+ 和 pnpm 10+ 运行示例，无需配置模型。
+[下载 macOS、Windows 或 Linux 桌面版](https://github.com/Fanzzzd/repo-wizard/releases)。截图来自当前源码。如果发布版还没有你想用的功能，可以[从源码构建](CONTRIBUTING.zh-CN.md#本地开发)。
+
+只想先试试手感，可以用 Node 22+ 和 pnpm 10+ 在仓库根目录运行以下命令。
 
 ```sh
 pnpm install
 pnpm web:dev --open "?demo=1"
 ```
 
-[打开本地示例](http://localhost:1420/?demo=1) · [下载桌面端](https://github.com/Fanzzzd/repo-wizard/releases) · [rw 命令行](#rw-命令行) · [English](../README.md)
+开发服务器运行时，点这里[打开本地示例](http://localhost:1420/?demo=1)。里面有一个发送 webhook 的小项目和两份预先写好的补丁，无需账号或模型。示例文件只保存在内存中，复制操作会使用系统剪贴板。
 
-开发服务器运行时，本地示例链接才有效。
+![左侧是文件树和已选文件的 token 估算，中间是 Monaco 代码预览，右侧可以写提示、复制和粘贴回复。](assets/workspace.png)
 
-## 代码选 A，测试选 B
+### 用你熟悉的 AI 对话
 
-挑版本时，先看[完整对比图](assets/compare.png)的第 6 行。A 用 `event.id`，B 每次调用 `deliver()` 都用 `crypto.randomUUID()` 生成新键。
+1. **选文件。** 在桌面端打开仓库，点文件名看源码，勾选后才会把内容放进提示。点 **Full** 可以改用代码大纲。按 token 数排序，就能看出哪个文件占用最多。**Related files** 可以查依赖，**Signals** 会结合导入关系和可用的 Git 历史推荐任务。
+2. **写提示。** 改代码用 **Edit**，读代码、问问题用 **Q&A**。点 **Manage** 可以加入文件树、Git 差异、已捕获的终端输出或自定义规则。输入框下方估算的是文件和任务描述的 token 数。点 **Preview** 可以看完整提示和总量估算。
+3. **复制并粘贴。** 点 **Generate & Copy Prompt**，把提示发给 AI。把完整的 Markdown 回复粘到 **Paste response**，点 **Review**。在浏览器里可以直接点 **Try example**。示例只支持整文件替换已有文件，桌面端还支持统一差异和查找替换块。
 
-在 `deliver.js` 上点 **Use A**，在 `deliver.test.js` 上点 **Use B**。B 会检查两次请求是否沿用了同一个键。再选两边相同的 `retry.js`，点 **Review 3 files**。示例只在内存里模拟应用和回退。
+拖动分隔线可以调整面板大小，双击恢复默认布局。用 `⌘P` 找文件，`⌘K` 打开命令面板。Windows 和 Linux 上把 ⌘ 换成 Ctrl。
 
-![审查页把快照中的随机键与 A 选用的事件 ID 并排显示，三个文件均待处理。](assets/review.png)
+## 比较两份补丁
 
-审查页对照快照显示所选改动，尚未运行检查。这条测试只覆盖一次重试。要验证重新投递，还得把同一事件交给 worker 两次。
+打开示例的 **Patch Arena**。两份方案都能在 webhook 收到 504 后重试。区别在第 6 行。A 用事件 ID，B 每次调用函数时生成一个新 UUID。同一次调用里的重试都能复用原来的键，但队列再次投递同一事件时，只有 A 能沿用上次的键。
 
-## 在自己的仓库里使用
+![在 Patch Arena 中，发送逻辑选 A，测试选 B，重试策略采用两边相同的版本。](assets/compare.png)
 
-[下载桌面端](https://github.com/Fanzzzd/repo-wizard/releases)或[从源码构建](./CONTRIBUTING.zh-CN.md#本地开发)。依次点 **Open repository → Task → Compare → Set up agents**。
+在 `deliver.js` 上选 **Use A**，在 `deliver.test.js` 上选 **Use B**，再给 `retry.js` 选 **Use shared version**。B 的测试会检查两次 HTTP 请求的键是否相同。要覆盖队列重新投递，还得把同一事件交给 `deliver()` 两次。
 
-通过 Agent Client Protocol（ACP）连接可信的本机助手，例如 `opencode acp`。**Probe** 成功后，选两组不同的服务商和模型组合。同一服务商的两个模型也可以。点 **Run 2 agents** 会把代码发给配置的服务商，两次调用可能分别计费。
+### 直接连接本机助手
 
-也可以在 **Paste responses** 里粘贴回复，用相对路径作 Markdown 标题，下方用围栏代码块放完整文件。只要一份补丁就选 **Single agent → Generate patch**。在 **Related files** 里可以看依赖关系和经常一起修改的文件。
+在桌面端右侧选 **Agent** 或 **Compare**，点 **Set up agents**。用 **Probe** 探测可信的 Agent Client Protocol（ACP）命令，例如 `opencode acp`。选择或探测服务商时可能会启动本地程序，程序仍拥有操作系统赋予的权限。服务商可能收到代码，并对每次调用收费。
 
-## 什么时候会写文件
+- **Agent** 生成一份补丁或回答问题。打开 **Auto-verify** 且已有检查命令时，**Run & Verify** 会自动选取上下文，临时写入改动并执行命令。将轮数设为 2 可以在检查失败后尝试修复一次。检查命令可能在仓库外留下影响。
+- **Compare** 把同一份提示发给两到四组不同的服务商和模型组合，不请求 ACP 写文件或使用终端的权限。也可以在 **Paste responses** 中粘贴多份回复，依次在本地解析，然后到 Patch Arena 逐个文件选版本。
 
-| 操作                        | 对文件的影响                                                                                   |
-| --------------------------- | ---------------------------------------------------------------------------------------------- |
-| Compare                     | 不请求 ACP 写文件或使用终端的权限。                                                            |
-| Review                      | 为目标文件建快照，可逐个应用或回退。批量操作中途失败，已写入的改动会保留。结束审查后删除备份。 |
-| Single agent → Run & Verify | 自动选取上下文，临时写入改动。检查命令可能在仓库外留下影响。                                   |
+## 对照本地快照审查
 
-只读请求是协议约定，本地进程仍有系统权限。混选后请重新运行项目测试。
+在示例中点 **Review 3 files**。红绿差异显示所选版本相对原文件的改动，字母标记说明版本来自哪份补丁。**No checks run** 表示这组改动还没跑过检查。
 
-<details>
-<summary>审查快捷键</summary>
+![审查页对照快照显示随机键和事件 ID 的差异。三个文件均待处理，尚未执行检查。](assets/review.png)
 
-焦点在文件列表或审查控件上时，`j` / `k` 切到下一个或上一个文件，`a` 应用，`r` 回退，`d` 切换对比布局。可在 Settings 关闭字母快捷键。
+桌面端点 **Apply file** 就会写入该文件，点 **Revert file** 可恢复快照。批量操作遇错会停止，之前写入的改动会保留。**Finish review** 会删除备份，未应用的文件保持原样。请先提交或备份代码，混选后再跑一次项目测试。示例只模拟这些操作。
 
-</details>
+焦点在审查控件上时，`j` / `k` 切换文件，`a` 应用，`r` 回退，`d` 切换并排和行内视图。可在 Settings 关闭字母快捷键。
 
 ## rw 命令行
 
@@ -89,6 +100,6 @@ rw run "Add a regression test for review ordering" --repo . --verify "pnpm test:
 
 ## 参与开发
 
-项目使用 Tauri v2、Rust、TypeScript、Effect UI 和按需加载的 Monaco 差异编辑器。
+项目使用 Tauri v2、Rust、TypeScript、Effect UI 和按需加载的 Monaco 代码和差异视图。
 
 [贡献指南](./CONTRIBUTING.zh-CN.md) · [安全政策](../SECURITY.md) · [Apache-2.0](../LICENSE)
