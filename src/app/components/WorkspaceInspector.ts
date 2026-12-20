@@ -1,5 +1,8 @@
 import {
   BookOpen,
+  Bot,
+  Columns2,
+  ArrowRight,
   Clipboard,
   WandSparkles,
   FolderTree,
@@ -230,19 +233,32 @@ export function WorkspaceInspector(h: H, m: AppModel) {
   const singleRun = m.runs.find(r => r.target === 'single'),
     advice = formatAdvice(m.context);
 
-  const clipboard = m.taskMode === 'clipboard';
-  const canCopy = !busy && !m.loading && !m.contextBusy && !m.contextPending;
+  const clipboard = m.legacyClipboardEnabled && m.taskMode === 'clipboard';
+  const channels = m.legacyClipboardEnabled
+    ? (['single', 'compare', 'clipboard'] as const)
+    : (['single', 'compare'] as const);
+  const inputReady = !busy && !m.loading && !m.contextBusy && !m.contextPending;
   const title = h.div
     .class('rw-composer-heading')
     .children(
-      icon(h, m.panel === 'history' ? History : WandSparkles, 17),
-      h.h1(m.panel === 'history' ? 'Prompt history' : 'Compose prompt'),
+      icon(
+        h,
+        m.panel === 'history' ? History : clipboard ? Clipboard : Bot,
+        17
+      ),
+      h.h1(
+        m.panel === 'history'
+          ? 'Task history'
+          : clipboard
+            ? 'Legacy prompt'
+            : 'Agent task'
+      ),
       h.span.class('grow'),
       button(
         h,
-        m.panel === 'history' ? 'Compose' : 'History',
+        m.panel === 'history' ? 'Back to task' : 'History',
         M.Panel({ panel: m.panel === 'history' ? 'compose' : 'history' }),
-        m.panel === 'history' ? WandSparkles : History
+        m.panel === 'history' ? Bot : History
       )
     );
   const divider =
@@ -254,7 +270,7 @@ export function WorkspaceInspector(h: H, m: AppModel) {
       h.div.class('rw-task-scroll').children(
         m.promptHistory.length
           ? button(h, 'Clear history', M.ClearHistory())
-          : h.p('Copy a prompt or run a task to save your instructions here.'),
+          : h.p('Run a task to save your instructions here.'),
         m.promptHistory.map(entry =>
           h.button
             .class('rw-history')
@@ -286,7 +302,7 @@ export function WorkspaceInspector(h: H, m: AppModel) {
     .on(
       'keydown',
       e =>
-        (clipboard ? canCopy : canRun) &&
+        (clipboard ? inputReady : canRun) &&
         !m.modal &&
         !m.menu &&
         !m.drawer &&
@@ -322,11 +338,11 @@ export function WorkspaceInspector(h: H, m: AppModel) {
             .class('rw-segments rw-task-modes')
             .attrs({ role: 'group', 'aria-label': 'Task mode' })
             .children(
-              (['clipboard', 'single', 'compare'] as const).map(mode =>
+              channels.map(mode =>
                 button(
                   h,
                   {
-                    clipboard: 'Copy & Paste',
+                    clipboard: 'Legacy copy',
                     single: 'Agent',
                     compare: 'Compare',
                   }[mode],
@@ -336,7 +352,11 @@ export function WorkspaceInspector(h: H, m: AppModel) {
                         ? 'ask'
                         : mode,
                   }),
-                  undefined,
+                  !m.legacyClipboardEnabled
+                    ? mode === 'compare'
+                      ? Columns2
+                      : Bot
+                    : undefined,
                   'ghost',
                   busy,
                   {
@@ -347,6 +367,7 @@ export function WorkspaceInspector(h: H, m: AppModel) {
                 )
               )
             ),
+          !clipboard && AgentInputs(h, m),
           !compare &&
             h.div.class('rw-line').children(
               h.strong('Mode'),
@@ -371,6 +392,35 @@ export function WorkspaceInspector(h: H, m: AppModel) {
                   )
                 )
             ),
+          h.div.class('rw-group').children(
+            h.div.class('rw-line').children(
+              h.label.attr('for', 'instructions').children('Task instructions'),
+              popover(h, m, 'spells', 'Templates', BookOpen, () =>
+                h.div(
+                  ARCANE_SPELLBOOK.map(spell =>
+                    row(
+                      h,
+                      spell.title,
+                      M.ApplySpell({ id: spell.id }),
+                      BookOpen
+                    )
+                  )
+                )
+              )
+            ),
+            instructions,
+            armed
+              ? h.div
+                  .class('rw-automatic')
+                  .children(
+                    h.strong('Context will be selected automatically'),
+                    h.p(
+                      fileCountLabel(m.selectedFilePaths.length) +
+                        ' saved for other tasks.'
+                    )
+                  )
+              : context(h, m)
+          ),
           !armed &&
             m.composerMode === 'edit' &&
             h.div.class('rw-group').children(
@@ -446,35 +496,6 @@ export function WorkspaceInspector(h: H, m: AppModel) {
                   )
               )
             ),
-          h.div.class('rw-group').children(
-            h.div.class('rw-line').children(
-              h.label.attr('for', 'instructions').children('Task instructions'),
-              popover(h, m, 'spells', 'Templates', BookOpen, () =>
-                h.div(
-                  ARCANE_SPELLBOOK.map(spell =>
-                    row(
-                      h,
-                      spell.title,
-                      M.ApplySpell({ id: spell.id }),
-                      BookOpen
-                    )
-                  )
-                )
-              )
-            ),
-            instructions,
-            armed
-              ? h.div
-                  .class('rw-automatic')
-                  .children(
-                    h.strong('Context will be selected automatically'),
-                    h.p(
-                      fileCountLabel(m.selectedFilePaths.length) +
-                        ' saved for manual runs.'
-                    )
-                  )
-              : context(h, m)
-          ),
           !m.review &&
             m.reviewError &&
             h.p
@@ -492,7 +513,7 @@ export function WorkspaceInspector(h: H, m: AppModel) {
                       M.CopyPrompt(),
                       Clipboard,
                       'brand',
-                      !canCopy
+                      !inputReady
                     ).attr('title', modKey('Enter') + ' in Task instructions'),
                     button(
                       h,
@@ -500,7 +521,7 @@ export function WorkspaceInspector(h: H, m: AppModel) {
                       M.PreviewPrompt(),
                       Eye,
                       'outline',
-                      !canCopy
+                      !inputReady
                     )
                   ),
                 m.composerMode === 'edit' &&
@@ -539,16 +560,7 @@ export function WorkspaceInspector(h: H, m: AppModel) {
                       .on('input', valueField('legacy'))
                   ),
               ]
-            : sample
-              ? h.p
-                  .class('rw-hint')
-                  .children(
-                    'Agent runs require the desktop app. Compare the two included proposals in memory.'
-                  )
-              : [
-                  AgentInputs(h, m),
-                  m.taskMode === 'single' && verifyRow(h, m, busy),
-                ]
+            : !sample && m.taskMode === 'single' && verifyRow(h, m, busy)
         )
       ),
       m.review
@@ -578,56 +590,89 @@ export function WorkspaceInspector(h: H, m: AppModel) {
                   'outline'
                 )
               )
-          : !clipboard && (sample || m.preparingComparison || m.runs.length)
-            ? button(
-                h,
-                m.submittedComparison || m.preparingComparison
-                  ? 'Open comparison'
-                  : 'Reset sample',
-                m.submittedComparison || m.preparingComparison
-                  ? M.SetView({ view: 'arena' })
-                  : M.LoadDemoWorkspace(),
-                undefined,
-                'brand'
-              )
-            : !clipboard &&
-              h.div
-                .class('rw-task-footer')
+          : !clipboard && sample
+            ? h.div
+                .class('rw-task-footer rw-sample-actions')
                 .children(
-                  h.p
-                    .attr('data-harness-note', armed ? 'true' : undefined)
-                    .children(disclosure),
+                  h.p(
+                    m.submittedComparison
+                      ? 'Prepared patches · Run live agents on desktop.'
+                      : 'The sample review is complete.'
+                  ),
                   h.div
                     .class('rw-actions')
                     .children(
-                      button(
-                        h,
-                        run.label,
-                        run.message,
-                        Play,
-                        'brand',
-                        !canRun
-                      ).attr(
-                        'title',
-                        modKey('Enter') + ' in Task instructions'
-                      ),
-                      !armed &&
+                      m.submittedComparison
+                        ? button(
+                            h,
+                            'Open Patch Arena',
+                            M.SetView({ view: 'arena' }),
+                            ArrowRight,
+                            'brand'
+                          )
+                        : button(
+                            h,
+                            'Reset sample',
+                            M.LoadDemoWorkspace(),
+                            undefined,
+                            'brand'
+                          ),
+                      m.submittedComparison &&
                         button(
                           h,
-                          'Preview',
-                          M.PreviewPrompt(),
+                          'Details',
+                          M.SetDrawer({ drawer: 'run' }),
                           Eye,
-                          'outline',
-                          !canCopy
-                        ),
-                      (m.single.rawMarkdown || m.single.streamStatus) &&
-                        button(
-                          h,
-                          'Last response',
-                          M.OpenModal({ modal: 'answer' }),
-                          Clock3
+                          'outline'
                         )
                     )
                 )
+            : !clipboard && (m.preparingComparison || m.runs.length)
+              ? button(
+                  h,
+                  'Open Patch Arena',
+                  M.SetView({ view: 'arena' }),
+                  Columns2,
+                  'brand'
+                )
+              : !clipboard &&
+                h.div
+                  .class('rw-task-footer')
+                  .children(
+                    h.p
+                      .attr('data-harness-note', armed ? 'true' : undefined)
+                      .children(disclosure),
+                    h.div
+                      .class('rw-actions')
+                      .children(
+                        button(
+                          h,
+                          run.label,
+                          run.message,
+                          Play,
+                          'brand',
+                          !canRun
+                        ).attr(
+                          'title',
+                          modKey('Enter') + ' in Task instructions'
+                        ),
+                        !armed &&
+                          button(
+                            h,
+                            'Preview',
+                            M.PreviewPrompt(),
+                            Eye,
+                            'outline',
+                            !inputReady
+                          ),
+                        (m.single.rawMarkdown || m.single.streamStatus) &&
+                          button(
+                            h,
+                            'Last response',
+                            M.OpenModal({ modal: 'answer' }),
+                            Clock3
+                          )
+                      )
+                  )
     );
 }

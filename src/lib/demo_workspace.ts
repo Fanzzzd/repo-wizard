@@ -412,7 +412,6 @@ export interface DemoUrlOverrides {
   file?: string;
   lens?: AppModel['lens'];
   compare?: string;
-  manual?: boolean;
 }
 export function parseDemoUrlParams(search: string): DemoUrlOverrides {
   const params = new URLSearchParams(search);
@@ -434,7 +433,6 @@ export function parseDemoUrlParams(search: string): DemoUrlOverrides {
       : {}),
     ...(file && Object.hasOwn(DEMO_FILES, file) ? { file } : {}),
     ...(compare ? { compare: comparePath(compare) } : {}),
-    ...(params.get('manual') === '1' ? { manual: true } : {}),
   };
 }
 
@@ -485,7 +483,7 @@ export function createDemoWorkspacePatch(
     }),
     instructions: taskText,
     composerMode: 'edit',
-    taskMode: 'clipboard',
+    taskMode: 'compare',
     enabledMetaPromptIds: ['starter-tree', 'starter-reviewer'],
     autoVerify: false,
     verifyCmd: '',
@@ -546,4 +544,30 @@ export function sampleResponse(markdown: string, sourceModel: string) {
       'The sample accepts REWRITE path and a fenced code block. Try the example response.'
     );
   return items;
+}
+
+// Like the sample review, this only accepts whole-file replacements of known
+// fixtures. Count each replacement as the removal and insertion of a file.
+export function analyzeSampleResponse(
+  markdown: string,
+  id: string
+): ArenaAnalysis {
+  const items = sampleResponse(markdown, id);
+  validateReviewItems(items);
+  const operations = items.map(item => item.operation);
+  const lines = (s: string) =>
+    s ? s.replace(/\n$/, '').split('\n').length : 0;
+  return {
+    operations,
+    fileCount: operations.length,
+    totalAddedLines: operations.reduce((n, o) => n + lines(o.content), 0),
+    totalRemovedLines: operations.reduce(
+      (n, o) => n + lines(DEMO_FILES[o.filePath]),
+      0
+    ),
+    avgConfidence: 0,
+    fuzzyHunkFiles: 0,
+    errors: [],
+    warnings: [],
+  };
 }

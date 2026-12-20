@@ -105,7 +105,7 @@ export const InitWorkspace = Command.make('InitWorkspace', {}, () =>
   task('init', async () => {
     const [rootPath, stored] = await Promise.all([
       getInitialWorkspacePath(),
-      load(local).catch(() => ({})),
+      load(local).catch((): Record<string, unknown> => ({})),
     ]);
     const theme = storageGet('repo-wizard.theme');
     const scheme = storageGet('repo-wizard.scheme');
@@ -117,6 +117,8 @@ export const InitWorkspace = Command.make('InitWorkspace', {}, () =>
           ? { dark: scheme === 'dark' }
           : {}),
         ...stored,
+        // Only an explicit opt-in in user settings enables the legacy workflow.
+        legacyClipboardEnabled: stored?.legacyClipboardEnabled === true,
       }),
       () => settings
     );

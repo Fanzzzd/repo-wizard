@@ -12,6 +12,7 @@ import {
 import { ARCANE_SPELLBOOK } from '#lib/spellbook';
 import {
   ArrowDown,
+  Clipboard,
   ArrowUp,
   CornerDownLeft,
   Search,
@@ -39,8 +40,10 @@ import { M, themes, type AppMessage, type AppModel, type H } from '../types';
 import {
   allAgents,
   getProbe,
+  harnessArmed,
   relative,
   taskAction,
+  isIdle,
   canRunTask,
 } from '../state/domain';
 import { fileIcon } from './FileIcon';
@@ -208,8 +211,33 @@ export function paletteItems(m: AppModel) {
         M.SetDrawer({ drawer: 'run' }),
         'Current task'
       );
-    if (m.view === 'workspace')
-      add('Preview', BookOpen, M.PreviewPrompt(), 'Current task');
+    if (m.view === 'workspace') {
+      if (!harnessArmed(m))
+        add(
+          m.taskMode === 'clipboard' ? 'Preview prompt' : 'Preview agent input',
+          BookOpen,
+          M.PreviewPrompt(),
+          'Current task'
+        );
+      if (
+        m.legacyClipboardEnabled &&
+        m.taskMode === 'clipboard' &&
+        m.panel === 'compose' &&
+        isIdle(m) &&
+        !m.loading &&
+        !m.contextBusy &&
+        !m.contextPending
+      ) {
+        add(
+          'Generate & Copy Prompt',
+          Clipboard,
+          M.CopyPrompt(),
+          'Current task',
+          modKey('↵'),
+          true
+        );
+      }
+    }
     for (const entry of m.promptHistory.slice(0, 5))
       add(
         entry.instructions,

@@ -1213,7 +1213,7 @@ describe('Closed-loop harness', () => {
       scene.expect(Locator.className('rw-context')).toHaveCount(0);
       scene
         .expect(Locator.className('rw-automatic'))
-        .toHaveText(/saved for manual runs/);
+        .toHaveText(/saved for other tasks/);
       scene
         .expect(
           Locator.and(
@@ -1951,6 +1951,84 @@ describe('Task, Compare and Review interactions', () => {
   );
 
   it.effect(
+    'shows only direct modes until the Settings switch is enabled and hides all manual controls again on opt-out',
+    () =>
+      Effect.gen(function* () {
+        yield* Effect.promise(() => import('#lib/demo_workspace'));
+        const play = yield* HtmlPlay.make(App, {});
+        const button = (name: string) => HtmlLocator.role('button', { name });
+        const toggle = HtmlLocator.role('switch', {
+          name: 'Enable legacy Copy & Paste workflow',
+        });
+        const tick = () =>
+          Effect.promise(
+            () => new Promise<void>(resolve => setTimeout(resolve, 25))
+          );
+        yield* play.click(button('Try sample comparison'));
+        yield* tick();
+        yield* play.click(button('Workspace'));
+        for (const label of ['Agent', 'Compare', 'Open Patch Arena'])
+          yield* play.expect(button(label)).toExist();
+        for (const label of [
+          'Legacy copy',
+          'Generate & Copy Prompt',
+          'Try example',
+        ])
+          yield* play.expect(button(label)).toBeAbsent();
+        yield* play.expect(HtmlLocator.label('Markdown response')).toBeAbsent();
+        yield* play.expect(HtmlLocator.label('Response A')).toBeAbsent();
+        yield* play.expect(toggle).toBeAbsent();
+        yield* play.click(button('Settings'));
+        yield* play.click(toggle);
+        yield* play.click(button('Save settings'));
+        yield* play.expect(button('Legacy copy')).toExist();
+        yield* play.click(button('Legacy copy'));
+        yield* play.expect(button('Generate & Copy Prompt')).toExist();
+        yield* play.expect(HtmlLocator.label('Markdown response')).toExist();
+        yield* play.click(button('Try example'));
+        yield* play.click(button('Review'));
+        yield* tick();
+        yield* play.expect(button('Simulate apply')).toExist();
+        yield* play.click(button('Finish review…'));
+        yield* play.click(button('End simulation'));
+        yield* tick();
+        yield* play.click(button('Settings'));
+        yield* play.click(toggle);
+        yield* play.click(button('Save settings'));
+        yield* play.expect(button('Open Patch Arena')).toExist();
+        yield* play.expect(button('Legacy copy')).toBeAbsent();
+        yield* play.expect(HtmlLocator.label('Markdown response')).toBeAbsent();
+      }).pipe(Effect.provide(TestHost.layer()))
+  );
+  it.effect(
+    'hides all manual response editors on desktop unless settings allows them',
+    () =>
+      Effect.gen(function* () {
+        const scene = yield* HtmlScene.make(Observatory, {});
+        for (const legacyClipboardEnabled of [false, true]) {
+          scene
+            .given({
+              ...initialModel(),
+              rootPath: '/repo',
+              legacyClipboardEnabled,
+            })
+            .expectMount(FocusCurrent({}))
+            .expectMount(ResizePane({ part: 'selection' }))
+            .expectMount(ResizePane({ part: 'explorer' }))
+            .expectMount(ResizePane({ part: 'composer' }))
+            .expect(Locator.className('rw-paste'))
+            .toHaveCount(legacyClipboardEnabled ? 1 : 0)
+            .expect(Locator.attr('aria-label', 'Response A'))
+            .toHaveCount(legacyClipboardEnabled ? 1 : 0)
+            .expect(Locator.text('Legacy copy'))
+            .toHaveCount(legacyClipboardEnabled ? 1 : 0)
+            .expect(Locator.text('Generate & Copy Prompt'))
+            .toHaveCount(0);
+        }
+      })
+  );
+
+  it.effect(
     'chooses A, B and the shared retry file, then simulates apply and revert without native IPC',
     () =>
       Effect.gen(function* () {
@@ -2116,13 +2194,13 @@ describe('Task, Compare and Review interactions', () => {
     const unarmed = { ...single, autoVerify: false };
     const stale = paletteChoice(
       unarmed,
-      paletteItems(unarmed).findIndex(i => i.title === 'Generate patch')
+      paletteItems(unarmed).findIndex(i => i.title === 'Run agent')
     );
     expect(
       transition({ ...single, modal: 'palette' }, stale).jobs
     ).toHaveLength(0);
     expect(primary({ ...single, autoVerify: false }).map(i => i.title)).toEqual(
-      ['Generate patch']
+      ['Run agent']
     );
     expect(
       primary(transition(single, M.SetTaskMode({ mode: 'ask' })).model).map(

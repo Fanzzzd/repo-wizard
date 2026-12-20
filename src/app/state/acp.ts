@@ -1,3 +1,4 @@
+import { isDemoPath } from '#lib/demo_sentinel';
 import { Channel, isTauri } from '@tauri-apps/api/core';
 import { Effect, Queue, Schema as S, Stream } from 'effect';
 import { Command, Component, Subscription } from 'effect/ui';
@@ -83,6 +84,10 @@ export const AnalyzeArenaMarkdown = Command.make(
   ({ id, rootPath, markdown, revision }) =>
     Effect.tryPromise({
       try: async () => {
+        if (isDemoPath(rootPath)) {
+          const { analyzeSampleResponse } = await import('#lib/demo_workspace');
+          return analyzeSampleResponse(markdown, id);
+        }
         if (!api.hasTauriIpc())
           throw Error(
             'Open Repo Wizard on desktop to analyze patches against local files.'

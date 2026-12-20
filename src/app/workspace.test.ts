@@ -9,7 +9,7 @@ import {
 } from '#lib/demo_workspace';
 import { paletteItems } from './components/CommandPalette';
 import { iconName } from './components/FileIcon';
-import { transition } from './state/AppStore';
+import { projectData, transition } from './state/AppStore';
 import { canRunTask, initialModel, project, taskAction } from './state/domain';
 import { InitWorkspace } from './state/commands';
 import { M, type AppModel } from './types';
@@ -23,6 +23,14 @@ const sample = () =>
     })
   ).model;
 const next = (m: AppModel, msg: typeof M.Type) => transition(m, msg).model;
+function legacy(m: AppModel) {
+  const opened = next(m, M.OpenModal({ modal: 'settings' }));
+  const enabled = next(opened, M.ToggleLegacyClipboard());
+  return next(
+    next(enabled, M.SaveSettings()),
+    M.SetTaskMode({ mode: 'clipboard' })
+  );
+}
 async function complete(m: AppModel, msg: typeof M.Type) {
   const { jobs, model } = transition(m, msg);
   const job = jobs[0];
@@ -36,7 +44,7 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 describe('Workspace', () => {
-  it('opens the selected file alongside the clipboard without probing an agent', () => {
+  it('opens the selected file in Compare without probing an agent', () => {
     const tree = sample().fileTree!;
     const path = DEMO_ROOT + '/test/retry.test.js';
     const { model, jobs } = transition(
@@ -49,7 +57,8 @@ describe('Workspace', () => {
       })
     );
     expect(model.activeFilePath).toBe(path);
-    expect(taskAction(model).message).toEqual(M.CopyPrompt());
+    expect(taskAction(model).message).toEqual(M.RunAcpDuel());
+    expect(model.legacyClipboardEnabled).toBe(false);
     expect(jobs.map(j => j.name)).toContain('ReadFile');
     const discovery = transition(
       { ...model, rootPath: '/repo' },
@@ -73,13 +82,19 @@ describe('Workspace', () => {
     ).toBe('ProbeAcp');
   });
   it('opens the browser demo directly on a populated workspace', async () => {
-    vi.stubGlobal('window', { location: { search: '?demo=1' } });
+    vi.stubGlobal('window', {
+      location: {
+        search:
+          '?demo=1&manual=1&taskMode=clipboard&legacyClipboardEnabled=true',
+      },
+    });
     const message = await Effect.runPromise(InitWorkspace.make().effect);
     expect(message).toMatchObject({
       _tag: 'DemoWorkspaceLoaded',
+      preferences: { legacyClipboardEnabled: false },
       patch: {
         view: 'workspace',
-        taskMode: 'clipboard',
+        taskMode: 'compare',
         content: DEMO_FILES['src/deliver.js'],
       },
     });
@@ -87,7 +102,7 @@ describe('Workspace', () => {
   it.each(['whole', 'diff', 'unified'] as const)(
     'copies %s format with the open file, enabled rules and history',
     async format => {
-      const m = next(sample(), M.SetFormat({ format }));
+      const m = next(legacy(sample()), M.SetFormat({ format }));
       const copy = await complete(m, M.CopyPrompt());
       const job = copy.jobs[0];
       if (job._tag !== 'Effect') throw Error('Expected clipboard');
@@ -118,7 +133,7 @@ describe('Workspace', () => {
   );
   it('keeps Q&A local and omits editing rules and disabled pills', async () => {
     const m = next(
-      next(sample(), M.SetMode({ mode: 'qa' })),
+      next(legacy(sample()), M.SetMode({ mode: 'qa' })),
       M.ToggleMeta({ id: 'starter-reviewer' })
     );
     expect(m.taskMode).toBe('clipboard');
@@ -160,7 +175,7 @@ describe('Workspace', () => {
     expect(opened.instructions).toBe(m.instructions);
   });
   it('preserves the file and unsubmitted draft across Arena and review', async () => {
-    const m = sample();
+    const m = legacy(sample());
     const draft = next(
       m,
       M.SetField({
@@ -223,11 +238,14 @@ describe('Workspace', () => {
     const active = next(m, M.SetTaskMode({ mode: 'single' }));
     expect(canRunTask(active)).toBe(true);
     expect(taskAction(active).label).toBe('Run & Verify');
+    expect(paletteItems(active).map(i => i.action._tag)).not.toContain(
+      'PreviewPrompt'
+    );
     expect(transition(active, M.RunAcpSingle()).jobs[0].name).toBe(
       'RunHarness'
     );
     expect(taskAction(next(active, M.ToggleAutoVerify())).label).toBe(
-      'Generate patch'
+      'Run agent'
     );
     expect(taskAction(next(active, M.SetTaskMode({ mode: 'ask' }))).label).toBe(
       'Ask agent'
@@ -311,6 +329,164 @@ describe('Workspace', () => {
       type: 'commit',
       hash: '1234567',
     });
+  });
+  it('keeps the copy command out of the palette and rejects direct or delayed legacy actions by default', () => {
+    const m = sample();
+    expect(m.legacyClipboardEnabled).toBe(false);
+    expect(m.taskMode).toBe('compare');
+    for (const event of [
+      M.ToggleLegacyClipboard(),
+      M.SetTaskMode({ mode: 'clipboard' }),
+      M.SetField({ field: 'legacy', value: 'reply' }),
+      M.CopyPrompt(),
+      M.CopyText({ text: 'hidden' }),
+      M.StartReviewFromMarkdown({
+        markdown: 'reply',
+        sourceModel: 'Clipboard',
+      }),
+      M.SetContestant({ id: 'A', field: 'rawMarkdown', value: 'reply' }),
+    ]) {
+      const { model, jobs } = transition(m, event);
+      expect(model).toMatchObject({
+        legacyClipboardEnabled: false,
+        taskMode: 'compare',
+        legacy: '',
+        reviewBusy: false,
+      });
+      expect(model.contestants[0].rawMarkdown).toBe('');
+      expect(jobs).toEqual([]);
+    }
+    const actions = (model: AppModel) =>
+      paletteItems(model).map(i => i.action._tag);
+    expect(actions(m)).not.toContain('CopyPrompt');
+    expect(actions({ ...m, taskMode: 'clipboard' })).not.toContain(
+      'CopyPrompt'
+    );
+    expect(actions(legacy(m))).toContain('CopyPrompt');
+    expect(paletteItems(legacy(m)).map(i => i.title)).toContain(
+      'Preview prompt'
+    );
+    const late = transition(
+      { ...m, preparing: 'copy' },
+      M.Prepared({ action: 'copy', time: 1, prompt: 'reply' })
+    );
+    expect(late.jobs).toEqual([]);
+    expect(late.model.promptHistory).toEqual([]);
+  });
+
+  it.each(['compare', 'single'] as const)(
+    'disables legacy immediately, clears drafts and restores %s',
+    mode => {
+      const base = next(sample(), M.SetTaskMode({ mode }));
+      const entered = legacy(base);
+      const draft = next(
+        next(
+          entered,
+          M.SetField({ field: 'legacy', value: 'clipboard response' })
+        ),
+        M.SetContestant({ id: 'B', field: 'rawMarkdown', value: 'paste' })
+      );
+      const saving = next(
+        {
+          ...draft,
+          preparing: 'copy',
+          preview: 'old preview',
+          reviewError: 'Invalid manual response',
+        },
+        M.OpenModal({ modal: 'settings' })
+      );
+      const disabled = next(saving, M.ToggleLegacyClipboard());
+      expect(disabled).toMatchObject({
+        legacyClipboardEnabled: false,
+        taskMode: mode,
+        composerMode: 'edit',
+        legacy: '',
+        preview: '',
+        reviewError: '',
+        preparing: null,
+        activeFilePath: base.activeFilePath,
+        instructions: base.instructions,
+      });
+      expect(disabled.contestants[1].rawMarkdown).toBe('');
+      expect(disabled.submittedComparison).toBe(base.submittedComparison);
+      expect(
+        next({ ...saving, legacyClipboardEnabled: false }, M.SaveSettings())
+      ).toMatchObject({ taskMode: mode, legacy: '', preparing: null });
+      expect(
+        transition(
+          disabled,
+          M.Prepared({ action: 'copy', time: 1234, prompt: 'late' })
+        ).jobs
+      ).toEqual([]);
+    }
+  );
+
+  it('remembers only the direct edit mode per project, and restores Q&A as Ask', () => {
+    const state = legacy(next(sample(), M.SetTaskMode({ mode: 'single' })));
+    const data = projectData(state);
+    expect(data.lastEditTaskMode).toBe('single');
+    expect(data).not.toHaveProperty('legacyClipboardEnabled');
+    expect(data).not.toHaveProperty('taskMode');
+    for (const composerMode of ['qa', 'edit'] as const) {
+      const loaded = next(
+        { ...initialModel(), legacyClipboardEnabled: true },
+        M.LoadedWorkspace({
+          rootPath: DEMO_ROOT,
+          version: 0,
+          tree: state.fileTree!,
+          project: { ...data, composerMode },
+        })
+      );
+      expect(loaded.taskMode).toBe(composerMode === 'qa' ? 'ask' : 'single');
+      expect(loaded.lastEditTaskMode).toBe('single');
+    }
+  });
+
+  it('persists explicit Settings choices, without letting a URL or fixture grant clipboard access', async () => {
+    const store = new Map<string, string>();
+    vi.stubGlobal('window', {
+      localStorage: {
+        getItem: (key: string) => store.get(key) ?? null,
+        setItem: (key: string, value: string) => store.set(key, value),
+      },
+      location: { search: '?demo=1&manual=1&legacyClipboardEnabled=true' },
+    });
+    const load = async () => {
+      const event = await Effect.runPromise(InitWorkspace.make().effect);
+      if (!Schema.is(M)(event) || event._tag !== 'DemoWorkspaceLoaded')
+        throw Error('Expected sample');
+      return next(initialModel(), {
+        ...event,
+        patch: {
+          ...event.patch,
+          taskMode: 'clipboard',
+          legacyClipboardEnabled: true,
+        },
+      });
+    };
+    store.set('app-settings.json', JSON.stringify({ theme: 'violet' }));
+    const orig = await load();
+    expect(orig).toMatchObject({
+      legacyClipboardEnabled: false,
+      taskMode: 'compare',
+      theme: 'violet',
+    });
+    for (const enabled of [true, false]) {
+      const { jobs } = transition(
+        next(await load(), M.OpenModal({ modal: 'settings' })),
+        M.ToggleLegacyClipboard()
+      );
+      const save = jobs.find(job => job.name === 'SaveSettings');
+      if (save?._tag !== 'Effect') throw Error('Missing settings write');
+      await Effect.runPromise(save.effect);
+      expect(
+        JSON.parse(store.get('app-settings.json')!).legacyClipboardEnabled
+      ).toBe(enabled);
+      expect(await load()).toMatchObject({
+        legacyClipboardEnabled: enabled,
+        taskMode: 'compare',
+      });
+    }
   });
   it('resolves file and directory artwork from the original distribution', () => {
     for (const file of [

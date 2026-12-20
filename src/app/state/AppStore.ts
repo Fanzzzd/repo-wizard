@@ -22,6 +22,9 @@ import {
   validateReviewItems,
   initialModel,
   starterRules,
+  contestant,
+  getProbe,
+  agentConfig,
   listFiles,
   mergedOperations,
   relative,
@@ -190,6 +193,32 @@ function update(t: Transition, msg: AppMessage, confirmed = false): void {
     ].includes(msg._tag)
   )
     return warn('Sample runs in memory.');
+  function leaveLegacy() {
+    // Clear editable response drafts, never a running ACP turn, submitted
+    // comparison or active review (including its snapshot and provenance).
+    patch({
+      legacy: '',
+      preview: '',
+      ...(!m.review && m.taskMode === 'clipboard' ? { reviewError: '' } : {}),
+      ...(m.preparing === 'copy' ? { preparing: null } : {}),
+      ...(m.taskMode === 'clipboard'
+        ? { taskMode: m.lastEditTaskMode, composerMode: 'edit' as const }
+        : {}),
+      contestants: m.contestants.map(c => {
+        const name =
+          getProbe(m, c.acpAgentId)?.models.find(
+            model => model.id === c.acpModelId
+          )?.name ||
+          agentConfig(m, c.acpAgentId)?.name ||
+          'Agent ' + c.id;
+        return {
+          ...contestant(c.id, name),
+          acpAgentId: c.acpAgentId,
+          acpModelId: c.acpModelId,
+        };
+      }),
+    });
+  }
   function modePatch(mode: AppModel['composerMode']) {
     if (m.taskMode === 'clipboard')
       return { composerMode: mode, taskMode: 'clipboard' as const };
@@ -281,6 +310,11 @@ function update(t: Transition, msg: AppMessage, confirmed = false): void {
         paneWidth: m.paneWidth,
         ...prefs,
         ...msg.patch,
+        // The URL and sample fixtures can choose a view, never user settings.
+        legacyClipboardEnabled: prefs.legacyClipboardEnabled,
+        taskMode: msg.patch.composerMode === 'qa' ? 'ask' : 'compare',
+        lastEditTaskMode: 'compare',
+        legacy: '',
         metaPrompts: [
           ...prefs.metaPrompts,
           ...starterRules.filter(
@@ -366,7 +400,12 @@ function update(t: Transition, msg: AppMessage, confirmed = false): void {
           paneWidth: m.paneWidth,
           ...preferences(m),
           ...msg.project,
-          taskMode: 'clipboard',
+          legacyClipboardEnabled: m.legacyClipboardEnabled,
+          lastEditTaskMode: msg.project.lastEditTaskMode ?? 'compare',
+          taskMode:
+            msg.project.composerMode === 'qa'
+              ? 'ask'
+              : (msg.project.lastEditTaskMode ?? 'compare'),
           serial,
           log: m.log,
           rootPath: msg.rootPath,
@@ -739,6 +778,7 @@ function update(t: Transition, msg: AppMessage, confirmed = false): void {
         patch({ diskMatches: msg.results });
       break;
     case 'SetField':
+      if (msg.field === 'legacy' && !m.legacyClipboardEnabled) break;
       patch({
         [msg.field]: msg.value,
         ...(msg.field === 'paletteQuery'
@@ -781,7 +821,19 @@ function update(t: Transition, msg: AppMessage, confirmed = false): void {
       patch({ respectGitignore: !m.respectGitignore });
       if (rootPath) send(M.RefreshFiles());
       break;
+    case 'ToggleLegacyClipboard':
+      if (m.modal !== 'settings') break;
+      if (m.legacyClipboardEnabled) leaveLegacy();
+      patch({ legacyClipboardEnabled: !m.legacyClipboardEnabled });
+      break;
     case 'SaveSettings':
+      if (
+        !m.legacyClipboardEnabled &&
+        (m.taskMode === 'clipboard' ||
+          m.legacy ||
+          m.contestants.some(c => c.rawMarkdown))
+      )
+        leaveLegacy();
       patch({
         customIgnorePatterns: m.ignoreDraft,
         customSystemPrompt: m.systemDraft,
@@ -801,6 +853,7 @@ function update(t: Transition, msg: AppMessage, confirmed = false): void {
       patch({ letterShortcutsEnabled: !m.letterShortcutsEnabled });
       break;
     case 'SetTaskMode':
+      if (msg.mode === 'clipboard' && !m.legacyClipboardEnabled) break;
       patch({
         composerMode:
           msg.mode === 'ask'
@@ -990,6 +1043,7 @@ function update(t: Transition, msg: AppMessage, confirmed = false): void {
       issue(cmd.TerminalInput.make({ text: null }));
       break;
     case 'CopyText':
+      if (!m.legacyClipboardEnabled) break;
       issue(cmd.CopyText.make({ text: msg.text }));
       break;
     case 'CheckCli':
@@ -1008,14 +1062,23 @@ function update(t: Transition, msg: AppMessage, confirmed = false): void {
     case 'NewWindow':
       issue(cmd.NewWindow.make());
       break;
+    case 'ReviewAgentResponse':
     case 'StartReviewFromMarkdown':
     case 'StartReviewFromOps': {
+      if (msg._tag === 'StartReviewFromMarkdown' && !m.legacyClipboardEnabled)
+        break;
+      const response =
+        msg._tag === 'ReviewAgentResponse'
+          ? { markdown: m.single.rawMarkdown, sourceModel: m.singleLabel }
+          : msg._tag === 'StartReviewFromMarkdown'
+            ? msg
+            : null;
       if (!rootPath) return send(M.OpenFolder());
       if (m.loading) return warn('A repository is loading.');
       if (!isIdle(m) || session)
         return warn('Finish the current turn or review first.');
       const items = mergedOperations(m);
-      if (msg._tag === 'StartReviewFromOps') {
+      if (!response) {
         if (!m.submittedComparison || !items.length)
           return warn('Choose at least one file.');
         try {
@@ -1036,10 +1099,11 @@ function update(t: Transition, msg: AppMessage, confirmed = false): void {
             ))
         )
           return patch({ confirmation: Confirmation.ReviewSelection() });
-      } else if (!msg.markdown.trim()) return warn('Paste a response first.');
+      } else if (!response.markdown.trim())
+        return warn('No response to review.');
       patch({ reviewBusy: true, reviewError: '', pendingVerification: null });
       issue(
-        msg._tag === 'StartReviewFromOps'
+        !response
           ? review.StartReviewFromOps.make({
               rootPath,
               items,
@@ -1047,8 +1111,8 @@ function update(t: Transition, msg: AppMessage, confirmed = false): void {
             })
           : review.StartReviewFromMarkdown.make({
               rootPath,
-              markdown: msg.markdown,
-              sourceModel: msg.sourceModel,
+              markdown: response.markdown,
+              sourceModel: response.sourceModel,
             })
       );
       break;

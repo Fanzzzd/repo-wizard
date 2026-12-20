@@ -239,6 +239,9 @@ describe('comparison lifecycle', () => {
     );
     const request = step(
       { ...m, instructions: 'work' },
+      M.OpenModal({ modal: 'settings' }),
+      M.ToggleLegacyClipboard(),
+      M.SaveSettings(),
       M.SetContestant({ id: 'A', field: 'rawMarkdown', value: 'new' }),
       M.AnalyzeArenaMarkdown({ id: 'A' })
     );
@@ -249,6 +252,41 @@ describe('comparison lifecycle', () => {
     expect(replaced.submittedComparison!.selectedWinners).toEqual([
       ['other', 'B'],
     ]);
+  });
+  it('rejects manual analysis until Settings opts in, then stages the pasted comparison in memory', async () => {
+    const initial = sample('workspace');
+    const id = 'A',
+      value = initial.submittedComparison!.slots[0].rawMarkdown;
+    const input = M.SetContestant({ id, field: 'rawMarkdown', value });
+    const analyze = M.AnalyzeArenaMarkdown({ id });
+    const locked = step(initial, input, analyze);
+    expect(locked.contestants[0].rawMarkdown).toBe('');
+    expect(locked.confirmation).toBeNull();
+    expect(locked.submittedComparison).toBe(initial.submittedComparison);
+    const enabled = step(
+      initial,
+      M.OpenModal({ modal: 'settings' }),
+      M.ToggleLegacyClipboard(),
+      M.SaveSettings(),
+      input,
+      analyze
+    );
+    expect(enabled.confirmation?._tag).toBe('ReplaceResponse');
+    const pending = transition(enabled, M.Confirm());
+    const result = await execute(pending.jobs[0]);
+    if (!Schema.is(M)(result) || result._tag !== 'Analyzed')
+      throw Error('Expected sample analysis');
+    const analyzed = step(pending.model, result);
+    expect(analyzed.view).toBe('arena');
+    expect(comparisonFiles(analyzed)).toHaveLength(3);
+    const disabled = step(
+      analyzed,
+      M.OpenModal({ modal: 'settings' }),
+      M.ToggleLegacyClipboard(),
+      M.SaveSettings()
+    );
+    expect(disabled.contestants[0].rawMarkdown).toBe('');
+    expect(disabled.submittedComparison).toBe(analyzed.submittedComparison);
   });
   it('retains single agent through Ask and edit tasks, including a late verify detection', () => {
     const m = step(
@@ -261,7 +299,7 @@ describe('comparison lifecycle', () => {
     );
     expect(m.autoVerify).toBe(false);
     expect(m.taskMode).toBe('single');
-    expect(taskAction(m).label).toBe('Generate patch');
+    expect(taskAction(m).label).toBe('Run agent');
     expect(
       step(m, M.CastTarot({ path: 'a', instructions: 'fix', mode: 'edit' }))
         .taskMode

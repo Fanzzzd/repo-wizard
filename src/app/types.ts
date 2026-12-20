@@ -54,6 +54,7 @@ const Modal = S.Literals([
 ]);
 const TaskMode = S.Literals(['clipboard', 'compare', 'single', 'ask']);
 export type TaskMode = typeof TaskMode.Type;
+const EditTaskMode = S.Literals(['compare', 'single']);
 const Mode = S.Literals(['edit', 'qa']);
 const Format = S.Literals(['whole', 'diff', 'unified']);
 const Lens = S.Literals(['gravity', 'hotspots', 'ghosts']);
@@ -130,6 +131,7 @@ export const Preferences = S.Struct({
   theme: ThemeName,
   dark: bool,
   letterShortcutsEnabled: bool,
+  legacyClipboardEnabled: bool,
   arcaneQuipsEnabled: bool,
   sfxEnabled: bool,
   customSystemPrompt: str,
@@ -147,6 +149,7 @@ export type Preferences = typeof Preferences.Type;
 export const Project = S.Struct({
   instructions: str,
   composerMode: Mode,
+  lastEditTaskMode: S.optionalKey(EditTaskMode),
   selectedFilePaths: paths,
   skeletonFilePaths: paths,
   enabledMetaPromptIds: paths,
@@ -368,7 +371,7 @@ export const AppModel = S.Struct({
   singleLabel: str,
   contestants: S.Array(ArenaContestant),
   taskMode: TaskMode,
-  lastEditTaskMode: S.Literals(['compare', 'single']),
+  lastEditTaskMode: EditTaskMode,
   submittedComparison: S.NullOr(SubmittedComparison),
   preparingComparison: S.NullOr(SubmittedComparison),
   drawer: S.NullOr(S.Literals(['run', 'file', 'files', 'related'])),
@@ -461,6 +464,7 @@ export const AppMessage = UiSchema.TaggedEnum({
   SetMode: { mode: Mode },
   SetTaskMode: { mode: TaskMode },
   ToggleLetterShortcuts: {},
+  ToggleLegacyClipboard: {},
   SetDrawer: { drawer: AppModel.fields.drawer },
   SetPaneWidth: { width: num },
   RequestConfirmation: { intent: Confirmation },
@@ -544,6 +548,7 @@ export const AppMessage = UiSchema.TaggedEnum({
   OpenArenaCompare: { ...file, models: Pair },
   CloseArenaCompare: {},
   StartReviewFromMarkdown: { markdown: str, sourceModel: str },
+  ReviewAgentResponse: {},
   StartReviewFromOps: {},
   ReviewReady: { review: ReviewSession },
   SelectChange: id,

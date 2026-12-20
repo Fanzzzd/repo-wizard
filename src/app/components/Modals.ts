@@ -151,6 +151,27 @@ function settings(h: H, m: AppModel) {
   return h.div.class('rw-stack').children(
     PreferencesPanel(h, m),
     h.hr,
+    h.section.class('rw-legacy-settings').children(
+      h.strong('Legacy'),
+      h.button
+        .class('rw-option')
+        .attrs({
+          role: 'switch',
+          'aria-checked': m.legacyClipboardEnabled ? 'true' : 'false',
+          'aria-describedby': 'legacy-clipboard-note',
+        })
+        .on('click', M.ToggleLegacyClipboard())
+        .children(
+          h.span.class('grow').children('Enable legacy Copy & Paste workflow'),
+          h.span.class('rw-switch').children(h.span())
+        ),
+      h.small
+        .id('legacy-clipboard-note')
+        .children(
+          'Show the legacy Copy & Paste prompt tab and manual response paste controls in Workspace.'
+        )
+    ),
+    h.hr,
     toggleButton(
       h,
       'Respect .gitignore',
@@ -601,59 +622,61 @@ function answer(h: H, m: AppModel) {
     ? 1 + (s.rawMarkdown.match(/\n/g)?.length ?? 0)
     : 0;
   const live = !!run?.harness;
-  return h.div.class('rw-stack').children(
-    m.harness && harnessRail(h, m.harness, live),
-    h.div
-      .class('rw-line flex-wrap')
-      .children(
-        h.strong(m.singleLabel),
-        h.small(
-          `${s.elapsed}s · ${s.rawMarkdown.length} chars · ${lines} ${lines === 1 ? 'line' : 'lines'} · ${s.thought.length} agent note chars`
-        )
-      ),
-    h.small(s.streamStatus),
-    s.thought &&
-      h.details(
-        h.summary('Agent notes'),
-        h.pre.class('rw-output').children(s.thought)
-      ),
-    h.pre
-      .class('rw-output')
-      .children(
-        run
-          ? s.rawMarkdown.slice(-3500) || s.thought.slice(-600)
-          : s.rawMarkdown
-      ),
-    run
-      ? button(
-          h,
-          'Cancel turn',
-          M.CancelAcpRun({ id: run.id }),
-          CircleStop,
-          'outline'
-        )
-      : h.div.class('rw-line').children(
-          button(
-            h,
-            'Copy answer',
-            M.CopyText({ text: s.rawMarkdown }),
-            Clipboard,
-            'secondary',
-            !s.rawMarkdown
-          ),
-          button(
-            h,
-            'Review as patch',
-            M.StartReviewFromMarkdown({
-              markdown: s.rawMarkdown,
-              sourceModel: m.singleLabel,
-            }),
-            Check,
-            'brand',
-            !s.rawMarkdown || m.reviewBusy
+  return h.div
+    .class('rw-stack')
+    .children(
+      m.harness && harnessRail(h, m.harness, live),
+      h.div
+        .class('rw-line flex-wrap')
+        .children(
+          h.strong(m.singleLabel),
+          h.small(
+            `${s.elapsed}s · ${s.rawMarkdown.length} chars · ${lines} ${lines === 1 ? 'line' : 'lines'} · ${s.thought.length} agent note chars`
           )
-        )
-  );
+        ),
+      h.small(s.streamStatus),
+      s.thought &&
+        h.details(
+          h.summary('Agent notes'),
+          h.pre.class('rw-output').children(s.thought)
+        ),
+      h.pre
+        .class('rw-output')
+        .children(
+          run
+            ? s.rawMarkdown.slice(-3500) || s.thought.slice(-600)
+            : s.rawMarkdown
+        ),
+      run
+        ? button(
+            h,
+            'Cancel turn',
+            M.CancelAcpRun({ id: run.id }),
+            CircleStop,
+            'outline'
+          )
+        : h.div
+            .class('rw-line')
+            .children(
+              m.legacyClipboardEnabled &&
+                button(
+                  h,
+                  'Copy answer',
+                  M.CopyText({ text: s.rawMarkdown }),
+                  Clipboard,
+                  'secondary',
+                  !s.rawMarkdown
+                ),
+              button(
+                h,
+                'Review as patch',
+                M.ReviewAgentResponse(),
+                Check,
+                'brand',
+                !s.rawMarkdown || m.reviewBusy
+              )
+            )
+    );
 }
 function recordsView(h: H, m: AppModel) {
   const records = m.evo?.records ?? [],
@@ -912,13 +935,14 @@ export function Modals(h: H, m: AppModel) {
                             fmt(estimateTokens(m.preview)) +
                             ' tokens including rules'
                         ),
-                        button(
-                          h,
-                          'Copy preview',
-                          M.CopyText({ text: m.preview }),
-                          Clipboard,
-                          'brand'
-                        )
+                        m.legacyClipboardEnabled &&
+                          button(
+                            h,
+                            'Copy preview',
+                            M.CopyText({ text: m.preview }),
+                            Clipboard,
+                            'brand'
+                          )
                       )
                   );
   return h.div.class('contents').children(

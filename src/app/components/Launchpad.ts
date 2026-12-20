@@ -17,7 +17,7 @@ export function Launchpad(h: H, m: AppModel) {
           .attrs({ src: '/wand.svg', alt: '', width: '84', height: '84' }),
         h.h1('Repo Wizard'),
         h.p(
-          'Choose files, compose a prompt and review the reply. Or compare patches from several coding agents.'
+          'Connect a local coding agent to your repository. Run a task, compare patches and review each change.'
         ),
         h.div
           .class('rw-actions')
@@ -47,7 +47,7 @@ export function Launchpad(h: H, m: AppModel) {
           ),
         h.small(
           desktop
-            ? 'Open a folder to begin. No agent required.'
+            ? 'Open a folder, then choose a trusted ACP provider.'
             : 'Runs in memory. No provider needed.'
         ),
         m.loading &&

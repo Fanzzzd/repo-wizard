@@ -239,8 +239,7 @@ function SelectedFiles(h: H, m: AppModel) {
           )
         ),
       h.div.class('rw-picked thin-scrollbar').children(
-        !rows.length &&
-          h.p('Check files above to include them in your prompt.'),
+        !rows.length && h.p('Check files above to include them in the task.'),
         rows.map(({ name, path, tokens }) =>
           h.div
             .key(path)

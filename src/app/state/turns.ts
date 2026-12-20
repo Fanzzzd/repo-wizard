@@ -226,6 +226,7 @@ export function updateTurn(t: Transition, msg: AppMessage, confirmed = false) {
     case 'RunAcpDuel':
     case 'CopyPrompt':
     case 'PreviewPrompt': {
+      if (msg._tag === 'CopyPrompt' && !m.legacyClipboardEnabled) break;
       const duel = msg._tag === 'RunAcpDuel',
         live = duel || msg._tag === 'RunAcpSingle';
       if (live && isDemoPath(rootPath)) return fail('Sample runs in memory.');
@@ -308,6 +309,7 @@ export function updateTurn(t: Transition, msg: AppMessage, confirmed = false) {
     case 'Prepared': {
       if (m.preparing !== msg.action) break;
       patch({ preparing: null });
+      if (msg.action === 'copy' && !m.legacyClipboardEnabled) break;
       if (msg.action === 'preview') {
         patch({ preview: msg.prompt, modal: 'preview' });
         break;
@@ -422,13 +424,7 @@ export function updateTurn(t: Transition, msg: AppMessage, confirmed = false) {
         });
         if (msg._tag === 'AcpDone') {
           if (msg.error) return notice(msg.error, 'error');
-          if (run.mode === 'edit')
-            send(
-              M.StartReviewFromMarkdown({
-                markdown: msg.frame.rawMarkdown,
-                sourceModel: run.label,
-              })
-            );
+          if (run.mode === 'edit') send(M.ReviewAgentResponse());
           else {
             patch({ modal: 'answer' });
             notice('Answer ready');
@@ -556,6 +552,11 @@ export function updateTurn(t: Transition, msg: AppMessage, confirmed = false) {
     case 'SetContestant': {
       if (busy) break;
       const { id, field, value } = msg;
+      if (
+        (field === 'name' || field === 'rawMarkdown') &&
+        !m.legacyClipboardEnabled
+      )
+        break;
       const row = contestants.find(c => c.id === id);
       if (!row) break;
       if (field === 'name') {
@@ -590,22 +591,22 @@ export function updateTurn(t: Transition, msg: AppMessage, confirmed = false) {
       break;
     }
     case 'AnalyzeArenaMarkdown': {
-      if (
-        isDemoPath(rootPath) ||
-        m.review ||
-        m.reviewBusy ||
-        m.preparing ||
-        m.loading ||
-        runs.length
-      )
+      // Rechecking an already submitted reply in Arena is independent of
+      // editing an unsubmitted response in the legacy Workspace panel.
+      const submitted =
+        m.view === 'arena'
+          ? comparison?.slots.find(c => c.id === msg.id)
+          : undefined;
+      if (!submitted?.rawMarkdown && !m.legacyClipboardEnabled) break;
+      if (m.review || m.reviewBusy || m.preparing || m.loading || runs.length)
         break;
       if (!rootPath) return send(M.OpenFolder());
       const draft = contestants.find(c => c.id === msg.id);
       const old = comparison?.slots.find(c => c.id === msg.id);
       // Reanalysis from Run details uses the original response, not a later Task draft.
-      const c = m.view === 'arena' && old?.rawMarkdown ? old : draft;
+      const c = submitted?.rawMarkdown ? submitted : draft;
       if (!c || old?.isAnalyzing || !c.rawMarkdown.trim())
-        return fail('Paste a patch to analyze.');
+        return fail('No response to analyze.');
       const replace =
         m.view !== 'arena' &&
         comparison &&

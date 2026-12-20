@@ -44,6 +44,7 @@ export const settings: Preferences = {
   theme: 'paper',
   dark: false,
   letterShortcutsEnabled: true,
+  legacyClipboardEnabled: false,
   arcaneQuipsEnabled: false,
   sfxEnabled: false,
   respectGitignore: true,
@@ -156,7 +157,7 @@ export function initialModel(): AppModel {
     single: idle,
     singleLabel: '',
     contestants: [contestant('A'), contestant('B')],
-    taskMode: 'clipboard',
+    taskMode: 'compare',
     lastEditTaskMode: 'compare',
     submittedComparison: null,
     preparingComparison: null,
@@ -331,7 +332,7 @@ export const harnessArmed = (m: AppModel) =>
   !!m.verifyCmd?.trim();
 
 export function taskAction(m: AppModel) {
-  if (m.taskMode === 'clipboard')
+  if (m.taskMode === 'clipboard' && m.legacyClipboardEnabled)
     return { label: 'Generate & Copy Prompt', message: M.CopyPrompt() };
   if (m.taskMode === 'compare')
     return {
@@ -344,7 +345,7 @@ export function taskAction(m: AppModel) {
         ? 'Ask agent'
         : harnessArmed(m)
           ? 'Run & Verify'
-          : 'Generate patch',
+          : 'Run agent',
     message: M.RunAcpSingle(),
   };
 }

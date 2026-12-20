@@ -179,9 +179,11 @@ textarea.rw-field {
   border-radius: 50%;
   transition: transform 0.16s;
 }
+[aria-checked='true'] > .rw-switch,
 [aria-pressed='true'] > .rw-switch {
   background: var(--brand);
 }
+[aria-checked='true'] > .rw-switch span,
 [aria-pressed='true'] > .rw-switch span {
   transform: translateX(10px);
   background: var(--brand-foreground);

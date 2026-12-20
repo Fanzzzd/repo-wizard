@@ -1,6 +1,6 @@
 {
   "name": "repo-wizard",
-  "description": "Build prompts from local files, compare AI patches side by side and review changes before applying them. Includes the standalone rw CLI.",
+  "description": "Run local coding agents over ACP, compare patches file by file and review changes against a snapshot. Includes the standalone rw CLI.",
   "license": "Apache-2.0",
   "repository": {
     "type": "git",

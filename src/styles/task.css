@@ -1001,3 +1001,100 @@
 .rw-task-footer .rw-actions > button {
   font-size: 13px;
 }
+
+.rw-sample-agents {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+  margin-top: 4px;
+}
+.rw-sample-slots {
+  overflow: hidden;
+  background: var(--card);
+  border: 1px solid var(--border);
+  box-shadow: var(--surface-shadow);
+  border-radius: 9px;
+}
+.rw-sample-slot,
+.rw-sample-verify {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 10px 12px;
+}
+.rw-sample-slot + .rw-sample-slot {
+  border-top: 1px solid var(--border);
+}
+.rw-sample-slot small {
+  white-space: nowrap;
+}
+.rw-sample-slot .rw-source-mark {
+  height: 22px;
+  width: 22px;
+  background: var(--source);
+  color: var(--brand-foreground);
+}
+.rw-insertions,
+.rw-deletions {
+  font: 600 12px/18px var(--font-mono);
+}
+.rw-insertions {
+  color: var(--success);
+}
+.rw-deletions {
+  color: var(--destructive);
+}
+.rw-sample-verify {
+  align-items: start;
+  background: var(--tint);
+  border-radius: 8px;
+}
+.rw-sample-verify svg {
+  color: var(--brand);
+  margin-top: 2px;
+}
+.rw-sample-verify p {
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+.rw-composer[data-channel='compare']:has(.rw-sample-agents) .rw-form {
+  gap: 16px;
+}
+.rw-composer[data-channel='compare']:has(.rw-sample-agents) #instructions {
+  height: clamp(110px, 15vh, 200px);
+}
+.rw-sample-actions .rw-actions > button {
+  --control-size: 38px;
+}
+.rw-sample-actions .rw-actions > button:first-child {
+  flex-direction: row-reverse;
+}
+.rw-agents > .rw-line button {
+  --control-size: 26px;
+  color: var(--brand);
+  font-size: 12px;
+}
+.rw-legacy-settings {
+  padding: 10px 12px;
+  background: var(--background);
+  border-radius: 8px;
+  border: 1px solid var(--border);
+}
+.rw-legacy-settings .rw-option {
+  padding-inline: 0;
+  font-weight: 500;
+}
+.rw-legacy-settings .rw-switch {
+  flex: none;
+}
+.rw-legacy-settings small {
+  display: block;
+}
+@media (max-height: 760px) {
+  .rw-composer[data-channel='compare']:has(.rw-sample-agents) .rw-form {
+    gap: 10px;
+  }
+  .rw-sample-slot {
+    padding-block: 8px;
+  }
+}
