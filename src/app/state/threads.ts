@@ -16,6 +16,7 @@ import {
   initialModel,
   reviewCounts,
   reviewDelta,
+  outdated,
 } from './domain';
 import type { Transition } from './AppStore';
 import * as cmd from './commands';
@@ -398,18 +399,9 @@ export function restoreThreads(
           ? { ...r, status: 'draft', summary: 'Interrupted' }
           : r
       ),
-      // The folder was not watched while the app was closed, so a saved
-      // verdict can no longer vouch for the files on disk.
-      review:
-        s.review?.harnessVerification && s.review.harnessVerification.checked
-          ? {
-              ...s.review,
-              harnessVerification: {
-                ...s.review.harnessVerification,
-                stale: true,
-              },
-            }
-          : s.review,
+      // The folder was not watched while the app was closed, so neither a
+      // saved verdict nor a saved check can vouch for the files on disk.
+      review: s.review && outdated(s.review),
     };
     return [session];
   });
@@ -463,6 +455,17 @@ export function hydrate(m: AppModel, s: ThreadSession) {
     openError: '',
   };
 }
+/**
+ * Only the active task's folder is watched. Once a folder stops being
+ * watched, nothing reports an edit there, so every result recorded for it
+ * stops vouching for its files. One more check settles it.
+ */
+const unwatched = (threads: AppModel['threads'], folder: string) =>
+  threads.map(s =>
+    s.worktreePath === folder && s.review && outdated(s.review) !== s.review
+      ? { ...s, review: outdated(s.review) }
+      : s
+  );
 function activate(t: Transition, s: ThreadSession) {
   const m = t.model,
     changed = m.rootPath !== s.worktreePath && !isDemoPath(m.rootPath);
@@ -473,6 +476,17 @@ function activate(t: Transition, s: ThreadSession) {
       t.patch({
         threads: m.threads.map(item => (item === outgoing ? saved : item)),
       });
+  }
+  if (changed) {
+    // The folder we leave stops being watched now. The one we enter was not
+    // watched until now, for example while its run finished in the background.
+    t.patch({
+      threads: unwatched(
+        unwatched(t.model.threads, m.rootPath),
+        s.worktreePath
+      ),
+    });
+    s = t.model.threads.find(item => item.id === s.id) ?? s;
   }
   t.patch({ ...hydrate(m, s), activeThreadId: s.id, threadFilter: '' });
   if (changed) {

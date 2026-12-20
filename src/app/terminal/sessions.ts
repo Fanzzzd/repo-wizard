@@ -1,4 +1,5 @@
 import { Channel, invoke } from '@tauri-apps/api/core';
+import { getCurrentWindow } from '@tauri-apps/api/window';
 import { readText, writeText } from '@tauri-apps/plugin-clipboard-manager';
 import type { Terminal } from '@xterm/xterm';
 import type { FitAddon } from '@xterm/addon-fit';
@@ -15,7 +16,25 @@ import { terminalFont, terminalTheme } from './theme';
  * model round trip, no decoding and no ANSI stripping.
  */
 export const MAX_SHELLS = 4;
-export const shellId = (cwd: string) => 'shell:' + cwd;
+/**
+ * A shell belongs to one window: `shell:<owner>:<cwd>`. Two windows on the
+ * same folder get two shells and cannot end each other's. The backend ends a
+ * destroyed window's shells by the `shell:<label>:` prefix.
+ */
+export const shellIdFor = (owner: string, cwd: string) =>
+  'shell:' + owner + ':' + cwd;
+let owner: string | undefined;
+function windowOwner() {
+  if (owner) return owner;
+  try {
+    owner = getCurrentWindow().label;
+  } catch {
+    // Outside Tauri there is no window label, so this page gets its own token.
+    owner = 'page-' + Math.random().toString(36).slice(2, 10);
+  }
+  return owner;
+}
+export const shellId = (cwd: string) => shellIdFor(windowOwner(), cwd);
 
 type Runtime = typeof import('./xterm_runtime');
 let runtime: Promise<Runtime> | undefined;

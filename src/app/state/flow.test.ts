@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { SAMPLE_RUN } from '#lib/demo_workspace';
 import type {
   AcpDiscoveredAgent,
@@ -9,10 +9,14 @@ import { M, type AppModel, type AppMessage } from '../types';
 import { paletteItems } from '../components/CommandPalette';
 import { sampleModel } from '../testing';
 import { transition } from './AppStore';
+import { collectChanges } from './commands';
+import { sheetState } from './sheet';
 import {
   canRunTask,
   checkBusy,
   checkVerdict,
+  foreignChange,
+  getOperationTargetPath,
   initialModel,
   lineCounts,
   reviewCheckStatus,
@@ -582,6 +586,213 @@ describe('Review check', () => {
     expect(
       transition(applied, M.CheckAgain()).jobs.map(job => job.name)
     ).toEqual(['RunCheck']);
+  });
+
+  /** A staged change with a current passing verdict in a real folder. */
+  const green = (): AppModel => ({
+    ...review(),
+    review: {
+      ...review().review!,
+      backupId: 'native-backup',
+      harnessVerification: {
+        ...review().review!.harnessVerification!,
+        checked: true,
+        verified: true,
+        stale: false,
+      },
+    },
+  });
+  const own = (m: AppModel) =>
+    m.review!.changes.map(c => getOperationTargetPath(c.operation));
+  const changed = (paths?: string[]) =>
+    M.FileChanged({ rootPath: '/repo', ...(paths ? { paths } : {}) });
+  const names = (t: ReturnType<typeof transition>) => t.jobs.map(j => j.name);
+
+  it('ends the verdict on an outside edit during a trial or an accept, and finishing cannot clear it', () => {
+    const ready = green();
+    expect(sheetState(ready)).toBe('Ready');
+    const started = transition(ready, M.CheckAgain()).model;
+    const runId = started.checkRun!.runId;
+    const back = (m: AppModel, exitCode = 0) =>
+      transition(
+        m,
+        M.TrialChecked({
+          runId,
+          review: ready.review!,
+          outcome: outcome(exitCode),
+          error: null,
+        })
+      );
+
+    // The trial writing and restoring its own files changes nothing, and
+    // nothing is read from disk while the write is in flight.
+    const echoed = transition(started, changed(own(ready)));
+    expect(echoed.model.review!.harnessVerification!.stale).toBe(false);
+    expect(echoed.model.checkRun!.spoiled).toBeUndefined();
+    expect(names(echoed)).not.toContain('VerifyFolder');
+    const clean = back(echoed.model);
+    expect(clean.model.review!.harnessVerification).toMatchObject({
+      verified: true,
+      stale: false,
+    });
+    expect(sheetState(clean.model)).toBe('Ready');
+
+    // An unrelated file edited while the trial runs ends the verdict at once.
+    for (const paths of [
+      ['README.md'],
+      [...own(ready), 'docs/notes.md'],
+      undefined,
+    ]) {
+      const outside = step(started, changed(paths));
+      expect(outside.review!.harnessVerification!.stale).toBe(true);
+      expect(outside.checkRun!.spoiled).toBe(true);
+      // Exit 0 is recorded, but the result is already out of date.
+      const finished = back(outside);
+      expect(finished.model.review!.harnessVerification).toMatchObject({
+        checked: true,
+        verified: true,
+        stale: true,
+      });
+      expect(sheetState(finished.model)).toBe('Stale');
+      expect(finished.toasts[0]).toMatchObject({ type: 'warning' });
+      expect(finished.toasts.map(t => t.title)).not.toContain(
+        'The change passed your check.'
+      );
+    }
+
+    // A first check on an unchecked change is born out of date the same way.
+    const unchecked: AppModel = {
+      ...ready,
+      review: { ...ready.review!, harnessVerification: null },
+    };
+    const first = step(
+      transition(unchecked, M.CheckAgain()).model,
+      changed(['README.md'])
+    );
+    expect(sheetState(back(first).model)).toBe('Stale');
+
+    // The same edit while Accept is writing the files.
+    const accepting = step(
+      { ...ready, reviewBusy: true },
+      changed(['README.md'])
+    );
+    expect(accepting.review!.harnessVerification!.stale).toBe(true);
+    const written = {
+      ...ready.review!,
+      changes: ready.review!.changes.map(c => ({
+        ...c,
+        status: 'applied' as const,
+      })),
+    };
+    const accepted = transition(
+      accepting,
+      M.ReviewUpdated({ review: written })
+    );
+    expect(accepted.model.review!.harnessVerification!.stale).toBe(true);
+    // Our own writes during Accept keep the verdict and are read back once.
+    const quiet = transition(
+      step({ ...ready, reviewBusy: true }, changed(own(ready))),
+      M.ReviewUpdated({ review: written })
+    );
+    expect(quiet.model.review!.harnessVerification!.stale).toBe(false);
+    expect(names(quiet)).toContain('VerifyFolder');
+  });
+
+  it('cannot end green when a file the trial wrote was edited during the check', () => {
+    const ready = green();
+    const started = transition(ready, M.CheckAgain()).model;
+    const runId = started.checkRun!.runId;
+    const path = own(ready)[0];
+    // The watcher names one of our own paths, so the path alone decides nothing.
+    const during = step(started, changed([path]));
+    expect(during.review!.harnessVerification!.stale).toBe(false);
+    // Putting the files back refuses to overwrite the edit.
+    const stuck = transition(
+      during,
+      M.TrialChecked({
+        runId,
+        review: {
+          ...ready.review!,
+          error: path + ' has changed since the change was staged.',
+        },
+        outcome: outcome(0),
+        error: null,
+      })
+    );
+    expect(stuck.model.review!.harnessVerification!.stale).toBe(true);
+    expect(sheetState(stuck.model)).not.toBe('Ready');
+    expect(stuck.toasts[0]).toMatchObject({ type: 'error' });
+
+    // An edit that lands once the files are back is found by the read the
+    // trial asks for.
+    const restored = transition(
+      during,
+      M.TrialChecked({
+        runId,
+        review: ready.review!,
+        outcome: outcome(0),
+        error: null,
+      })
+    );
+    expect(names(restored)).toContain('VerifyFolder');
+    const result = (m: AppModel, drift: string[], token?: string) =>
+      step(
+        m,
+        M.FolderVerified({
+          backupId: 'native-backup',
+          token:
+            token ??
+            m.review!.changes.map(c => c.id + ':' + c.status).join('|'),
+          drift,
+        })
+      );
+    expect(sheetState(result(restored.model, []))).toBe('Ready');
+    expect(sheetState(result(restored.model, [path]))).toBe('Stale');
+    // A read of older statuses, or one that raced a write, decides nothing.
+    expect(sheetState(result(restored.model, [path], 'older'))).toBe('Ready');
+    expect(
+      sheetState(result({ ...restored.model, reviewBusy: true }, [path]))
+    ).not.toBe('Stale');
+    // The echo of the restored files asks for the same read once idle.
+    expect(names(transition(restored.model, changed([path])))).toContain(
+      'VerifyFolder'
+    );
+  });
+
+  it('tells its own paths and their folders from every other path', () => {
+    const r = green().review!;
+    const [first] = own(green());
+    expect(foreignChange(r, own(green()))).toBe(false);
+    expect(foreignChange(r, [first.split('/')[0]])).toBe(false);
+    expect(foreignChange(r, [first.replaceAll('/', '\\')])).toBe(false);
+    expect(foreignChange(r, [first + '.bak'])).toBe(true);
+    expect(foreignChange(r, [])).toBe(true);
+    expect(foreignChange(r, undefined)).toBe(true);
+  });
+
+  it('folds a burst of watcher events into one batch that drops no path', () => {
+    vi.useFakeTimers();
+    try {
+      const batches: string[][] = [];
+      const batch = collectChanges(paths => batches.push(paths), 450);
+      batch.add(['src/cart.js']);
+      vi.advanceTimersByTime(300);
+      batch.add(['README.md', 'src/cart.js']);
+      vi.advanceTimersByTime(449);
+      expect(batches).toEqual([]);
+      vi.advanceTimersByTime(1);
+      expect(batches).toEqual([['src/cart.js', 'README.md']]);
+      batch.add(['docs/notes.md']);
+      vi.advanceTimersByTime(450);
+      expect(batches[1]).toEqual(['docs/notes.md']);
+      // A stopped watcher reports nothing more.
+      batch.add(['late.md']);
+      batch.stop();
+      vi.advanceTimersByTime(1000);
+      expect(batches).toHaveLength(2);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('words a result by what was applied when it ran', () => {

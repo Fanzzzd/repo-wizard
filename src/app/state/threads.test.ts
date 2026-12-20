@@ -263,6 +263,91 @@ describe('Thread workbench', () => {
     const sample = demo('diff');
     expect(step(sample, select(sample.threads[1].id)).review).toBeNull();
   });
+  it('stops vouching for a folder that was not watched, on return and on reload', () => {
+    const passing = demo('diff').review!;
+    /** A change with a current passing verdict and a passing manual check. */
+    const vouched = {
+      ...passing,
+      backupId: 'native-id',
+      harnessVerification: {
+        ...passing.harnessVerification!,
+        checked: true,
+        verified: true,
+        stale: false,
+      },
+      check: {
+        command: 'pnpm test',
+        runId: 'check-1',
+        state: 'passed' as const,
+        exitCode: 0,
+        elapsedMs: 900,
+        appliedIds: [],
+      },
+    };
+    const outdated = (m: AppModel) => {
+      expect(m.review?.harnessVerification).toMatchObject({
+        checked: true,
+        verified: true,
+        stale: true,
+      });
+      expect(m.review?.check).toMatchObject({
+        state: 'passed',
+        invalidated: true,
+      });
+      expect(sheetState(m)).toBe('Stale');
+    };
+    const mainThread = desktop();
+    const mainId = mainThread.activeThreadId!;
+
+    // Only the active folder is watched. A folder switch is refused while a
+    // change is open there, so a change meets an unwatched folder when its
+    // run finishes in the background.
+    const onLinked = step(
+      mainThread,
+      M.NewThreadInWorktree({ worktreePath: linked.path })
+    );
+    expect(onLinked.rootPath).toBe(linked.path);
+    const background: AppModel = {
+      ...onLinked,
+      loading: false,
+      threads: onLinked.threads.map(s =>
+        s.id === mainId ? { ...s, review: vouched } : s
+      ),
+    };
+    const returned = step(background, select(mainId));
+    expect(returned.rootPath).toBe(root);
+    outdated(returned);
+    expect(
+      returned.threads.find(s => s.id === mainId)!.review?.check?.invalidated
+    ).toBe(true);
+
+    // Two tasks in one folder never leave it unwatched, so the result stands.
+    const held = step(
+      { ...mainThread, reviewBusy: true },
+      M.ReviewReady({ review: vouched })
+    );
+    expect(sheetState(held)).toBe('Ready');
+    const sibling = step(held, M.NewThread());
+    expect(sibling.rootPath).toBe(root);
+    const same = step(sibling, select(mainId));
+    expect(same.review?.harnessVerification?.stale).toBe(false);
+    expect(same.review?.check?.invalidated ?? false).toBe(false);
+    expect(sheetState(same)).toBe('Ready');
+
+    // Nothing watched the folder while the app was closed.
+    const reloaded = step(
+      initialModel(),
+      M.LoadedWorkspace({
+        rootPath: root,
+        tree: tree(root),
+        project: projectData(held),
+        worktrees: [main, linked],
+        version: 0,
+      })
+    );
+    expect(reloaded.activeThreadId).toBe(mainId);
+    outdated(reloaded);
+  });
   it('blocks same-worktree sibling threads from overlapping reviews, live runs, or background auto-staging', () => {
     const a = desktop();
     const ready = step(

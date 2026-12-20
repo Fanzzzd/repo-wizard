@@ -43,6 +43,9 @@ import {
   unique,
   appliedIds,
   checkVerdict,
+  foreignChange,
+  outdated,
+  statusToken,
 } from './domain';
 import * as cmd from './commands';
 import * as review from './review';
@@ -87,8 +90,11 @@ const noVerdict = (
     : o?.timedOut
       ? 'Check timed out. No result.'
       : error || 'The check did not finish. No result.';
-/** How long after our own write a watcher event still counts as its echo. */
-const OWN_WRITE_GRACE_MS = 2000;
+/** A verdict that still vouches for the files, so their content is worth checking. */
+const vouches = (r: AppModel['review']) =>
+  !!r &&
+  ((!!r.harnessVerification?.checked && !r.harnessVerification.stale) ||
+    (!!r.check && !r.check.invalidated));
 export function transition(previous: AppModel, message: AppMessage) {
   const jobs: cmd.Job[] = [];
   const toasts: ToastItem[] = [];
@@ -490,17 +496,12 @@ function update(t: Transition, msg: AppMessage, confirmed = false): void {
       break;
     }
     case 'FileChanged': {
-      // Our own writes echo back through the watcher. A change counts as
-      // external unless a mutation is in flight or just settled.
-      const own = (busy: boolean, settledAt?: number) =>
-        busy ||
-        (msg.time !== undefined &&
-          settledAt !== undefined &&
-          msg.time - settledAt < OWN_WRITE_GRACE_MS);
-      const touch = (
-        r: AppModel['review'],
-        busy: boolean
-      ): AppModel['review'] => {
+      // Our own writes echo back through the watcher, so the paths decide. A
+      // path the change does not write is an outside edit and ends the
+      // verdict at once, even while we are writing. A path we do write is
+      // ours only if the file holds what its status says, which the folder
+      // check reads from disk once no write is in flight.
+      const touch = (r: AppModel['review']): AppModel['review'] => {
         if (!r) return r;
         const check =
           r.check && !r.check.invalidated
@@ -508,10 +509,7 @@ function update(t: Transition, msg: AppMessage, confirmed = false): void {
             : r.check;
         const verdict = r.harnessVerification;
         const stale =
-          !!verdict &&
-          !!verdict.checked &&
-          !verdict.stale &&
-          !own(busy, verdict.settledAt);
+          !!verdict?.checked && !verdict.stale && foreignChange(r, msg.paths);
         if (check === r.check && !stale) return r;
         return {
           ...r,
@@ -521,24 +519,48 @@ function update(t: Transition, msg: AppMessage, confirmed = false): void {
             : {}),
         };
       };
+      const recheck = (r: AppModel['review'], busy: boolean) =>
+        !!r && !busy && vouches(touch(r)) && !foreignChange(r, msg.paths);
       if (rootPath === msg.rootPath && session) {
-        const next = touch(session, m.reviewBusy);
+        const next = touch(session);
         if (next !== session) patch({ review: next });
+        // A trial that saw an outside edit cannot end with a current verdict.
+        const run = m.checkRun;
+        if (
+          run?.kind === 'trial' &&
+          run.rootPath === msg.rootPath &&
+          !run.spoiled &&
+          foreignChange(session, msg.paths)
+        )
+          patch({ checkRun: { ...run, spoiled: true } });
+        if (recheck(session, m.reviewBusy))
+          issue(review.VerifyFolder.make({ rootPath: msg.rootPath, session }));
       }
       if (
         m.threads.some(
-          s =>
-            s.worktreePath === msg.rootPath &&
-            touch(s.review, s.reviewBusy) !== s.review
+          s => s.worktreePath === msg.rootPath && touch(s.review) !== s.review
         )
       )
         patch({
           threads: m.threads.map(s =>
             s.worktreePath === msg.rootPath
-              ? { ...s, review: touch(s.review, s.reviewBusy) }
+              ? { ...s, review: touch(s.review) }
               : s
           ),
         });
+      for (const s of m.threads)
+        if (
+          s.id !== m.activeThreadId &&
+          s.worktreePath === msg.rootPath &&
+          s.review &&
+          recheck(s.review, s.reviewBusy)
+        )
+          issue(
+            review.VerifyFolder.make({
+              rootPath: msg.rootPath,
+              session: s.review,
+            })
+          );
       if (
         rootPath !== msg.rootPath ||
         m.loading ||
@@ -547,6 +569,28 @@ function update(t: Transition, msg: AppMessage, confirmed = false): void {
       )
         return;
       send(M.RefreshFiles());
+      break;
+    }
+    case 'FolderVerified': {
+      // A result for statuses that have moved on, or one that raced a write,
+      // is dropped: the write that follows asks again.
+      const settle = (r: AppModel['review'], busy: boolean) =>
+        r &&
+        r.backupId === msg.backupId &&
+        !busy &&
+        msg.drift.length &&
+        statusToken(r) === msg.token
+          ? outdated(r, true)
+          : r;
+      if (session && settle(session, m.reviewBusy) !== session)
+        patch({ review: settle(session, m.reviewBusy) });
+      if (m.threads.some(s => settle(s.review, s.reviewBusy) !== s.review))
+        patch({
+          threads: m.threads.map(s => ({
+            ...s,
+            review: settle(s.review, s.reviewBusy),
+          })),
+        });
       break;
     }
     case 'ReloadThreadFiles':
@@ -1451,7 +1495,9 @@ function update(t: Transition, msg: AppMessage, confirmed = false): void {
       const restored =
         !msg.review.error && reviewCounts(msg.review).applied === 0;
       const old = session.harnessVerification;
-      const now = Date.now();
+      // An outside edit during the trial is not undone by the trial ending:
+      // the result is recorded and is already out of date.
+      const spoiled = run?.runId === msg.runId && !!run.spoiled;
       const verdict =
         exit !== null && restored && run
           ? {
@@ -1461,25 +1507,30 @@ function update(t: Transition, msg: AppMessage, confirmed = false): void {
               ...old,
               verified: exit === 0,
               checked: true,
-              stale: false,
+              stale: spoiled,
               verifyCmd: run.command,
               verifyMs: o!.elapsedMs,
               compactOutput: exit === 0 ? '' : compactVerifyOutput(o!.tail),
-              settledAt: now,
             }
-          : old && { ...old, settledAt: now };
-      patch({
-        review: {
-          ...msg.review,
-          ...(session.check
-            ? { check: { ...session.check, invalidated: true } }
-            : {}),
-          ...(verdict ? { harnessVerification: verdict } : {}),
-        },
-        reviewBusy: false,
-      });
+          : old?.checked && (!restored || spoiled)
+            ? { ...old, stale: true }
+            : old;
+      const next = {
+        ...msg.review,
+        ...(session.check
+          ? { check: { ...session.check, invalidated: true } }
+          : {}),
+        ...(verdict ? { harnessVerification: verdict } : {}),
+      };
+      patch({ review: next, reviewBusy: false });
+      // The files we put back echo through the watcher after this. Read them
+      // once now, so an edit made to one of them during the check is caught.
+      if (vouches(next))
+        issue(review.VerifyFolder.make({ rootPath, session: next }));
       if (msg.review.error) notice(msg.review.error, 'error');
       else if (exit === null) notice(noVerdict(o, msg.error), 'warning');
+      else if (exit === 0 && spoiled)
+        notice('The check passed, but files changed while it ran.', 'warning');
       else if (exit === 0) notice('The change passed your check.');
       else notice('The check failed (exit ' + exit + ').', 'error');
       break;
@@ -1655,27 +1706,27 @@ function update(t: Transition, msg: AppMessage, confirmed = false): void {
           ? { ...session.check, invalidated: true }
           : session.check
         : undefined;
-      // Our own writes are not an external change: restamp the verdict so the
-      // watcher echo is ignored. A failed write with nothing written means
-      // the folder no longer matches what was staged.
+      // A failed write with nothing written means the folder no longer
+      // matches what was staged.
       const before = session.harnessVerification;
       const verdict = before && {
         ...before,
-        settledAt: Date.now(),
         ...(msg.review.error &&
         before.checked &&
         !reviewCounts(msg.review).applied
           ? { stale: true }
           : {}),
       };
-      patch({
-        review: {
-          ...msg.review,
-          ...(nextCheck ? { check: nextCheck } : {}),
-          ...(verdict ? { harnessVerification: verdict } : {}),
-        },
-        reviewBusy: false,
-      });
+      const next = {
+        ...msg.review,
+        ...(nextCheck ? { check: nextCheck } : {}),
+        ...(verdict ? { harnessVerification: verdict } : {}),
+      };
+      patch({ review: next, reviewBusy: false });
+      // Watcher events for these paths were held back while we wrote. Read
+      // the files once now, so an outside edit to one of them is not missed.
+      if (!isDemoPath(rootPath) && vouches(next))
+        issue(review.VerifyFolder.make({ rootPath, session: next }));
       const delta =
         reviewCounts(msg.review).applied - reviewCounts(session).applied;
       if (msg.review.error) notice(msg.review.error, 'error');

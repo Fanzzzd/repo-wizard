@@ -385,10 +385,10 @@ export function DiffReviewView(h: H, m: AppModel) {
                   ? 'Already matches'
                   : applied
                     ? sample
-                      ? 'Simulate revert'
+                      ? 'Simulate revert file'
                       : 'Revert file'
                     : sample
-                      ? 'Simulate apply'
+                      ? 'Simulate apply file'
                       : 'Apply file',
                 applied
                   ? M.RevertChange({ id: change.id })

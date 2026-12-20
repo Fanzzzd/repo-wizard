@@ -9,11 +9,17 @@ import {
   TERMINAL_DEFAULT,
   TERMINAL_MIN,
 } from '../terminal/TerminalPanel';
-import { safeLink, terminalKeys } from '../terminal/sessions';
+import {
+  safeLink,
+  shellId,
+  shellIdFor,
+  terminalKeys,
+} from '../terminal/sessions';
 import { isDemoPath } from '#lib/demo_sentinel';
 import { M, Project, type AppModel } from '../types';
 import { projectData, transition } from './AppStore';
 import { harnessIdle } from './acp';
+import { getOperationTargetPath, statusToken } from './domain';
 import { migrateProject } from './migrate';
 import {
   pipeline,
@@ -227,12 +233,44 @@ describe('Task sheet state', () => {
       state: 'skipped',
       fact: 'out of date',
     });
-    // The harness putting its trial files back is not an outside edit.
-    const settled = judged({ settledAt: 10_000 });
-    const echo = M.FileChanged({ rootPath: ready.rootPath, time: 10_400 });
-    expect(sheetState(transition(settled, echo).model)).toBe('Ready');
-    const later = M.FileChanged({ rootPath: ready.rootPath, time: 19_000 });
-    expect(sheetState(transition(settled, later).model)).toBe('Stale');
+    // Files being put back name only the change's own paths. That is not
+    // an outside edit unless a file holds something else, which is read
+    // from disk. No time window decides it.
+    const own = review.changes.map(c => getOperationTargetPath(c.operation));
+    const echo = transition(
+      ready,
+      M.FileChanged({ rootPath: ready.rootPath, paths: own })
+    );
+    expect(sheetState(echo.model)).toBe('Ready');
+    expect(echo.jobs.map(job => job.name)).toContain('VerifyFolder');
+    const verified = (drift: string[]) =>
+      transition(
+        echo.model,
+        M.FolderVerified({
+          backupId: review.backupId,
+          token: statusToken(review),
+          drift,
+        })
+      ).model;
+    expect(sheetState(verified([]))).toBe('Ready');
+    expect(sheetState(verified([own[0]]))).toBe('Stale');
+    // One path outside the change is enough, with no read needed.
+    const mixed = transition(
+      ready,
+      M.FileChanged({ rootPath: ready.rootPath, paths: [...own, 'README.md'] })
+    );
+    expect(sheetState(mixed.model)).toBe('Stale');
+    expect(mixed.jobs.map(job => job.name)).not.toContain('VerifyFolder');
+    // A folder the change created reports as its own.
+    const folder = own[0].split('/')[0];
+    expect(
+      sheetState(
+        transition(
+          ready,
+          M.FileChanged({ rootPath: ready.rootPath, paths: [folder, own[0]] })
+        ).model
+      )
+    ).toBe('Ready');
     // Another folder changing says nothing about this change.
     expect(
       sheetState(transition(ready, M.FileChanged({ rootPath: '/else' })).model)
@@ -408,6 +446,19 @@ describe('Docked terminal rules', () => {
       'shell'
     );
     expect(terminalKeys(press('Enter'), true)).toBe('shell');
+  });
+
+  it('gives each window its own shell for the same folder', () => {
+    const main = shellIdFor('main', '/repo'),
+      second = shellIdFor('main-7f3a', '/repo');
+    expect(main).toBe('shell:main:/repo');
+    expect(second).not.toBe(main);
+    // The backend ends a destroyed window's shells by this prefix.
+    expect(main.startsWith('shell:main:')).toBe(true);
+    expect(second.startsWith('shell:main:')).toBe(false);
+    // Outside Tauri the page still gets one stable owner of its own.
+    expect(shellId('/repo')).toMatch(/^shell:page-[a-z0-9]+:\/repo$/);
+    expect(shellId('/repo')).toBe(shellId('/repo'));
   });
 
   it('opens web links only', () => {

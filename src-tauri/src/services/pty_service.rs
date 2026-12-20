@@ -97,6 +97,22 @@ impl<T> Registry<T> {
             SlotState::Starting { .. } => None,
         }
     }
+    /// Frees every slot whose id starts with `prefix` and returns the running
+    /// sessions. A shell that is still starting finds its slot gone and stops.
+    fn take_prefix(&mut self, prefix: &str) -> Vec<T> {
+        let ids: Vec<String> = self
+            .slots
+            .keys()
+            .filter(|id| id.starts_with(prefix))
+            .cloned()
+            .collect();
+        ids.into_iter()
+            .filter_map(|id| match self.slots.remove(&id)? {
+                SlotState::Active { session, .. } => Some(session),
+                SlotState::Starting { .. } => None,
+            })
+            .collect()
+    }
 }
 
 #[derive(Default)]
@@ -328,6 +344,18 @@ pub fn kill_pty(session_id: &str) -> Result<()> {
     }
     Ok(())
 }
+/// Ends the shells of one owner, for example `shell:<window label>:`. Other
+/// owners keep theirs. An empty prefix matches nothing.
+pub fn kill_pty_prefix(prefix: &str) {
+    if prefix.is_empty() {
+        return;
+    }
+    // Stop the shells outside the registry lock.
+    let sessions = SESSIONS.lock().unwrap().take_prefix(prefix);
+    for session in sessions {
+        let _ = session.stop();
+    }
+}
 pub fn kill_all_pty() {
     let slots = std::mem::take(&mut SESSIONS.lock().unwrap().slots);
     for slot in slots.into_values() {
@@ -373,6 +401,30 @@ mod tests {
         assert!(reg.reserve("extra").is_err());
         reg.remove("key", None);
         reg.reserve("extra")?;
+        Ok(())
+    }
+
+    #[test]
+    fn take_prefix_frees_only_matching_slots() -> Result<()> {
+        let mut reg = Registry::new();
+        for (id, session) in [
+            ("shell:main:/repo", 1),
+            ("shell:main:/other", 2),
+            ("shell:main-2:/repo", 3),
+        ] {
+            let generation = reg.reserve(id)?;
+            reg.activate(id, generation, session).unwrap();
+        }
+        let starting = reg.reserve("shell:main:/starting")?;
+        let mut taken = reg.take_prefix("shell:main:");
+        taken.sort();
+        assert_eq!(taken, vec![1, 2]);
+        // A window whose label only starts the same keeps its shell.
+        assert_eq!(reg.active("shell:main-2:/repo"), Some(&3));
+        assert_eq!(reg.slots.len(), 1);
+        // The shell that was starting cannot take its slot back.
+        assert_eq!(reg.activate("shell:main:/starting", starting, 4), Err(4));
+        assert!(reg.take_prefix("shell:none:").is_empty());
         Ok(())
     }
 
@@ -464,6 +516,31 @@ mod tests {
             assert_eq!(code, Some(0));
             assert!(String::from_utf8_lossy(&output).contains("still-alive"));
             until_exit(&a);
+            Ok(())
+        }
+
+        #[tokio::test]
+        async fn killing_one_window_prefix_leaves_the_other_window_alive() -> Result<()> {
+            let _lock = REAL_SHELLS.lock().await;
+            let _cleanup = Cleanup;
+            // Two windows opened the same folder.
+            let first = shell("shell:main:/repo").await?;
+            let second = shell("shell:main-2:/repo").await?;
+            kill_pty_prefix("");
+            kill_pty_prefix("shell:main:");
+            assert!(write_to_pty("shell:main:/repo", b"x").is_err());
+            until_exit(&first);
+            write_to_pty(
+                "shell:main-2:/repo",
+                b"printf 'still-%s\\n' alive; exit 0\n",
+            )?;
+            let (code, output) = until_exit(&second);
+            assert_eq!(code, Some(0));
+            assert!(String::from_utf8_lossy(&output).contains("still-alive"));
+            // The freed id can start again.
+            let again = shell("shell:main:/repo").await?;
+            kill_pty("shell:main:/repo")?;
+            until_exit(&again);
             Ok(())
         }
 

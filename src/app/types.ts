@@ -151,6 +151,8 @@ const CheckRun = S.Struct({
   command: str,
   kind: S.Literals(['review', 'trial']),
   owner: str,
+  /** A file outside the change was edited during a trial. Its verdict starts out of date. */
+  spoiled: S.optionalKey(bool),
 });
 export type CheckRun = typeof CheckRun.Type;
 export const Ignore = S.Struct({
@@ -262,7 +264,7 @@ export const HarnessVerification = S.Struct({
   checked: S.optionalKey(bool),
   /** Files in the folder changed after this verdict. */
   stale: S.optionalKey(bool),
-  /** When the verdict settled, to ignore the harness's own restore echo. */
+  /** No longer written or read. Saved projects may still carry it. */
   settledAt: S.optionalKey(num),
   /** Files the harness read for this run, kept with the change. */
   packed: S.optionalKey(S.Array(PackedFile)),
@@ -571,7 +573,10 @@ export const AppMessage = UiSchema.TaggedEnum({
   },
   RefreshFiles: {},
   ReloadThreadFiles: {},
-  FileChanged: { rootPath: str, time: S.optionalKey(num) },
+  /** `paths` are relative to the folder. Without them the edit is unknown. */
+  FileChanged: { rootPath: str, paths: S.optionalKey(S.Array(str)) },
+  /** `drift` lists files that differ from what the change's statuses say. */
+  FolderVerified: { backupId: str, token: str, drift: S.Array(str) },
   ReadFile: file,
   FileLoaded: { ...request, content: str, media: maybe },
   EditorChanged: { content: str },

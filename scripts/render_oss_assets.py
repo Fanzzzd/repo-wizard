@@ -14,6 +14,7 @@ import hashlib
 import html
 import io
 import json
+import math
 import os
 import re
 import selectors
@@ -61,21 +62,26 @@ BANNER = {
     "desktop": (440, 36, 1131, 525),
     "terminal": (920, 308, 1416, 632),
 }
+# On both cards the whole desktop window is visible. The terminal starts below the
+# card's buttons (social) or right of the card's text (square). Gate 1 checks both.
 SOCIAL = {
     "hero": (28, 0, 250, 320),
-    "desktop": (262, 24, 622, 282),
-    "terminal": (382, 132, 628, 308),
+    "desktop": (262, 8, 538, 210),
+    "terminal": (404, 156, 630, 310),
 }
 SQUARE = {
-    "hero": (30, 36, 510, 250),
-    "desktop": (30, 270, 510, 608),
-    "terminal": (280, 350, 526, 526),
+    "hero": (30, 28, 510, 228),
+    "desktop": (30, 240, 414, 514),
+    "terminal": (302, 376, 528, 530),
 }
+# The terminal in front must stay this far, in CSS px, from every desktop word and control.
+CLEARANCE = 6
 # A frame is rendered at 0.6 em per cell, the advance of IBM Plex Mono.
+# The TUI needs 60 x 16 cells, so the cards shrink the cell and keep the grid.
 TERMINALS = {
     "banner": {"size": "80x20", "font": 10, "line": 14, "pad": 8, "bar": 28},
     "tui": {"size": "100x28", "font": 14, "line": 20, "pad": 16, "bar": 0},
-    "card": {"size": "60x16", "font": 6.5, "line": 9, "pad": 6, "bar": 20},
+    "card": {"size": "60x16", "font": 6, "line": 8, "pad": 5, "bar": 16},
 }
 MONO = "'IBM Plex Mono',Menlo,monospace"
 # Terminal emulators draw these to fill the cell. The font's own glyphs stop short of
@@ -313,12 +319,26 @@ def provenance():
     assert binary.is_file(), f"Build the release binary first: {RW}"
     assert binary.parent.name == "release" and "debug" not in binary.parts, binary
     assert not (ROOT / "src-tauri/target/debug").exists(), "A debug build directory exists"
+    # A frame from a binary older than its sources may show behaviour the code no longer has.
+    crate = ROOT / "src-tauri"
+    sources = [crate / "Cargo.toml", crate / "Cargo.lock", *(crate / "src").rglob("*.rs")]
+    newest = max(sources, key=lambda path: path.stat().st_mtime)
+    built = binary.stat().st_mtime
+    assert built >= newest.stat().st_mtime, (
+        f"{RW.relative_to(ROOT)} is older than {newest.relative_to(ROOT)}. Rebuild it with "
+        "`cargo build --manifest-path src-tauri/Cargo.toml --locked --release "
+        "--no-default-features --bin rw`. If cargo has nothing to rebuild, the newer file "
+        "is not part of `rw`: run `touch src-tauri/src/bin/rw.rs` and build again."
+    )
     version = subprocess.run([binary, "--version"], capture_output=True, text=True, check=True)
     return {
         "binary": str(binary.relative_to(ROOT)),
         "sha256": hashlib.sha256(binary.read_bytes()).hexdigest(),
         "version": version.stdout.strip(),
         "bytes": binary.stat().st_size,
+        "built": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(built)),
+        "newest_source": str(newest.relative_to(ROOT)),
+        "sources_checked": len(sources),
     }
 
 
@@ -545,7 +565,7 @@ def sample_views(page, base, work):
     facts = page.assert_sample()
     head = f"Diff · {RUN['files_changed']} files · +{RUN['added']} -{RUN['removed']}"
     assert head in facts["text"] and "Back to task" in facts["text"], facts["text"][:300]
-    assert "Nothing ran here." in facts["text"] and "Simulate apply" in facts["text"]
+    assert "Nothing ran here." in facts["text"] and "Simulate apply file" in facts["text"]
     page.capture().save(work / "diff-raw.png")
 
     # The window both cards and the banner show. Rects are kept for the overlap gate.
@@ -563,6 +583,9 @@ def sample_views(page, base, work):
             return out; };
         const all = (selector, measure) => [...document.querySelectorAll(selector)].flatMap(measure);
         const size = selector => parseFloat(getComputedStyle(document.querySelector(selector)).fontSize);
+        // What a reader can see: inside the window and larger than a hidden label.
+        const shown = r => r[2] - r[0] > 2 && r[3] - r[1] > 2 &&
+            r[0] < innerWidth && r[1] < innerHeight && r[2] > 0 && r[3] > 0;
         return {
             rects: {
                 goal: all('.rw-goal-text', text),
@@ -571,6 +594,9 @@ def sample_views(page, base, work):
                 facts: all('.rw-facts dt, .rw-facts dd', text),
                 note: all('.rw-card', text),
                 buttons: all('.rw-card-actions button', box),
+                // Everything else in the window: top bar, thread list, task heading.
+                words: all('body', text).filter(shown),
+                controls: all('button, a, svg', box).filter(shown),
             },
             card: box(document.querySelector('.rw-card'))[0],
             fonts: {goal: size('.rw-goal-text'), title: size('.rw-card-title h2'),
@@ -701,10 +727,10 @@ h1,p{margin:0}
 .social .kind{top:156px;width:222px;font-size:16px;line-height:21px;letter-spacing:-.3px}
 .social .how{top:210px;width:222px;font-size:12px;line-height:17px}
 .square .hero{left:30px;width:480px}
-.square .wand{top:36px;width:56px;height:56px}
-.square h1{top:104px;font-size:40px;line-height:46px;letter-spacing:-1.1px}
-.square .kind{top:160px;font-size:24px;line-height:32px;letter-spacing:-.3px;white-space:nowrap}
-.square .how{top:204px;width:480px;font-size:15px;line-height:23px}
+.square .wand{top:28px;width:48px;height:48px}
+.square h1{top:84px;font-size:40px;line-height:46px;letter-spacing:-1.1px}
+.square .kind{top:138px;font-size:24px;line-height:32px;letter-spacing:-.3px;white-space:nowrap}
+.square .how{top:180px;width:480px;font-size:15px;line-height:23px}
 """
 
 
@@ -747,9 +773,54 @@ def intersects(a, b):
     return a[0] < b[2] and b[0] < a[2] and a[1] < b[3] and b[1] < a[3]
 
 
+def gap(a, b):
+    """The distance between two rectangles that do not intersect."""
+    return math.hypot(max(a[0] - b[2], b[0] - a[2], 0), max(a[1] - b[3], b[1] - a[3], 0))
+
+
+def check_overlap(page, kept, layout, label):
+    """Gate 1 on the laid-out page: the terminal in front covers only empty desktop space."""
+    desktop, term = layout["desktop"], layout["terminal"]
+    measured = page.js("""(() => {
+        const rect = e => { const r = e.getBoundingClientRect(); return [r.left, r.top, r.right, r.bottom]; };
+        return {
+            desktop: rect(document.querySelector('.window:not(.term)')),
+            image: rect(document.querySelector('.window img')),
+            terminal: rect(document.querySelector('.window.term')),
+            page: [innerWidth, innerHeight],
+        };
+    })()""")
+    assert measured["desktop"] == list(desktop) and measured["terminal"] == list(term), (label, measured)
+    left, top = measured["image"][:2]
+    scale = (measured["image"][2] - left) / 960
+    width, height = measured["page"]
+
+    def placed(rect):
+        return (left + rect[0] * scale, top + rect[1] * scale, left + rect[2] * scale, top + rect[3] * scale)
+
+    nearest = (float("inf"), "")
+    for name, rects in kept["rects"].items():
+        for rect in rects:
+            box = placed(rect)
+            assert not intersects(box, term), f"{label}: the terminal covers the {name}: {box}"
+            # Neither the window frame nor the edge of the image may cut a word.
+            assert desktop[0] <= box[0] and box[2] <= desktop[2], (label, name, box)
+            assert max(desktop[1], 0) <= box[1] and box[3] <= min(desktop[3], height), (label, name, box)
+            assert 0 <= box[0] and box[2] <= width, (label, name, box)
+            nearest = min(nearest, (gap(box, term), name))
+    assert nearest[0] >= CLEARANCE, f"{label}: the terminal crowds the {nearest[1]}: {nearest[0]:.1f} px"
+    # The two windows still read as a stack.
+    assert intersects(desktop, term), (label, desktop, term)
+    count = sum(len(rects) for rects in kept["rects"].values())
+    print(f"{label} overlap gate passed: {count} rects, scale {scale:.4f}, nearest {nearest[1]} at {nearest[0]:.1f} px")
+    return scale, placed(kept["card"])
+
+
 def check_banner(page, kept):
     """Gates 1, 6 and 8, measured on the laid-out banner."""
-    desktop, term = BANNER["desktop"], BANNER["terminal"]
+    scale, card = check_overlap(page, kept, BANNER, "banner")
+    assert abs(scale - 0.72) < 0.001, scale
+    assert intersects(card, BANNER["terminal"]), "The overlap is meant to fall on the card's empty corner"
     measured = page.js("""(() => {
         const rect = e => { const r = e.getBoundingClientRect(); return [r.left, r.top, r.right, r.bottom]; };
         const text = e => { const range = document.createRange(); range.selectNodeContents(e);
@@ -758,10 +829,6 @@ def check_banner(page, kept):
         const ctx = document.createElement('canvas').getContext('2d');
         ctx.font = getComputedStyle(h1).font;
         return {
-            desktop: rect(document.querySelector('.window:not(.term)')),
-            image: rect(document.querySelector('.window img')),
-            terminal: rect(document.querySelector('.window.term')),
-            screen: rect(document.querySelector('.screen')),
             hero: [...document.querySelectorAll('.hero h1, .hero p')].map(text),
             wand: rect(document.querySelector('.hero .wand')),
             h1: parseFloat(getComputedStyle(h1).fontSize),
@@ -769,19 +836,6 @@ def check_banner(page, kept):
             term: parseFloat(getComputedStyle(document.querySelector('.screen')).fontSize),
         };
     })()""")
-    assert measured["desktop"] == list(desktop) and measured["terminal"] == list(term), measured
-    scale = (measured["image"][2] - measured["image"][0]) / 960
-    assert abs(scale - 0.72) < 0.001, scale
-
-    # Gate 1: the terminal covers only empty card and sheet space.
-    left, top = measured["image"][0], measured["image"][1]
-    for name, rects in kept["rects"].items():
-        for x0, y0, x1, y1 in rects:
-            box = (left + x0 * scale, top + y0 * scale, left + x1 * scale, top + y1 * scale)
-            assert not intersects(box, term), f"The terminal covers the {name}: {box}"
-    card = [left + kept["card"][0] * scale, top + kept["card"][1] * scale]
-    card += [left + kept["card"][2] * scale, top + kept["card"][3] * scale]
-    assert intersects(card, term), "The overlap is meant to fall on the card's empty corner"
 
     # Gate 6: text sizes in device px at the published 2x density.
     sizes = {
@@ -935,6 +989,7 @@ def render_cards(page, work, snaps, advances, kept):
             cls,
             term="card",
         )
+        check_overlap(page, kept, layout, name)
         x0, y0, x1, y1 = layout["hero"]
         boxes = page.js("""[...document.querySelectorAll('.hero h1, .hero p, .hero .wand')].map(e => {
             const range = document.createRange(); range.selectNodeContents(e);
@@ -942,6 +997,8 @@ def render_cards(page, work, snaps, advances, kept):
             return [r.left, r.top, r.right, r.bottom]; })""")
         for box in boxes:
             assert x0 <= box[0] and box[2] <= x1 and y0 <= box[1] and box[3] <= y1, (name, box)
+            # The hero stays clear of both windows.
+            assert not intersects(box, desktop) and not intersects(box, term), (name, box)
 
 
 def main():

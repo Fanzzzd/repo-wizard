@@ -811,6 +811,35 @@ export const shellEvents = Subscription.make(
   )
 );
 
+interface FileChange {
+  rootPath: string;
+  paths: string[];
+}
+/**
+ * Folds watcher events that arrive within `quietMs` of each other into one
+ * call with every path named once. No path is dropped, unlike a plain debounce.
+ */
+export function collectChanges(
+  flush: (paths: string[]) => void,
+  quietMs = 450
+) {
+  let pending = new Set<string>();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  return {
+    add(paths: readonly string[]) {
+      for (const path of paths) pending.add(path);
+      clearTimeout(timer);
+      timer = setTimeout(() => {
+        const paths = [...pending];
+        pending = new Set();
+        flush(paths);
+      }, quietMs);
+    },
+    stop() {
+      clearTimeout(timer);
+    },
+  };
+}
 export const watchProject = (m: AppModel) =>
   Subscription.make(
     'watch-project',
@@ -818,17 +847,22 @@ export const watchProject = (m: AppModel) =>
     ([rootPath, respectGitignore, customIgnorePatterns]) =>
       Stream.callback<AppMessage>(
         Effect.fnUntraced(function* (q) {
+          // Bursts are folded into one message that names every changed path.
+          // The paths separate an outside edit from the echo of our own write.
+          const batch = collectChanges(paths =>
+            Queue.offerUnsafe(q, M.FileChanged({ rootPath, paths }))
+          );
           const unlisten = yield* Effect.tryPromise(() =>
-            listen<string>('file-change-event', e => {
-              // The time separates an external edit from our own write's echo.
-              if (e.payload === rootPath)
-                Queue.offerUnsafe(
-                  q,
-                  M.FileChanged({ rootPath, time: Date.now() })
-                );
+            listen<FileChange>('file-change-event', e => {
+              if (e.payload.rootPath === rootPath) batch.add(e.payload.paths);
             })
           ).pipe(Effect.orElseSucceed(() => () => {}));
-          yield* Effect.addFinalizer(() => Effect.sync(unlisten));
+          yield* Effect.addFinalizer(() =>
+            Effect.sync(() => {
+              unlisten();
+              batch.stop();
+            })
+          );
           yield* Effect.tryPromise(() =>
             api.startWatching(rootPath, {
               respectGitignore,
@@ -848,7 +882,7 @@ export const watchProject = (m: AppModel) =>
             Effect.promise(() => api.stopWatching(rootPath))
           );
         })
-      ).pipe(Stream.debounce('450 millis'))
+      )
   );
 export const instanceEvents = Subscription.make(
   'single-instance',

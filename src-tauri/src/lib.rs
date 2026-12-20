@@ -46,6 +46,13 @@ pub fn run() {
                 .build(),
         )
         .plugin(tauri_plugin_http::init())
+        // A destroyed window can no longer release its shells itself. Shell
+        // ids carry the window label, so other windows keep theirs.
+        .on_window_event(|window, event| {
+            if let tauri::WindowEvent::Destroyed = event {
+                services::pty_service::kill_pty_prefix(&format!("shell:{}:", window.label()));
+            }
+        })
         .invoke_handler(tauri::generate_handler![
             commands::open_project_window,
             commands::create_new_window,

@@ -225,6 +225,60 @@ export function pickDefaultModelId(p?: AcpProbeResult) {
 export function getOperationTargetPath(op: ChangeOperation) {
   return op.type === 'move' ? op.fromPath : op.filePath;
 }
+const slashed = (path: string) => path.replaceAll('\\', '/');
+/** Every path a staged change writes, with the folders above each one. */
+export function touchedPaths(r: Pick<ReviewSessionState, 'changes'>) {
+  const touched = new Set<string>();
+  for (const { operation: op } of r.changes)
+    for (const path of op.type === 'move'
+      ? [op.fromPath, op.toPath]
+      : [op.filePath]) {
+      // Writing a file can create or update the folders above it.
+      const parts = slashed(path).split('/');
+      for (let i = 1; i <= parts.length; i++)
+        touched.add(parts.slice(0, i).join('/'));
+    }
+  return touched;
+}
+/**
+ * True when a watcher event names a path the change does not write. Such an
+ * edit is never our own. An event without paths is unknown and counts too.
+ */
+export function foreignChange(
+  r: Pick<ReviewSessionState, 'changes'>,
+  paths: readonly string[] | undefined
+) {
+  if (!paths?.length) return true;
+  const touched = touchedPaths(r);
+  return paths.some(path => !touched.has(slashed(path)));
+}
+/**
+ * Marks what a review claimed about the files as no longer current: a checked
+ * verdict becomes out of date and a finished check is invalidated. A check
+ * that is still running is marked only when `running` is set.
+ */
+export function outdated<R extends ReviewSessionState>(
+  r: R,
+  running = false
+): R {
+  const check =
+    r.check && !r.check.invalidated && (running || r.check.state !== 'running')
+      ? { ...r.check, invalidated: true }
+      : r.check;
+  const verdict = r.harnessVerification;
+  const stale = !!verdict?.checked && !verdict.stale;
+  if (check === r.check && !stale) return r;
+  return {
+    ...r,
+    ...(check ? { check } : {}),
+    ...(stale && verdict
+      ? { harnessVerification: { ...verdict, stale: true } }
+      : {}),
+  };
+}
+/** Changes when any file status does, so a folder check of older statuses is dropped. */
+export const statusToken = (r: Pick<ReviewSessionState, 'changes'>) =>
+  r.changes.map(c => c.id + ':' + c.status).join('|');
 export const telemetry = (op: ChangeOperation) =>
   op.type === 'modify' || op.type === 'rewrite' ? op.matchInfo : undefined;
 /** Lines added and removed between two versions, counted as a line multiset. */

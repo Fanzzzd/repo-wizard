@@ -64,7 +64,7 @@ pnpm install
 pnpm web:dev --open "?demo=1"
 ```
 
-[Open the local sample](http://localhost:1420/?demo=1) while the server runs. The project is `samples/shop-app`, a small cart with one pricing rule. The task **10% off orders over $100** opens on its result. Click **View diff** to read the two changed files, then **Simulate accept** and **Simulate undo** to see the next steps.
+[Open the local sample](http://localhost:1420/?demo=1) while the server runs. The project is `samples/shop-app`, a small cart with one pricing rule. The task **10% off orders over $100** opens on its result. Click **Simulate accept** and then **Simulate undo** to see the next two steps. **View diff** opens the two changed files, where **Simulate apply file** and **Simulate revert file** act on one file at a time.
 
 The header says **Sample · recorded**. The browser replays a run that the real `rw` binary recorded in `samples/shop-app/run.json`. No agent runs, no check runs and no file is written. **Run** and **Check again** say so instead of pretending. The terminal panel opens as an empty frame, because the terminal runs in the desktop app.
 

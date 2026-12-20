@@ -14,6 +14,7 @@ import {
   instanceEvents,
   shellEvents,
 } from './state/commands';
+import { closeRequests } from './state/close_guard';
 import { liveTurn } from './state/acp';
 import { initialModel } from './state/domain';
 import { Header } from './components/Header';
@@ -276,6 +277,7 @@ export const Observatory = Html.component({
     m.view === 'review' && reviewKeys(m),
     m.view === 'workspace' && !!m.activeFilePath && closeFileEscape(m),
     isTauri() && instanceEvents,
+    isTauri() && closeRequests,
     isTauri() && shellEvents,
     isTauri() && !!m.rootPath && !isDemoPath(m.rootPath) && watchProject(m),
     ...m.runs.map(liveTurn),

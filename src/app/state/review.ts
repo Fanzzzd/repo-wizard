@@ -1,4 +1,4 @@
-import { Schema as S } from 'effect';
+import { Effect, Schema as S } from 'effect';
 import { Command } from 'effect/ui';
 import * as api from '../../services/tauriApi';
 import * as review from '../../services/reviewService';
@@ -15,10 +15,11 @@ import {
   getOperationTargetPath,
   proposal,
   compareReviewChanges,
+  statusToken,
   validateReviewItems,
 } from './domain';
 import { task } from './commands';
-import { runCheck } from '../terminal/check';
+import { cancelCheck, runCheck } from '../terminal/check';
 import type { CheckOutcome } from '../../types';
 
 const rootPath = S.String;
@@ -196,67 +197,181 @@ async function writeAll(root: string, state: ReviewSessionState) {
         activeId: next.errorChangeId ?? undone.activeId,
       };
 }
+/** What each path of the change must hold on disk for its current status. */
+function expectedFiles(state: ReviewSessionState) {
+  const originals = new Map(state.originals);
+  return state.changes.flatMap((c): [string, string | null][] => {
+    const op = c.operation,
+      original = originals.get(c.id) ?? '',
+      applied = c.status === 'applied';
+    if (op.type === 'move')
+      return applied
+        ? [
+            [op.fromPath, null],
+            [op.toPath, original],
+          ]
+        : [
+            [op.fromPath, original],
+            [op.toPath, null],
+          ];
+    const before = 'isNewFile' in op && op.isNewFile ? null : original;
+    return [
+      [
+        op.filePath,
+        applied ? (op.type === 'delete' ? null : proposal(op)) : before,
+      ],
+    ];
+  });
+}
+/** Paths of the change whose content on disk is not what its status says. */
+export async function folderDrift(root: string, state: ReviewSessionState) {
+  if (isDemoPath(root) || !api.hasTauriIpc()) return [];
+  const drift: string[] = [];
+  for (const [path, expected] of expectedFiles(state))
+    try {
+      await verify(root, path, expected);
+    } catch {
+      // A file that cannot be read cannot be vouched for either.
+      drift.push(path);
+    }
+  return drift;
+}
+
+// Folder writes in flight and the trial among them. A closing window waits
+// for these, so it never leaves a half-written or tried change behind.
+const inFlight = new Set<Promise<void>>();
+let trial: { runId: string; stopped: boolean; restored: boolean } | null = null;
+function tracked<T>(work: Promise<T>) {
+  const settled = work.then(
+    () => {},
+    () => {}
+  );
+  inFlight.add(settled);
+  void settled.then(() => inFlight.delete(settled));
+  return work;
+}
+const pause = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
+/**
+ * For a closing window. Stops a trial check and waits until no file write is
+ * in flight. Resolves false when the trial could not put the folder back, so
+ * the window can stay open and show it.
+ */
+export async function settleWrites(): Promise<boolean> {
+  const closing = trial;
+  if (closing) closing.stopped = true;
+  let idle = false;
+  const pending = Promise.all([...inFlight]).then(() => {
+    idle = true;
+  });
+  // The stop is repeated: the first one can arrive before the check started.
+  while (closing && !idle) {
+    await cancelCheck(closing.runId).catch(() => {});
+    await Promise.race([pending, pause(200)]);
+  }
+  await pending;
+  return closing ? closing.restored : true;
+}
+
+/**
+ * Checks a staged change without accepting it: the change is tried in the
+ * folder, the check runs with no TTY, then the files are put back.
+ */
+export async function runTrial(
+  rootPath: string,
+  session: ReviewSessionState,
+  runId: string,
+  command: string
+) {
+  const self = { runId, stopped: false, restored: true };
+  trial = self;
+  const before = appliedSet(session);
+  const settle = (review: ReviewSessionState) => {
+    self.restored =
+      !review.error && [...appliedSet(review)].every(id => before.has(id));
+    return review;
+  };
+  try {
+    const tried = await writeAll(rootPath, session);
+    if (tried.error)
+      return M.TrialChecked({
+        runId,
+        review: settle(tried),
+        outcome: null,
+        error: tried.error,
+      });
+    let outcome: CheckOutcome | null = null,
+      error: string | null = null;
+    try {
+      // A window that is closing skips the check and only puts the files back.
+      if (self.stopped) error = 'The check was stopped.';
+      else outcome = await runCheck(runId, rootPath, command);
+    } catch (e) {
+      error = errorText(e);
+    }
+    const batch = new Set([...appliedSet(tried)].filter(id => !before.has(id)));
+    const review = settle(await write(rootPath, tried, true, batch));
+    return M.TrialChecked({ runId, review, outcome, error });
+  } catch (e) {
+    self.restored = false;
+    throw e;
+  } finally {
+    if (trial === self) trial = null;
+  }
+}
+
 const batch = { rootPath, session: ReviewSession },
   one = { ...batch, id: S.String };
 export const ApplyChange = Command.make(
   'ApplyChange',
   { args: one },
   ({ rootPath, session, id }) =>
-    task('review', () => mutate(rootPath, session, false, id))
+    task('review', () => tracked(mutate(rootPath, session, false, id)))
 );
 export const RevertChange = Command.make(
   'RevertChange',
   { args: one },
   ({ rootPath, session, id }) =>
-    task('review', () => mutate(rootPath, session, true, id))
+    task('review', () => tracked(mutate(rootPath, session, true, id)))
 );
 export const ApplyAllChanges = Command.make(
   'ApplyAllChanges',
   { args: batch },
   ({ rootPath, session }) =>
     task('review', async () =>
-      M.ReviewUpdated({ review: await writeAll(rootPath, session) })
+      M.ReviewUpdated({ review: await tracked(writeAll(rootPath, session)) })
     )
 );
-/**
- * Checks a staged change without accepting it: the change is tried in the
- * folder, the check runs with no TTY, then the files are put back.
- */
 export const TrialCheck = Command.make(
   'TrialCheck',
   {
     args: { ...batch, runId: S.String, command: S.String },
   },
   ({ rootPath, session, runId, command }) =>
-    task('review', async () => {
-      const before = appliedSet(session);
-      const tried = await writeAll(rootPath, session);
-      if (tried.error)
-        return M.TrialChecked({
-          runId,
-          review: tried,
-          outcome: null,
-          error: tried.error,
-        });
-      let outcome: CheckOutcome | null = null,
-        error: string | null = null;
-      try {
-        outcome = await runCheck(runId, rootPath, command);
-      } catch (e) {
-        error = errorText(e);
-      }
-      const batch = new Set(
-        [...appliedSet(tried)].filter(id => !before.has(id))
-      );
-      const review = await write(rootPath, tried, true, batch);
-      return M.TrialChecked({ runId, review, outcome, error });
-    })
+    task('review', () => tracked(runTrial(rootPath, session, runId, command)))
 );
 export const ResetAllChanges = Command.make(
   'ResetAllChanges',
   { args: batch },
   ({ rootPath, session }) =>
-    task('review', () => mutate(rootPath, session, true))
+    task('review', () => tracked(mutate(rootPath, session, true)))
+);
+/**
+ * Compares the change's files with what its statuses say is on disk. This is
+ * how a watcher event on one of our own paths is told apart from an edit.
+ */
+export const VerifyFolder = Command.make(
+  'VerifyFolder',
+  { args: batch },
+  ({ rootPath, session }) =>
+    Effect.promise(async () =>
+      M.FolderVerified({
+        backupId: session.backupId,
+        token: statusToken(session),
+        drift: await folderDrift(rootPath, session).catch(() =>
+          session.changes.map(c => getOperationTargetPath(c.operation))
+        ),
+      })
+    )
 );
 export const FinishReview = Command.make(
   'FinishReview',

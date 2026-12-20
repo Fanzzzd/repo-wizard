@@ -46,8 +46,7 @@ export function compactVerifyOutput(raw: string | null | undefined) {
  */
 function verification(
   r: HarnessRunResult,
-  progress: HarnessProgress,
-  time: number
+  progress: HarnessProgress
 ): HarnessVerification {
   const checked = r.verifyOutput !== null && r.verifyOutput !== undefined;
   return {
@@ -66,7 +65,6 @@ function verification(
           ''
         : '',
     checked,
-    settledAt: time,
     packed: progress.packed,
     maxTurns: progress.maxTurns,
   };
@@ -445,7 +443,7 @@ export function updateTurn(t: Transition, msg: AppMessage) {
           ? notice('No change was made.', 'info')
           : notice(firstLine(error) || 'The run failed.', 'error');
       }
-      const summary = verification(r, progress, Date.now());
+      const summary = verification(r, progress);
       patch({
         harness: {
           ...progress,

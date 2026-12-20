@@ -64,7 +64,7 @@ pnpm install
 pnpm web:dev --open "?demo=1"
 ```
 
-开发服务器运行时，点这里[打开本地示例](http://localhost:1420/?demo=1)。项目是 `samples/shop-app`，一个只有一条定价规则的小购物车。任务 **10% off orders over $100** 打开就是结果页。点 **View diff** 看两个改过的文件，再点 **Simulate accept** 和 **Simulate undo** 看后面两步。
+开发服务器运行时，点这里[打开本地示例](http://localhost:1420/?demo=1)。项目是 `samples/shop-app`，一个只有一条定价规则的小购物车。任务 **10% off orders over $100** 打开就是结果页。先点 **Simulate accept**，再点 **Simulate undo**，看后面两步。**View diff** 打开两个改过的文件，里面的 **Simulate apply file** 和 **Simulate revert file** 一次只处理一个文件。
 
 顶栏写着 **Sample · recorded**。浏览器回放的是真实 `rw` 程序录在 `samples/shop-app/run.json` 里的一次运行，不会运行 agent，不会跑检查，也不会写文件。点 **Run** 和 **Check again** 时会如实说明。终端面板打开后只是一个空框，因为终端只在桌面应用里运行。
 

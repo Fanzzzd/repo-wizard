@@ -1802,8 +1802,8 @@ describe('Task and Review interactions', () => {
           .toHaveText('Recorded run: the change passed the check.');
         // The diff is one click away and applies one file at a time.
         yield* play.click(button('View diff'));
-        yield* play.expect(button('Simulate apply')).toExist();
-        yield* play.click(button('Simulate apply'));
+        yield* play.expect(button('Simulate apply file')).toExist();
+        yield* play.click(button('Simulate apply file'));
         yield* tick();
         yield* play.click(button('Back to task'));
         yield* play

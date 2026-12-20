@@ -23,6 +23,15 @@ use tauri::Emitter;
 
 type WatcherType = Box<dyn std::any::Any + Send + Sync>;
 
+/// Payload of `file-change-event`. The paths are relative to the watched
+/// folder and use `/`, so the app can tell its own writes from other edits.
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct FileChange {
+    root_path: String,
+    paths: Vec<String>,
+}
+
 struct ActiveWatcher {
     respect_gitignore: bool,
     custom_ignore_patterns: String,
@@ -175,8 +184,22 @@ impl WatchFilter {
         true
     }
 
+    #[cfg(test)]
     fn should_emit_paths<P: AsRef<Path>>(&self, paths: &[P]) -> bool {
         paths.iter().any(|p| self.should_emit_path(p.as_ref()))
+    }
+
+    /// The changed paths that are not ignored, relative to the root, sorted
+    /// and without duplicates.
+    fn changed_paths<'a>(&self, paths: impl Iterator<Item = &'a PathBuf>) -> Vec<String> {
+        let mut changed: Vec<String> = paths
+            .filter(|path| self.should_emit_path(path))
+            .filter_map(|path| self.relative_to_root(path))
+            .map(|rel| rel.to_string_lossy().replace('\\', "/"))
+            .collect();
+        changed.sort();
+        changed.dedup();
+        changed
     }
 }
 
@@ -209,14 +232,14 @@ pub fn start_watching(
 
     let event_handler = move |result: DebounceEventResult| match result {
         Ok(events) => {
-            let has_unignored_change = events
-                .iter()
-                .any(|event| filter.should_emit_paths(&event.paths));
+            let paths = filter.changed_paths(events.iter().flat_map(|event| event.paths.iter()));
 
-            if has_unignored_change {
-                if let Err(e) = event_handler_app_handle
-                    .emit("file-change-event", event_handler_path_str.clone())
-                {
+            if !paths.is_empty() {
+                let change = FileChange {
+                    root_path: event_handler_path_str.clone(),
+                    paths,
+                };
+                if let Err(e) = event_handler_app_handle.emit("file-change-event", change) {
                     log::error!("Failed to emit file-change-event: {}", e);
                 }
             }
@@ -350,6 +373,30 @@ mod tests {
         // Unrelated root paths are filtered out.
         let other = tempfile::tempdir()?;
         assert!(!filter.should_emit_path(&other.path().join("src/main.rs")));
+
+        // The event names each changed path once, relative to the root.
+        let batch = [
+            root.join("src/main.rs"),
+            root.join("debug.log"),
+            root.join("src/nested/new.rs"),
+            root.join("src/main.rs"),
+            root.join(".git/index"),
+            other.path().join("src/main.rs"),
+        ];
+        assert_eq!(
+            filter.changed_paths(batch.iter()),
+            ["src/main.rs", "src/nested/new.rs"]
+        );
+        assert!(filter
+            .changed_paths([root.join("debug.log")].iter())
+            .is_empty());
+        assert_eq!(
+            serde_json::to_value(FileChange {
+                root_path: "/repo".into(),
+                paths: vec!["src/main.rs".into()],
+            })?,
+            serde_json::json!({ "rootPath": "/repo", "paths": ["src/main.rs"] })
+        );
 
         // When respect_gitignore is false, gitignored files pass while custom ignores stay blocked.
         let no_gitignore = IgnoreSettings {
