@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/assets/banner.png" alt="Repo Wizard — Threads by worktree. Compare patches. Review every change.">
+  <img src="docs/assets/banner.png" alt="Repo Wizard. A new kind of coding harness. No chat transcript. Pick the context, compare the patches, check every diff.">
 </p>
 
 <p align="center">
@@ -11,23 +11,31 @@
 
 # Repo Wizard
 
-Repo Wizard is a desktop coding workbench for parallel tasks. Put a webhook fix and a backoff experiment in separate Git worktrees. While one runs, compare two agents’ patches for the other. Keep A’s implementation and B’s test, then review the combination against your files.
+Repo Wizard is a new kind of harness for coding agents. It has no chat transcript. You choose the files each agent reads, and a run returns patches. Send the same task to two to four local agents, keep A’s implementation and B’s test, then review the combination against a snapshot of your files before you apply it. The same Rust engine packs context and runs single checked tasks headless in the [`rw` CLI](#rw-cli).
 
 [Download Repo Wizard](https://github.com/Fanzzzd/repo-wizard/releases) for macOS, Windows or Linux. These screenshots show this checkout. For features newer than the latest release, [build from source](CONTRIBUTING.md#local-development).
 
-![The outbox sidebar shows two active threads, one done and one settled. The center shows Round 1 of the webhook fix, two proposals and src/deliver.js. The right pane lists three selected files by token count.](docs/assets/workspace.png)
+![The center shows Round 1 of the webhook fix, two prepared proposals and src/deliver.js. The right pane lists three selected files by token count. The left rail lists three threads under the outbox project and one settled thread folded away.](docs/assets/workspace.png)
 
-## Work on parallel tasks
+## How a task runs
 
-- **Left · Threads** — **New thread** starts a thread in the current worktree. It has its own draft and file selection, but shares files on disk. For changes that need a separate checkout, click **Worktree** beside the project name. Enter a new branch name and an optional base ref.
+1. **Pick the context.** Check the files the agent should read. Send each one in **Full** or as an **Outline** of signatures, and see its token cost against the budget.
+2. **Run local agents.** Give the task to one agent, or send the same task and context to two to four agents over the Agent Client Protocol (ACP).
+3. **Compare the patches.** **Patch Arena** lines the proposals up file by file. Pick one version per file.
+4. **Review against a snapshot.** **Review** shows your picks as a diff against the original files. Apply or revert each file, then run your check command.
+5. **Or skip the window.** `rw` packs context and runs a single task with a check from a terminal.
+
+## The three panes
+
 - **Center · Workbench** — The task spec and round stay above the code. The line under the run button says what the run will produce or what is still missing. During a run, each agent gets a card with its stage, elapsed time, output and cancel control. Open **Patch Arena** or **Review** in the same space. Use **New round** for a revision and **History** to revisit earlier instructions and outcomes. There’s no chat transcript to scroll through.
 - **Right · Files** — Click a filename to preview it in Monaco. Check it to include it in the task, then choose **Full** to send the whole file or **Outline** to send signatures without function bodies. The tree uses 89 file and folder icons. **Selected files** shows each file's mode and token cost against the budget, sorted by estimated tokens or name. **Related files** shows imports, callers and the dependency map. **Files** folds away for split diffs. Click **Files** in the top bar to bring it back.
+- **Left · Threads** — Each task is a thread. The project row holds three icons. **+** starts a thread in the current worktree. It has its own draft and file selection, but shares files on disk. For changes that need a separate checkout, click the branch icon, **New worktree thread**. Enter a new branch name and an optional base ref. The filter icon searches threads and narrows the list by status.
 
 Use **Auto-select** to find files from your instructions. **Signals** suggests tasks based on dependencies and available Git history. Under **Attach**, switch on **File tree**, **Git diff** or **Terminal** output for the prompt, and open **Rules** for shared instructions. **Format** sets how the agent returns edits.
 
-**Working** shows live runs. In **Active**, a count like **2 diff** flags files to compare. **3 pending** means three changes need a decision in **Review**. Background results and failures appear in bold until you open the thread.
+Each thread row carries a status dot, its branch and a short note. A running thread shows **Working** where its time would be. **2 diff** flags files to compare. **3 pending** means three changes need a decision in **Review**. Background results and failures appear in bold with an accent dot until you open the thread.
 
-When a thread is **Done**, click the checkmark to move it into **Settled**. Use **···** to pin it, mark it unread or archive it. Settling and archiving keep the checkout. Starting another round brings the thread back to **Active**.
+When a thread is **Done**, click the checkmark to fold it into **Settled** at the bottom of the list. Use **···** to pin it, mark it unread or archive it. Settling and archiving keep the checkout. Starting another round brings the thread back into the list. The filter icon also shows only **Working**, **Done**, **Settled** or **Archived** threads. A chip under the project name names the active filter and clears it.
 
 Switching threads restores the task, focused file and patch choices. Finish an active desktop review before switching worktrees. If you delete the last thread in a managed worktree, choose **Keep files on disk** to retain the checkout. **Remove worktree** keeps the branch. **Force remove** discards uncommitted files.
 

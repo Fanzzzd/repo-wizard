@@ -39,11 +39,18 @@ QA_VIEWS = (
     "compare-dark-1200x800",
     "review-dark-1200x800",
     "threads-narrow-390x844",
+    "threads-filter-1200x800",
     "workbench-narrow-390x844",
     "compare-narrow-390x844",
     "settings-legacy-1200x800",
 )
 CHOICES = {"src/deliver.js": "A", "test/deliver.test.js": "B", "src/retry.js": "A"}
+# The banner and both cards name the category. Threads and worktrees are
+# plumbing most harnesses share, so they stay out of the headline.
+HERO = {
+    "kind": "A new kind of coding harness.",
+    "how": "No chat transcript. Pick the context,<br>compare the patches, check every diff.",
+}
 
 
 def wait_for(probe, timeout=15):
@@ -236,13 +243,24 @@ def check_layout(page, view, *, narrow=False):
         const widths = ['.rw-threads','.rw-center','.rw-explorer'].map(s =>
             document.querySelector(s)?.offsetWidth ?? 0);
         const tabs = all('.rw-change-nav .rw-change-row').map(e=>e.getBoundingClientRect());
-        const nodes = all('.rw-top,.rw-zones,.rw-threads,.rw-thread-filters,.rw-thread-list,.rw-center,.rw-spec,.rw-spec-heading,.rw-explorer,.rw-decision,.rw-path,.rw-source,.rw-change-list');
+        const nodes = all('.rw-top,.rw-zones,.rw-threads,.rw-threads .rw-side-head,.rw-thread-list,.rw-center,.rw-spec,.rw-spec-heading,.rw-explorer,.rw-decision,.rw-path,.rw-source,.rw-change-list');
+        const quiet = e => {
+            const s = getComputedStyle(e);
+            return s.backgroundColor === 'rgba(0, 0, 0, 0)' && s.boxShadow === 'none' &&
+                s.borderTopWidth === '0px' && s.borderLeftWidth === '0px';
+        };
         return {
             widths, overflow: [document.documentElement,...nodes].filter(e=>e.scrollWidth>e.clientWidth)
                 .map(e=>e.className || 'root'),
             header:document.querySelector('.rw-top').offsetHeight,
-            threads:all('.rw-thread').map(e=>[e.ariaLabel,e.querySelector('.rw-branch').textContent.trim()]),
-            filters:all('.rw-thread-filters button').map(e=>[e.ariaLabel, e.querySelector('span')?.textContent ?? '',e.ariaPressed]),
+            threads:all('.rw-thread').map(e=>[e.ariaLabel,e.querySelector('.rw-thread-branch').textContent.trim()]),
+            // One project row sits above the list. Search and status stay behind its filter icon.
+            rail:[...(document.querySelector('.rw-threads')?.children ?? [])].map(e=>e.classList[0]),
+            project:text('.rw-threads .rw-side-head > strong'),
+            controls:all('.rw-threads .rw-side-head > button, .rw-threads .rw-side-head > div > button')
+                .map(e=>[e.ariaLabel, e.title.length > e.ariaLabel.length, e.offsetWidth, e.offsetHeight]),
+            filtering:all('.rw-thread-filtered,.rw-thread-filter-menu,.rw-threads .rw-filter').length,
+            boxed:all('.rw-thread:not([aria-current]),.rw-thread-status,.rw-thread-branch').filter(e=>!quiet(e)).length,
             states:all('.rw-thread-row').map(e=>e.dataset.state),
             times:all('.rw-thread-heading small').map(e=>e.textContent),
             sections:all('.rw-thread-label').map(e=>e.textContent.trim()),
@@ -276,16 +294,18 @@ def check_layout(page, view, *, narrow=False):
     ], layout
     assert layout["states"] == ["review", "idle", "done"], layout
     assert layout["times"] == ["now", "2m", "1h"], layout
-    assert layout["sections"] == ["Active", "Done", "Settled (1)"], layout
+    # No pinned or running thread: one continuous list, then the settled fold.
+    assert layout["sections"] == ["Settled (1)"], layout
     assert layout["settled"] == "false", layout
-    assert layout["filters"] == [
-        ["Active", "3", "true"],
-        ["Working", "", "false"],
-        ["Done", "1", "false"],
-        ["Settled", "1", "false"],
+    assert layout["rail"] == ["rw-side-head", "rw-thread-list", "rw-splitter"], layout
+    assert layout["project"] == "outbox", layout
+    assert layout["controls"] == [
+        [label, True, 26, 26]
+        for label in ("Filter threads", "New worktree thread", "New thread")
     ], layout
+    assert not layout["filtering"] and not layout["boxed"], layout
     assert page.js("""[...document.querySelectorAll('.rw-thread-dot')].every(e =>
-        e.offsetWidth === 7 && e.offsetHeight === 7)""")
+        e.offsetWidth === 6 && e.offsetHeight === 6)""")
     assert layout["widths"] == ([228, 704, 268] if view == "workspace" else [228, 972, 0]), layout
     if view == "workspace":
         assert page.js("""(() => {
@@ -598,6 +618,44 @@ def workspace(page, base, work):
     print("Agent and Compare tabs, file switches, three separators and Patch Arena passed")
 
 
+def thread_filter(page, base):
+    """Search and status live behind the project row's filter icon."""
+    press = "label => document.querySelector(`.rw-threads [aria-label=\"${label}\"]`).click()"
+    titles = "[...document.querySelectorAll('.rw-thread')].map(e => e.ariaLabel)"
+    page.open(base + "/?demo=1&scheme=light&theme=paper")
+    page.settle(".rw-editor .view-line")
+    page.js(press, "Filter threads")
+    page.settle(".rw-thread-filter-menu")
+    assert page.js("""(() => {
+        const menu = document.querySelector('.rw-thread-filter-menu').getBoundingClientRect();
+        const rail = document.querySelector('.rw-threads').getBoundingClientRect();
+        return document.activeElement.ariaLabel === 'Search threads…' &&
+            menu.left >= rail.left && menu.right <= rail.right;
+    })()""")
+    options = page.js("""[...document.querySelectorAll('.rw-thread-filter-menu .rw-option')].map(e =>
+        [e.ariaLabel, e.querySelector('small')?.textContent ?? '', e.ariaPressed])""")
+    assert options == [
+        ["Active", "3", "true"],
+        ["Working", "", "false"],
+        ["Done", "1", "false"],
+        ["Settled", "1", "false"],
+        ["Archived", "", "false"],
+        ["All", "4", "false"],
+    ], options
+    page.capture().save(QA / "threads-filter-1200x800.png")
+    page.js(press, "Settled")
+    wait_for(lambda: page.js("!document.querySelector('.rw-thread-filter-menu')"))
+    page.settle(".rw-thread-filtered")
+    assert page.js("document.querySelector('.rw-thread-filtered').innerText.trim()") == (
+        "Filter Settled"
+    )
+    assert page.js(titles) == ["Drop stale retry headers"]
+    page.js(press, "Clear thread filter")
+    wait_for(lambda: page.js("!document.querySelector('.rw-thread-filtered')"))
+    assert page.js(titles) == [title for title, _ in THREADS]
+    print("Thread filter menu, status pick, chip and reset passed", options)
+
+
 def legacy_check(page, base):
     # Use the same Settings control as a person would. The disposable Chrome
     # profile is isolated and no opt-in view is used for publication.
@@ -667,12 +725,13 @@ body{margin:0;overflow:hidden;color:white;font-family:system-ui,"PingFang SC",sa
 h1,p{margin:0;position:relative}
 h1{font-size:68px;letter-spacing:-2px;line-height:1.12;font-weight:720}
 .hero{position:absolute;left:0;top:0;width:553px;height:100%;display:flex;align-items:center;justify-content:center;flex-direction:column;text-align:center;padding-bottom:28px}
-.hero p{margin-top:23px;font-size:34px;font-weight:610;line-height:1.28;letter-spacing:-.85px}
-.hero .wand{width:196px;margin-bottom:12px}
+.hero .kind{margin-top:18px;font-size:33px;font-weight:620;line-height:1.2;letter-spacing:-.9px}
+.hero .how{margin-top:15px;font-size:22px;font-weight:480;line-height:1.38;letter-spacing:-.3px;color:#ffffffdb}
+.hero .wand{width:184px;margin-bottom:10px}
 .wand{display:block;filter:drop-shadow(0 0 14px #ffffff77)}
 .small{position:absolute;top:9px;left:28px;display:flex;align-items:center;gap:8px;font-size:17px;font-weight:650;letter-spacing:-.45px}
 .small .wand{width:34px}
-.social{background:radial-gradient(ellipse at 18% 12%,#cf6df5 0%,transparent 55%),linear-gradient(135deg,#8c34d6 0%,#6c29bf 52%,#4c1c94 100%)}.social h1{position:absolute;top:46px;left:28px;font-size:45px;letter-spacing:-1px;word-spacing:2px}
+.social{background:radial-gradient(ellipse at 18% 12%,#cf6df5 0%,transparent 55%),linear-gradient(135deg,#8c34d6 0%,#6c29bf 52%,#4c1c94 100%)}.social h1{position:absolute;top:50px;left:28px;font-size:38px;letter-spacing:-1px;word-spacing:1px}
 .social p{position:absolute;left:29px;top:99px;font-size:16px;letter-spacing:-.2px}
 .social .window{left:26px;top:131px;border-radius:8px}
 .social .titlebar{display:none}
@@ -771,9 +830,20 @@ def render_cards(page, work, changed_bottom):
         "banner",
         1440,
         656,
-        f'<div class="hero">{mark}<h1>Repo Wizard</h1><p>Threads by worktree.<br>Compare patches.<br>Review every change.</p></div>'
+        # Say what the product is first. How it works comes second and smaller.
+        f'<div class="hero">{mark}<h1>Repo Wizard</h1><p class="kind">{HERO["kind"]}</p>'
+        f'<p class="how">{HERO["how"]}</p></div>'
         + window("workspace", "top:38px;left:553px", width=828),
     )
+    assert page.js("""(() => {
+        const hero = document.querySelector('.hero').getBoundingClientRect();
+        return [...document.querySelectorAll('.hero h1, .hero p')].every(e => {
+            const range = document.createRange();
+            range.selectNodeContents(e);
+            const r = range.getBoundingClientRect();
+            return r.left >= hero.left + 20 && r.right <= hero.right - 20;
+        });
+    })()""")
     lockup = f'<div class="small">{mark}Repo Wizard</div>'
     # The upper comparison crop includes actual chosen rows, both sources,
     # and the differing key. No reconstructed code or simulated model output.
@@ -782,7 +852,7 @@ def render_cards(page, work, changed_bottom):
         640,
         320,
         lockup
-        + "<h1>A’s fix. B’s test.</h1><p>Compare AI patches file by file.</p>"
+        + f"<h1>{HERO['kind']}</h1><p>No chat transcript. Keep A’s fix and B’s test, file by file.</p>"
         + window("compare", width=588),
         "social",
     )
@@ -791,7 +861,7 @@ def render_cards(page, work, changed_bottom):
         540,
         540,
         lockup
-        + "<h1>实现选 A，测试选 B</h1><p>把两份 AI 补丁并排看，逐个文件挑。</p>"
+        + "<h1>一种新的编程 harness</h1><p>没有聊天记录。实现选 A，测试选 B，逐个文件挑。</p>"
         + window("compare", width=468),
         "social square",
     )
@@ -811,6 +881,7 @@ def main():
             workspace(page, base, work)
             changed_bottom = walkthrough(page, base, work)
             qa_views(page, base)
+            thread_filter(page, base)
             legacy_check(page, base)
             check_chart(page)
             render_cards(page, work, changed_bottom)
