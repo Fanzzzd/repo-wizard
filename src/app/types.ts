@@ -301,6 +301,8 @@ export const ReviewCheck = S.Struct({
   exitCode: S.NullOr(num),
   /** Applied change ids when the check started, to detect a stale result. */
   appliedIds: S.Array(str),
+  /** True once any file mutation or external disk change occurred after this check. */
+  invalidated: S.optionalKey(bool),
 });
 export type ReviewCheck = typeof ReviewCheck.Type;
 export const ReviewSession = S.Struct({

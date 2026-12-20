@@ -400,8 +400,55 @@ describe('Review check', () => {
       { ...finished, reviewBusy: true },
       M.ReviewUpdated({ review: copy })
     );
-    expect(updated.review!.check).toMatchObject({ state: 'passed' });
+    expect(updated.review!.check).toMatchObject({
+      state: 'passed',
+      invalidated: true,
+    });
     expect(reviewCheckStatus(updated.review!, false)?.stale).toBe(true);
+  });
+
+  it('never resurrects a pass after revert and reapply or after external file edits', () => {
+    const applied = applyActive(review());
+    const started = transition(applied, M.RunReviewCheck()).model;
+    const passed = step(
+      started,
+      M.TerminalChunk({
+        text: '__RW_CHECK_' + token(started) + '_0__',
+        done: true,
+      })
+    );
+    expect(reviewCheckStatus(passed.review!, false)?.stale).toBe(false);
+
+    // External disk edit invalidates the completed check immediately.
+    const external = step(passed, M.FileChanged({ rootPath: '/repo' }));
+    expect(external.review!.check?.invalidated).toBe(true);
+    expect(reviewCheckStatus(external.review!, false)?.stale).toBe(true);
+
+    // Reverting and reapplying the exact same file keeps the check permanently stale.
+    const revertedReview = {
+      ...passed.review!,
+      changes: passed.review!.changes.map(c => ({
+        ...c,
+        status: 'pending' as const,
+      })),
+    };
+    const afterRevert = step(
+      { ...passed, reviewBusy: true },
+      M.ReviewUpdated({ review: revertedReview })
+    );
+    expect(afterRevert.review!.check?.invalidated).toBe(true);
+    expect(reviewCheckStatus(afterRevert.review!, false)?.stale).toBe(true);
+
+    const reappliedReview = {
+      ...afterRevert.review!,
+      changes: passed.review!.changes,
+    };
+    const afterReapply = step(
+      { ...afterRevert, reviewBusy: true },
+      M.ReviewUpdated({ review: reappliedReview })
+    );
+    expect(afterReapply.review!.check?.invalidated).toBe(true);
+    expect(reviewCheckStatus(afterReapply.review!, false)?.stale).toBe(true);
   });
 
   it('words a result by what was applied when it ran', () => {

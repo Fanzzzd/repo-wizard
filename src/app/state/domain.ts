@@ -482,7 +482,8 @@ export function reviewCheckStatus(
     state,
     stale:
       state !== 'running' &&
-      (now.length !== check.appliedIds.length ||
+      (!!check.invalidated ||
+        now.length !== check.appliedIds.length ||
         now.some(id => !check.appliedIds.includes(id))),
     applied: check.appliedIds.length,
     total: s.changes.length,

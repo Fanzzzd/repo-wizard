@@ -514,7 +514,33 @@ function update(t: Transition, msg: AppMessage, confirmed = false): void {
       );
       break;
     }
-    case 'FileChanged':
+    case 'FileChanged': {
+      const invalidateCheck = (r: AppModel['review']) =>
+        r?.check && r.check.state !== 'running' && !r.check.invalidated
+          ? { ...r, check: { ...r.check, invalidated: true } }
+          : r;
+      if (!m.reviewBusy) {
+        if (rootPath === msg.rootPath && session) {
+          const next = invalidateCheck(session);
+          if (next !== session) patch({ review: next });
+        }
+        if (
+          m.threads.some(
+            s =>
+              s.worktreePath === msg.rootPath &&
+              s.review?.check &&
+              s.review.check.state !== 'running' &&
+              !s.review.check.invalidated
+          )
+        )
+          patch({
+            threads: m.threads.map(s =>
+              s.worktreePath === msg.rootPath
+                ? { ...s, review: invalidateCheck(s.review) }
+                : s
+            ),
+          });
+      }
       if (
         rootPath !== msg.rootPath ||
         m.loading ||
@@ -524,6 +550,7 @@ function update(t: Transition, msg: AppMessage, confirmed = false): void {
         return;
       send(M.RefreshFiles());
       break;
+    }
     case 'ReloadThreadFiles':
       if (selected.length) {
         const files = new Set(m.files);
@@ -1299,7 +1326,18 @@ function update(t: Transition, msg: AppMessage, confirmed = false): void {
     }
     case 'RunTerminal':
       if (!m.terminalBusy && rootPath && m.terminalCommand.trim()) {
-        patch({ terminalBusy: true, terminalOutput: '' });
+        patch({
+          terminalBusy: true,
+          terminalOutput: '',
+          ...(session?.check && session.check.state !== 'running'
+            ? {
+                review: {
+                  ...session,
+                  check: { ...session.check, invalidated: true },
+                },
+              }
+            : {}),
+        });
         issue(cmd.RunTerminal.make({ rootPath, command: m.terminalCommand }));
       }
       break;
@@ -1556,11 +1594,18 @@ function update(t: Transition, msg: AppMessage, confirmed = false): void {
       if (!session || !m.reviewBusy || msg.review.backupId !== session.backupId)
         break;
       // The file commands carry the session they started with. Keep the check
-      // recorded since then: its staleness is derived from the applied set.
+      // recorded since then, and permanently invalidate it once any file status
+      // changes so reverting and reapplying never resurrects an older pass.
+      const mutated = msg.review.changes.some(
+        (c, i) => c.status !== session.changes[i]?.status
+      );
+      const nextCheck = session.check
+        ? mutated
+          ? { ...session.check, invalidated: true }
+          : session.check
+        : undefined;
       patch({
-        review: session.check
-          ? { ...msg.review, check: session.check }
-          : msg.review,
+        review: nextCheck ? { ...msg.review, check: nextCheck } : msg.review,
         reviewBusy: false,
       });
       const delta =
