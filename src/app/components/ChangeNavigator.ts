@@ -1,3 +1,4 @@
+import { ListChecks, RotateCcw, WandSparkles } from 'lucide';
 import { Effect } from 'effect';
 import { Mount } from 'effect/ui';
 import { M, type H, type AppModel, type Slot } from '../types';
@@ -9,8 +10,9 @@ import {
   reviewCounts,
   type ComparisonFile,
 } from '../state/domain';
+import { fileIcon } from './FileIcon';
 import { SourceMark } from './SourceMark';
-import { button } from './controls';
+import { button, icon } from './controls';
 import { titleCase } from './CommandPalette';
 
 export const railHidden = (m: AppModel) =>
@@ -40,6 +42,7 @@ export const FocusCurrent = Mount.make('FocusCurrent', {}, (el: HTMLElement) =>
       typeof document !== 'undefined' &&
       !document.querySelector('[aria-modal=true]')
     ) {
+      if (el.id === 'instructions' && window.innerWidth < 700) return;
       el.focus({ preventScroll: true });
       el.scrollIntoView({ block: 'nearest' });
     }
@@ -75,6 +78,7 @@ export function ReviewNavigator(h: H, m: AppModel) {
               ? row.onMount(FocusCurrent({}))
               : row
           ).children(
+            fileIcon(h, path),
             h.span
               .class('rw-filename')
               .children(
@@ -85,12 +89,43 @@ export function ReviewNavigator(h: H, m: AppModel) {
               ),
             letter && SourceMark(h, letter, true),
             h.span
+              .attr('data-status', c.status)
               .class(
                 c.status === 'error' ? 'text-destructive' : 'rw-file-status'
               )
               .children(titleCase(c.status))
           );
         })
+      ),
+      h.div.class('rw-batch').children(
+        h.div
+          .class('rw-line')
+          .children(
+            h.strong('Review progress'),
+            h.small(counts.applied + ' applied')
+          ),
+        h.progress.attrs({
+          max: String(s.changes.length),
+          value: String(counts.applied + counts.identical),
+          'aria-label': 'Applied or unchanged files',
+        }),
+        button(
+          h,
+          'Apply remaining…',
+          M.ApplyAllChanges(),
+          ListChecks,
+          'outline',
+          m.reviewBusy || !(counts.pending + counts.error)
+        ),
+        !!counts.applied &&
+          button(
+            h,
+            'Revert applied files…',
+            M.ResetAllChanges(),
+            RotateCcw,
+            'outline',
+            m.reviewBusy
+          )
       )
     );
 }
@@ -115,6 +150,7 @@ export function ChangeNavigator(h: H, m: AppModel, files = comparisonFiles(m)) {
       })
       .on('click', M.OpenComparisonFile({ path: f.path }))
       .children(
+        !many && fileIcon(h, path),
         h.span
           .class('rw-filename')
           .children(
@@ -141,7 +177,10 @@ export function ChangeNavigator(h: H, m: AppModel, files = comparisonFiles(m)) {
     .class('rw-change-nav')
     .attr('aria-label', 'Comparison files')
     .children(
-      h.h2('Files', h.small(files.filter(f => f.winner).length + ' chosen')),
+      h.h2(
+        'Patch Arena',
+        h.small(files.filter(f => f.winner).length + ' chosen')
+      ),
       h.div.class('rw-change-list').children(
         (Object.keys(groupLabels) as ComparisonFile['kind'][]).map(kind => {
           const rows = files.filter(f => f.kind === kind),
@@ -168,6 +207,13 @@ export function ChangeNavigator(h: H, m: AppModel, files = comparisonFiles(m)) {
               rows.map(render)
             );
         })
-      )
+      ),
+      m.submittedComparison?.taskText &&
+        h.section
+          .class('rw-brief')
+          .children(
+            h.strong(icon(h, WandSparkles, 15), 'Original task'),
+            h.p(m.submittedComparison.taskText)
+          )
     );
 }

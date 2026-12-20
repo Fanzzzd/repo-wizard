@@ -1,3 +1,4 @@
+import { ResizePane } from './components/Splitter';
 import { assert, describe, it } from '@effect/vitest';
 import { Channel } from '@tauri-apps/api/core';
 import { mockIPC } from '@tauri-apps/api/mocks';
@@ -573,6 +574,9 @@ describe('Observatory', () => {
       scene
         .given(active)
         .expectMount(FocusCurrent({}))
+        .expectMount(ResizePane({ part: 'selection' }))
+        .expectMount(ResizePane({ part: 'explorer' }))
+        .expectMount(ResizePane({ part: 'composer' }))
         .expect(drawer)
         .toHaveText(/0 chars · 0 lines/);
       const chunk = (rawMarkdown: string, elapsed: number) =>
@@ -711,7 +715,7 @@ describe('Observatory', () => {
           HtmlLocator.role('button', { name: 'Try sample comparison' })
         );
         yield* Effect.promise(() => new Promise(r => setTimeout(r, 25)));
-        yield* play.click(HtmlLocator.role('button', { name: 'Task' }));
+        yield* play.click(HtmlLocator.role('button', { name: 'Workspace' }));
         yield* play.focus(HtmlLocator.label('Task instructions'));
         yield* play.press('k', { meta: true });
         yield* play.expect(palette).toExist();
@@ -1197,6 +1201,9 @@ describe('Closed-loop harness', () => {
       scene
         .given(armed())
         .expectMount(FocusCurrent({}))
+        .expectMount(ResizePane({ part: 'selection' }))
+        .expectMount(ResizePane({ part: 'explorer' }))
+        .expectMount(ResizePane({ part: 'composer' }))
         .expect(Locator.text('Run & Verify'))
         .toHaveCount(1);
       scene.expect(Locator.attr('data-harness-note', 'true')).toHaveCount(1);
@@ -1220,6 +1227,9 @@ describe('Closed-loop harness', () => {
       scene
         .given({ ...armed(), composerMode: 'qa', taskMode: 'ask' })
         .expectMount(FocusCurrent({}))
+        .expectMount(ResizePane({ part: 'selection' }))
+        .expectMount(ResizePane({ part: 'explorer' }))
+        .expectMount(ResizePane({ part: 'composer' }))
         .expect(Locator.text('Ask agent'))
         .toHaveCount(1);
       const active = startHarness();
@@ -1233,6 +1243,9 @@ describe('Closed-loop harness', () => {
       scene
         .given(active)
         .expectMount(FocusCurrent({}))
+        .expectMount(ResizePane({ part: 'selection' }))
+        .expectMount(ResizePane({ part: 'explorer' }))
+        .expectMount(ResizePane({ part: 'composer' }))
         .expect(step('active'))
         .toHaveCount(1);
       scene
@@ -1272,6 +1285,9 @@ describe('Closed-loop harness', () => {
           harness: { ...active.harness!, stage: 'verify', turn: 2 },
         })
         .expectMount(FocusCurrent({}))
+        .expectMount(ResizePane({ part: 'selection' }))
+        .expectMount(ResizePane({ part: 'explorer' }))
+        .expectMount(ResizePane({ part: 'composer' }))
         .expect(Locator.className('rw-live-pill'))
         .toHaveText(/Verify · Turn 2\/2.*Cancel/);
     })
@@ -1551,11 +1567,11 @@ describe('UX Craft, State Reliability & Demo Mode', () => {
         });
         yield* play.click(demoBtn);
         yield* Effect.promise(() => new Promise(r => setTimeout(r, 15)));
-        yield* play.click(HtmlLocator.role('button', { name: 'Task' }));
+        yield* play.click(HtmlLocator.role('button', { name: 'Workspace' }));
         const pkgBtn = HtmlLocator.role('button', { name: 'package.json' });
         yield* play.expect(pkgBtn).toExist();
         yield* play.click(pkgBtn);
-        const closeBtn = HtmlLocator.role('button', { name: 'Back to task' });
+        const closeBtn = HtmlLocator.role('button', { name: 'Close file' });
         yield* play.expect(closeBtn).toExist();
         // Focusing the Explorer filter input and pressing Escape must NOT close FileViewer.
         yield* play.focus(HtmlLocator.label('Filter files…'));
@@ -1722,6 +1738,9 @@ describe('UX Craft, State Reliability & Demo Mode', () => {
         const ws = yield* HtmlScene.make(Observatory, {});
         ws.given({ ...demoModel, view: 'workspace' })
           .expectMount(FocusCurrent({}))
+          .expectMount(ResizePane({ part: 'selection' }))
+          .expectMount(ResizePane({ part: 'explorer' }))
+          .expectMount(ResizePane({ part: 'composer' }))
           .expect(Locator.attr('aria-checked', 'mixed'))
           .toHaveCount(1);
 
@@ -1960,7 +1979,7 @@ describe('Task, Compare and Review interactions', () => {
         yield* play.expect(button('Simulate apply')).toExist();
         yield* play.click(button('Simulate apply'));
         yield* tick();
-        yield* play.click(button('Task'));
+        yield* play.click(button('Workspace'));
         yield* play.click(button('Resume review'));
         yield* play.click(button('src/deliver.js · A · Applied'));
         yield* play.click(button('Simulate revert'));
@@ -2060,6 +2079,7 @@ describe('Task, Compare and Review interactions', () => {
     const active = startTurn('duel');
     const m: AppModel = {
       ...active,
+      taskMode: 'compare',
       view: 'workspace',
       runs: [],
       submittedComparison: null,
@@ -2112,7 +2132,9 @@ describe('Task, Compare and Review interactions', () => {
     for (const view of ['review', 'arena', 'constellation', 'tarot'] as const)
       expect(primary({ ...m, view })).toEqual([]);
     expect(primary({ ...m, probes: [] })).toEqual([]);
-    expect(primary({ ...m, activeFilePath: 'source.ts' })).toEqual([]);
+    expect(
+      primary({ ...m, activeFilePath: 'source.ts' }).map(i => i.title)
+    ).toEqual(['Run 2 agents']);
     expect(
       paletteItems({ ...m, paletteQuery: 'spellbook' }).filter(
         x => x.section === 'Templates'
@@ -2254,6 +2276,9 @@ describe('Task, Compare and Review interactions', () => {
           .toHaveCount(0)
           .click('Back to task')
           .expectMount(FocusCurrent({}))
+          .expectMount(ResizePane({ part: 'selection' }))
+          .expectMount(ResizePane({ part: 'explorer' }))
+          .expectMount(ResizePane({ part: 'composer' }))
           .expect(Locator.attr('id', 'instructions'))
           .toHaveValue(initial.instructions);
         const next = transition(initial, M.ShuffleTarot()).model;
@@ -2354,6 +2379,9 @@ describe('Task, Compare and Review interactions', () => {
           selectedFilePaths: [a.path],
         })
         .expectMount(FocusCurrent({}))
+        .expectMount(ResizePane({ part: 'selection' }))
+        .expectMount(ResizePane({ part: 'explorer' }))
+        .expectMount(ResizePane({ part: 'composer' }))
         .expect(Locator.attr('aria-checked', 'mixed'))
         .toHaveCount(1);
     })

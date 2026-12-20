@@ -194,7 +194,10 @@ const filterFileTreeBySelection = (
   rootPath: string
 ): FileNode | null => {
   const nodeRelativePath = node.path.startsWith(rootPath)
-    ? node.path.substring(rootPath.length + 1).replace(/\\/g, '/')
+    ? node.path
+        .slice(rootPath.length)
+        .replace(/^[\\/]+/, '')
+        .replaceAll('\\', '/')
     : node.path.replace(/\\/g, '/');
 
   if (selectedPaths.has(nodeRelativePath)) {
@@ -265,17 +268,27 @@ export const buildPrompt = async ({
           const fileTreeString = treeToRender
             ? formatFileTree(treeToRender, metaPrompt.fileTreeConfig)
             : 'No project is open or no files selected.';
-          content = content.replace('{FILE_TREE_CONTENT}', fileTreeString);
+          content = content.replace(
+            '{FILE_TREE_CONTENT}',
+            () => fileTreeString
+          );
         } else if (
           metaPrompt.magicType === 'git-diff' &&
           metaPrompt.gitDiffConfig
         ) {
           if (!options.dryRun) {
+            if (
+              metaPrompt.gitDiffConfig.type === 'commit' &&
+              !/^[0-9a-f]{4,64}$/i.test(metaPrompt.gitDiffConfig.hash ?? '')
+            )
+              throw Error(
+                'Enter a commit hash in Meta prompts before including a commit diff.'
+              );
             try {
               const diff = await getGitDiff(rootPath, metaPrompt.gitDiffConfig);
               content = content.replace(
                 '{GIT_DIFF_CONTENT}',
-                diff || 'No changes found.'
+                () => diff || 'No changes found.'
               );
             } catch (e) {
               content = content.replace(

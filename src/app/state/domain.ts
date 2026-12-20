@@ -1,6 +1,7 @@
 import { computeChangeRiskScore } from '#lib/prompt_optimizer';
 import type {
   AcpDiscoveredAgent,
+  MetaPromptDefinition,
   AcpProbeResult,
   ChangeOperation,
   ReviewChange,
@@ -16,6 +17,29 @@ import {
   type ArenaContestantState,
 } from '../types';
 
+export const starterRules: MetaPromptDefinition[] = [
+  {
+    id: 'starter-tree',
+    name: 'File tree',
+    mode: 'universal',
+    promptType: 'magic',
+    magicType: 'file-tree',
+    content: '{FILE_TREE_CONTENT}',
+    fileTreeConfig: {
+      scope: 'all',
+      ignorePatterns: '',
+      maxFilesPerDirectory: 35,
+    },
+  },
+  {
+    id: 'starter-reviewer',
+    name: 'Code reviewer',
+    mode: 'universal',
+    promptType: 'meta',
+    content:
+      'Check the change for edge cases and explain which scenarios the tests cover.',
+  },
+];
 export const settings: Preferences = {
   theme: 'paper',
   dark: false,
@@ -32,7 +56,7 @@ export const settings: Preferences = {
   promptHistoryLimit: 50,
   recentProjects: [],
   customAcpAgents: [],
-  metaPrompts: [],
+  metaPrompts: starterRules,
 };
 export const project: Project = {
   instructions: '',
@@ -94,6 +118,7 @@ export function initialModel(): AppModel {
     deps: [],
     contextBusy: false,
     selectedOnly: false,
+    tokenSort: false,
     constellation: null,
     archaeology: null,
     starPath: null,
@@ -107,6 +132,7 @@ export function initialModel(): AppModel {
     evoText: '',
     paletteQuery: '',
     paletteIndex: 0,
+    diskMatches: [],
     customName: '',
     customCommand: '',
     ignoreDraft: '',
@@ -130,7 +156,7 @@ export function initialModel(): AppModel {
     single: idle,
     singleLabel: '',
     contestants: [contestant('A'), contestant('B')],
-    taskMode: 'compare',
+    taskMode: 'clipboard',
     lastEditTaskMode: 'compare',
     submittedComparison: null,
     preparingComparison: null,
@@ -305,6 +331,8 @@ export const harnessArmed = (m: AppModel) =>
   !!m.verifyCmd?.trim();
 
 export function taskAction(m: AppModel) {
+  if (m.taskMode === 'clipboard')
+    return { label: 'Generate & Copy Prompt', message: M.CopyPrompt() };
   if (m.taskMode === 'compare')
     return {
       label: 'Run ' + m.contestants.length + ' agents',
@@ -335,7 +363,7 @@ export function canRunTask(m: AppModel) {
   return (
     !!m.rootPath &&
     m.view === 'workspace' &&
-    !m.activeFilePath &&
+    m.taskMode !== 'clipboard' &&
     m.panel === 'compose' &&
     !m.review &&
     !m.loading &&

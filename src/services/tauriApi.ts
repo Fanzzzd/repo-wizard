@@ -34,6 +34,19 @@ interface IgnoreSettings {
   customIgnorePatterns: string;
 }
 
+export const searchFiles = (
+  rootPath: string,
+  query: string,
+  settings: IgnoreSettings,
+  limit: number
+) =>
+  invoke<{ path: string; isDirectory: boolean }[]>('search_files', {
+    rootPath,
+    query,
+    settings,
+    limit,
+  });
+
 export const listDirectoryRecursive = async (
   path: string,
   settings: IgnoreSettings

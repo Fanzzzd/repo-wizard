@@ -3,7 +3,11 @@ import { isTauri } from '@tauri-apps/api/core';
 import { PopoverPopup, PopoverPositioner } from '#ui/popover';
 import { isDemoPath } from '#lib/demo_sentinel';
 import {
+  X,
   AudioLines,
+  PanelsTopLeft,
+  Columns2,
+  FileCheck2,
   BookOpen,
   ChevronDown,
   Cpu,
@@ -22,6 +26,7 @@ import { M, themes, type H, type AppModel, type ViewMode } from '../types';
 import { basename, reviewCounts } from '../state/domain';
 import {
   icon,
+  iconButton,
   key,
   modKey,
   row,
@@ -63,94 +68,99 @@ export function Header(h: H, m: AppModel) {
   const sample = isDemoPath(m.rootPath),
     desktop = isTauri() && !sample;
   const mark = h.img.attrs({
-    src: '/observatory.svg',
+    src: '/wand.svg',
     alt: '',
-    width: '24',
-    height: '24',
+    width: '30',
+    height: '30',
   });
   const phases: { id: ViewMode; name: string }[] = [
-    { id: 'workspace', name: 'Task' },
+    { id: 'workspace', name: 'Workspace' },
   ];
   if (m.submittedComparison || m.preparingComparison)
-    phases.push({ id: 'arena', name: 'Compare' });
+    phases.push({ id: 'arena', name: 'Patch Arena' });
   if (m.review) {
     const counts = reviewCounts(m.review);
     phases.push({
       id: 'review',
-      name: 'Review (' + (counts.pending + counts.error) + ')',
+      name:
+        !!m.paneWidth && m.paneWidth < 600
+          ? 'Review'
+          : 'Review (' + (counts.pending + counts.error) + ')',
     });
   }
   const tool = m.view === 'constellation' || m.view === 'tarot';
   const repo = sample ? 'outbox' : basename(m.rootPath);
   return h.header.class('rw-top').children(
     h.div.class('rw-identity').children(
-      !m.rootPath
-        ? [mark, h.strong('Repo Wizard')]
-        : Popover(h, {
-            key: 'recent',
-            props: {
-              open: m.menu === 'recent',
-              side: 'bottom',
-              align: 'start',
-              sideOffset: 8,
-            },
-            onEmit: {
-              RequestedOpen: () => M.Menu({ menu: 'recent' }),
-              RequestedClose: () =>
-                m.menu === 'recent' ? M.Menu({ menu: null }) : undefined,
-              Settled: () => undefined,
-            },
-            view: p =>
-              h.div.class('contents').children(
-                p
-                  .trigger({
-                    element: h.button.class('rw-repository').attrs({
-                      title: sample ? 'Sample · In memory' : m.rootPath,
-                      'aria-label': 'Repository · ' + repo,
-                    }),
-                  })
-                  .children(
-                    mark,
-                    h.strong.class('truncate').children(repo),
-                    icon(h, ChevronDown)
-                  ),
-                p.portal(h.div)?.children(
-                  PopoverPositioner(h, p).children(
-                    PopoverPopup(h, p, { class: 'p-2 rw-popup' }).children(
-                      p
-                        .title(h.h2)
-                        .children(
-                          sample ? 'outbox · Sample · In memory' : m.rootPath
+      mark,
+      h.strong.class('rw-product').children('Repo Wizard'),
+      m.rootPath &&
+        Popover(h, {
+          key: 'recent',
+          props: {
+            open: m.menu === 'recent',
+            side: 'bottom',
+            align: 'start',
+            sideOffset: 8,
+          },
+          onEmit: {
+            RequestedOpen: () => M.Menu({ menu: 'recent' }),
+            RequestedClose: () =>
+              m.menu === 'recent' ? M.Menu({ menu: null }) : undefined,
+            Settled: () => undefined,
+          },
+          view: p =>
+            h.div.class('contents').children(
+              p
+                .trigger({
+                  element: h.button.class('rw-repository').attrs({
+                    title: sample ? 'Sample · In memory' : m.rootPath,
+                    'aria-label': 'Repository · ' + repo,
+                  }),
+                })
+                .children(
+                  icon(h, FolderOpen, 15),
+                  h.strong.class('truncate').children(repo),
+                  icon(h, ChevronDown)
+                ),
+              p.portal(h.div)?.children(
+                PopoverPositioner(h, p).children(
+                  PopoverPopup(h, p, { class: 'p-2 rw-popup' }).children(
+                    p
+                      .title(h.h2)
+                      .children(
+                        sample ? 'outbox · Sample · In memory' : m.rootPath
+                      ),
+                    desktop &&
+                      row(h, 'Open repository', M.OpenFolder(), FolderOpen),
+                    desktop &&
+                      m.recentProjects
+                        .filter(p => p !== m.rootPath)
+                        .slice(0, 8)
+                        .map(rootPath =>
+                          row(
+                            h,
+                            basename(rootPath),
+                            M.OpenProject({ rootPath }),
+                            FolderOpen
+                          ).attr('title', rootPath)
                         ),
-                      desktop &&
-                        row(h, 'Open repository', M.OpenFolder(), FolderOpen),
-                      desktop &&
-                        m.recentProjects
-                          .filter(p => p !== m.rootPath)
-                          .slice(0, 8)
-                          .map(rootPath =>
-                            row(
-                              h,
-                              basename(rootPath),
-                              M.OpenProject({ rootPath }),
-                              FolderOpen
-                            ).attr('title', rootPath)
-                          ),
-                      desktop && row(h, 'New window', M.NewWindow(), Plus),
-                      sample &&
-                        button(
-                          h,
-                          'Reset sample',
-                          M.LoadDemoWorkspace(),
-                          RefreshCw,
-                          'ghost',
-                          !!m.review || m.reviewBusy
-                        )
-                    )
+                    desktop && row(h, 'New window', M.NewWindow(), Plus),
+                    desktop && row(h, 'Close window', M.CloseWindow(), X),
+                    sample &&
+                      button(
+                        h,
+                        'Reset sample',
+                        M.LoadDemoWorkspace(),
+                        RefreshCw,
+                        'ghost',
+                        !!m.review || m.reviewBusy
+                      )
                   )
                 )
-              ),
-          }),
+              )
+            ),
+        }),
       sample &&
         h.span
           .class('rw-sample')
@@ -169,7 +179,18 @@ export function Header(h: H, m: AppModel) {
                 h.button
                   .attr('aria-current', m.view === id ? 'page' : undefined)
                   .on('click', M.SetView({ view: id }))
-                  .children(name)
+                  .children(
+                    icon(
+                      h,
+                      id === 'workspace'
+                        ? PanelsTopLeft
+                        : id === 'arena'
+                          ? Columns2
+                          : FileCheck2,
+                      15
+                    ),
+                    name
+                  )
               ))
     ),
     h.button
@@ -177,14 +198,24 @@ export function Header(h: H, m: AppModel) {
       .attr('aria-label', 'Commands')
       .on('click', M.TogglePalette())
       .children(icon(h, Search), h.span('Commands'), key(h, modKey('K'))),
+    desktop &&
+      m.rootPath &&
+      iconButton(h, 'Terminal', M.OpenModal({ modal: 'terminal' }), Terminal),
+    iconButton(h, 'Settings', M.OpenModal({ modal: 'settings' }), Settings2),
     popover(h, m, 'studio', 'More', Ellipsis, () =>
       h.div(
+        !!m.paneWidth &&
+          m.paneWidth < 480 &&
+          row(h, 'Settings', M.OpenModal({ modal: 'settings' }), Settings2),
+        desktop &&
+          m.rootPath &&
+          !!m.paneWidth &&
+          m.paneWidth < 760 &&
+          row(h, 'Terminal', M.OpenModal({ modal: 'terminal' }), Terminal),
         desktop && row(h, 'Set up agents', M.OpenModal({ modal: 'acp' }), Cpu),
         m.rootPath &&
           row(h, 'EvoKit records', M.OpenModal({ modal: 'evo' }), BookOpen),
-        desktop &&
-          m.rootPath &&
-          row(h, 'Terminal', M.OpenModal({ modal: 'terminal' }), Terminal),
+
         desktop &&
           m.rootPath &&
           row(h, 'Refresh files', M.RefreshFiles(), RefreshCw),
@@ -194,7 +225,12 @@ export function Header(h: H, m: AppModel) {
           row(h, 'New comparison…', M.ResetArena(), Plus),
         m.view === 'arena' &&
           row(h, 'Run details', M.SetDrawer({ drawer: 'run' }), BookOpen),
-        row(h, 'Settings', M.OpenModal({ modal: 'settings' }), Settings2)
+        row(
+          h,
+          m.dark ? 'Light mode' : 'Dark mode',
+          M.ToggleDark(),
+          m.dark ? Sun : MoonStar
+        )
       )
     )
   );

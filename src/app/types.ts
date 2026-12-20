@@ -52,7 +52,7 @@ const Modal = S.Literals([
   'terminal',
   'preview',
 ]);
-const TaskMode = S.Literals(['compare', 'single', 'ask']);
+const TaskMode = S.Literals(['clipboard', 'compare', 'single', 'ask']);
 export type TaskMode = typeof TaskMode.Type;
 const Mode = S.Literals(['edit', 'qa']);
 const Format = S.Literals(['whole', 'diff', 'unified']);
@@ -151,7 +151,13 @@ export const Project = S.Struct({
   skeletonFilePaths: paths,
   enabledMetaPromptIds: paths,
   promptHistory: S.Array(
-    S.Struct({ id: str, timestamp: num, instructions: str })
+    S.Struct({
+      id: str,
+      timestamp: num,
+      instructions: str,
+      mode: S.optionalKey(Mode),
+      format: S.optionalKey(Format),
+    })
   ),
 });
 export type Project = typeof Project.Type;
@@ -323,6 +329,7 @@ export const AppModel = S.Struct({
   deps: Deps,
   contextBusy: bool,
   selectedOnly: bool,
+  tokenSort: bool,
   constellation: S.NullOr(Graph),
   archaeology: S.NullOr(Archaeology),
   starPath: maybe,
@@ -336,6 +343,7 @@ export const AppModel = S.Struct({
   evoText: str,
   paletteQuery: str,
   paletteIndex: num,
+  diskMatches: paths,
   customName: str,
   customCommand: str,
   ignoreDraft: str,
@@ -405,6 +413,7 @@ export const AppMessage = UiSchema.TaggedEnum({
   FileLoaded: { ...request, content: str, media: maybe },
   EditorChanged: { content: str },
   CloseFile: {},
+  SortContext: {},
   ToggleFolder: file,
   ToggleFile: file,
   ToggleFolderFiles: file,
@@ -461,6 +470,20 @@ export const AppMessage = UiSchema.TaggedEnum({
   RestoreHistory: id,
   ClearHistory: {},
   ToggleMeta: id,
+  EditMeta: {
+    id: str,
+    field: S.Literals([
+      'name',
+      'content',
+      'scope',
+      'ignorePatterns',
+      'maxFilesPerDirectory',
+      'gitType',
+      'hash',
+      'mode',
+    ]),
+    value: str,
+  },
   AddMeta: { kind: str },
   RemoveMeta: id,
   CopyPrompt: {},
@@ -474,6 +497,8 @@ export const AppMessage = UiSchema.TaggedEnum({
   InstallCli: {},
   CliResult: { status: str },
   NewWindow: {},
+  CloseWindow: {},
+  FilesFound: { rootPath: str, query: str, results: paths },
   DiscoverAcp: {},
   Discovered: { agents: Agents },
   ProbeAcp: id,

@@ -2,6 +2,7 @@ import { RefreshCw } from 'lucide';
 import { M, type H, type AppModel } from '../types';
 import type { ConstellationNode, FileHotspot } from '../../types';
 import { basename, relative } from '../state/domain';
+import { fileIcon } from './FileIcon';
 import { button, input, iconButton } from './controls';
 import { EmptyWorkspace } from './Launchpad';
 const slots = [
@@ -391,7 +392,7 @@ function inspector(
               title: node.relativePath,
             })
             .on('click', M.SelectStar({ path: node.path }))
-            .children(node.relativePath)
+            .children(fileIcon(h, node.relativePath), node.relativePath)
         ),
         !stars.length && h.p('No matching files.')
       )
@@ -555,7 +556,7 @@ export function ConstellationView(h: H, m: AppModel) {
                   y1: String(a.y),
                   x2: String(b.x),
                   y2: String(b.y),
-                  stroke: 'var(--muted-foreground)',
+                  stroke: lit ? 'var(--brand)' : 'var(--muted-foreground)',
                   opacity: lit ? '1' : '0.32',
                   'stroke-width': lit ? '2' : '1',
                   'vector-effect': 'non-scaling-stroke',
@@ -595,7 +596,7 @@ export function ConstellationView(h: H, m: AppModel) {
             labelLayer(h, g, stars, basenameCounts, lens, query, active?.id)
           ),
         h.small(
-          'Size · Estimated tokens. Blue ring · In context. Dashed ring · Outline.',
+          'Size · Estimated tokens. Solid ring · In context. Dashed ring · Outline.',
           lens === 'hotspots'
             ? ' Triangle · High churn.'
             : lens === 'ghosts'

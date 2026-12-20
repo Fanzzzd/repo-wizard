@@ -1,4 +1,5 @@
 import { Drawer } from 'effect/ui/kit';
+import { Activity, Check, Network, Plus, Waypoints } from 'lucide';
 import {
   DrawerBackdrop,
   DrawerPopup,
@@ -14,10 +15,12 @@ import {
   getOperationTargetPath,
   telemetry,
   isIdle,
+  relative,
 } from '../state/domain';
 import { Sidebar } from './Sidebar';
+import { fileIcon } from './FileIcon';
 import { ChangeNavigator, ReviewNavigator } from './ChangeNavigator';
-import { button, iconButton } from './controls';
+import { button, iconButton, row } from './controls';
 import { issues } from './PatchArenaView';
 import { titleCase } from './CommandPalette';
 
@@ -185,6 +188,84 @@ function runDetails(h: H, m: AppModel) {
       )
   );
 }
+function relatedFiles(h: H, m: AppModel) {
+  const selected = new Set(m.selectedFilePaths);
+  const active = m.activeFilePath;
+  const graph = m.constellation;
+  const current =
+    active && graph?.nodes.find(n => n.relativePath === relative(m, active));
+  const byId = new Map(graph?.nodes.map(node => [node.id, node]));
+  const imports = new Set<string>(),
+    importers = new Set<string>();
+  if (current)
+    for (const { source, target } of graph?.edges ?? []) {
+      if (current.id === source) imports.add(target);
+      if (current.id === target) importers.add(source);
+    }
+  function neighbors(label: string, ids: Set<string>) {
+    const nodes = [...ids].flatMap(id => byId.get(id) ?? []);
+    if (!nodes.length) return null;
+    return h.section.class('rw-neighbors').children(
+      h.strong(label + ' · ' + nodes.length),
+      nodes.map(({ relativePath, path }) => {
+        const chosen = selected.has(path);
+        return h.div
+          .class('rw-line')
+          .children(
+            h.button
+              .class('rw-file')
+              .attr('title', relativePath)
+              .on('click', M.ReadFile({ path }))
+              .children(
+                fileIcon(h, path),
+                h.span.class('truncate').children(relativePath)
+              ),
+            iconButton(
+              h,
+              (chosen ? 'Remove ' : 'Add ') +
+                relativePath +
+                (chosen ? ' from context' : ' to context'),
+              M.ToggleFile({ path }),
+              chosen ? Check : Plus
+            ).attr('aria-pressed', chosen ? 'true' : 'false')
+          );
+      })
+    );
+  }
+  return h.div
+    .class('rw-stack')
+    .children(
+      active &&
+        h.div
+          .class('rw-related-path')
+          .children(fileIcon(h, active), h.strong(relative(m, active))),
+      neighbors('Imports', imports),
+      neighbors('Imported by', importers),
+      active &&
+        !imports.size &&
+        !importers.size &&
+        h.p(
+          m.graphLoading
+            ? 'Reading the dependency map…'
+            : 'No direct imports or callers in the current map.'
+        ),
+      h.hr,
+      h.small(
+        selected.size
+          ? 'Find dependencies for ' +
+              selected.size +
+              ' selected ' +
+              (selected.size === 1 ? 'file' : 'files') +
+              '.'
+          : 'Select files or open a source file to find dependencies.'
+      ),
+      row(h, 'Dependencies', M.SummonDeps(), Network).disabled(
+        !selected.size && !active
+      ),
+      row(h, 'Dependency map', M.SetView({ view: 'constellation' }), Waypoints),
+      row(h, 'Repository signals', M.SetView({ view: 'tarot' }), Activity)
+    );
+}
 function drawerContent(h: H, m: AppModel) {
   switch (m.drawer) {
     case 'files':
@@ -194,13 +275,7 @@ function drawerContent(h: H, m: AppModel) {
           ? ReviewNavigator(h, m)
           : ChangeNavigator(h, m);
     case 'related':
-      return h.div
-        .class('rw-stack')
-        .children(
-          button(h, 'Dependencies', M.SummonDeps()),
-          button(h, 'Dependency map', M.SetView({ view: 'constellation' })),
-          button(h, 'Repository signals', M.SetView({ view: 'tarot' }))
-        );
+      return relatedFiles(h, m);
     case 'run':
       return runDetails(h, m);
     case 'file':

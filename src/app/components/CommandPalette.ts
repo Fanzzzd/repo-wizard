@@ -43,6 +43,7 @@ import {
   taskAction,
   canRunTask,
 } from '../state/domain';
+import { fileIcon } from './FileIcon';
 import { icon, input, key, modKey } from './controls';
 
 interface Item {
@@ -207,7 +208,7 @@ export function paletteItems(m: AppModel) {
         M.SetDrawer({ drawer: 'run' }),
         'Current task'
       );
-    if (m.view === 'workspace' && !m.activeFilePath)
+    if (m.view === 'workspace')
       add('Preview', BookOpen, M.PreviewPrompt(), 'Current task');
     for (const entry of m.promptHistory.slice(0, 5))
       add(
@@ -290,6 +291,23 @@ export function paletteItems(m: AppModel) {
         }))
         .filter(x => Number.isFinite(x.rank));
   if (query || filesOnly) ranked.push(...rankFiles(m, query));
+  if (filesOnly && ranked.length < 120 && m.diskMatches.length) {
+    const shown = new Set(ranked.map(({ item }) => item.title));
+    for (const path of m.diskMatches) {
+      const title = relative(m, path);
+      if (shown.has(title)) continue;
+      shown.add(title);
+      ranked.push({
+        item: {
+          title,
+          section: 'File',
+          action: M.ReadFile({ path }),
+          node: FileCode,
+        },
+        rank: -Infinity,
+      });
+    }
+  }
   const result = ranked
     .sort((a, b) => b.rank - a.rank)
     .slice(0, 120)
@@ -412,7 +430,10 @@ export function CommandPalette(h: H, m: AppModel) {
                             .attr('role', 'presentation')
                             .children(item.section),
                         (active ? option.onMount(Reveal({})) : option).children(
-                          icon(h, item.node),
+                          item.action._tag === 'ReadFile' ||
+                            item.action._tag === 'ToggleFile'
+                            ? fileIcon(h, item.action.path)
+                            : icon(h, item.node),
                           h.span.class('grow truncate').children(item.title),
                           item.hint &&
                             (item.shortcut

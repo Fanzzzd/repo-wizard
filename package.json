@@ -1,6 +1,6 @@
 {
   "name": "repo-wizard",
-  "description": "Compare coding agents’ patches file by file, then review the combined changes. Includes the rw CLI for context packing and checks.",
+  "description": "Build prompts from local files, compare AI patches side by side and review changes before applying them. Includes the standalone rw CLI.",
   "license": "Apache-2.0",
   "repository": {
     "type": "git",

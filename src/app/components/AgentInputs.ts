@@ -1,7 +1,7 @@
 import { Plus, X } from 'lucide';
 import { M, type H, type AppModel, type ArenaContestantState } from '../types';
 import { allAgents, getProbe, isIdle, agentsReady } from '../state/domain';
-import { button, iconButton, picker, valueField } from './controls';
+import { button, iconButton, picker } from './controls';
 import { SourceMark } from './SourceMark';
 
 export function AgentInputs(h: H, m: AppModel) {
@@ -71,73 +71,66 @@ export function AgentInputs(h: H, m: AppModel) {
         compare &&
           m.contestants.length < 4 &&
           button(h, 'Add agent', M.AddContestant(), Plus, 'ghost', busy),
+        !compare &&
+          m.selectedAgentId &&
+          !getProbe(m)?.ok &&
+          button(
+            h,
+            m.probing.includes(m.selectedAgentId) ? 'Probing…' : 'Probe',
+            M.ProbeAcp({ id: m.selectedAgentId }),
+            undefined,
+            'outline',
+            busy || m.probing.includes(m.selectedAgentId)
+          ),
         button(h, 'Set up agents', M.OpenModal({ modal: 'acp' }))
       ),
     !agentsReady(m) &&
       h.p(
         compare
-          ? 'Choose two different agent or model settings. You can also paste responses.'
-          : 'Set up and probe an agent to run this task.'
+          ? 'Use a different agent or model for each slot. Selecting a provider starts its local process.'
+          : 'Choose a trusted provider. Selecting or probing it starts the local process.'
       ),
-    h.details.class('rw-paste').children(
-      h.summary(compare ? 'Paste responses' : 'Paste response'),
-      h.p(
-        'Use a Markdown heading with the relative path, followed by a fenced code block containing the full file. Analysis runs locally.'
-      ),
-      compare
-        ? m.contestants.map(c => {
-            const submitted = m.submittedComparison?.slots.find(
-              s => s.id === c.id && s.rawMarkdown === c.rawMarkdown
-            );
-            return h.section.class('rw-stack').children(
-              h.label(
-                'Agent ' + c.id,
-                h.input
-                  .class('rw-field')
-                  .value(c.name)
-                  .disabled(busy)
-                  .on('input', ({ value }) =>
-                    M.SetContestant({ id: c.id, field: 'name', value })
-                  )
-              ),
-              h.textarea
+    compare &&
+      h.details.class('rw-paste').children(
+        h.summary('Paste responses'),
+        h.p(
+          'Use a Markdown heading with the relative path, followed by a fenced code block containing the full file. Analysis runs locally.'
+        ),
+        m.contestants.map(c => {
+          const submitted = m.submittedComparison?.slots.find(
+            s => s.id === c.id && s.rawMarkdown === c.rawMarkdown
+          );
+          return h.section.class('rw-stack').children(
+            h.label(
+              'Agent ' + c.id,
+              h.input
                 .class('rw-field')
-                .attrs({ 'aria-label': 'Response ' + c.id, rows: '5' })
-                .value(c.rawMarkdown)
+                .value(c.name)
                 .disabled(busy)
                 .on('input', ({ value }) =>
-                  M.SetContestant({ id: c.id, field: 'rawMarkdown', value })
-                ),
-              submitted?.error &&
-                h.p.attr('role', 'alert').children(submitted.error),
-              button(
-                h,
-                'Analyze response ' + c.id,
-                M.AnalyzeArenaMarkdown({ id: c.id }),
-                undefined,
-                'outline',
-                busy || !!m.review || !c.rawMarkdown.trim()
-              )
-            );
-          })
-        : [
+                  M.SetContestant({ id: c.id, field: 'name', value })
+                )
+            ),
             h.textarea
               .class('rw-field')
-              .attrs({ 'aria-label': 'Markdown response', rows: '5' })
-              .value(m.legacy)
-              .on('input', valueField('legacy')),
+              .attrs({ 'aria-label': 'Response ' + c.id, rows: '5' })
+              .value(c.rawMarkdown)
+              .disabled(busy)
+              .on('input', ({ value }) =>
+                M.SetContestant({ id: c.id, field: 'rawMarkdown', value })
+              ),
+            submitted?.error &&
+              h.p.attr('role', 'alert').children(submitted.error),
             button(
               h,
-              'Review response',
-              M.StartReviewFromMarkdown({
-                markdown: m.legacy,
-                sourceModel: 'Clipboard',
-              }),
+              'Analyze response ' + c.id,
+              M.AnalyzeArenaMarkdown({ id: c.id }),
               undefined,
               'outline',
-              busy || !!m.review || !m.legacy.trim()
-            ),
-          ]
-    )
+              busy || !!m.review || !c.rawMarkdown.trim()
+            )
+          );
+        })
+      )
   );
 }

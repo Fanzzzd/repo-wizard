@@ -3,6 +3,7 @@ import type { TarotPosterCard, TarotPosterInput } from '#lib/poster_export';
 import type { RepoConstellation } from '../../types';
 import { M, Confirmation, type H, type AppModel } from '../types';
 import { basename, relative } from '../state/domain';
+import { fileIcon } from './FileIcon';
 import { button } from './controls';
 import { EmptyWorkspace } from './Launchpad';
 
@@ -312,7 +313,7 @@ export function TarotView(h: H, m: AppModel) {
             h.button
               .attr('title', path)
               .on('click', M.ReadFile({ path }))
-              .children(card.targetPath)
+              .children(fileIcon(h, path), card.targetPath)
           ),
           h.div.class('rw-signal-metric').children(
             h.strong(card.title),

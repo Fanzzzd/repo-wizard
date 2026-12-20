@@ -1,6 +1,14 @@
 import {
   BookOpen,
   Clipboard,
+  WandSparkles,
+  FolderTree,
+  SlidersHorizontal,
+  Eye,
+  FileDiff,
+  Play,
+  Plus,
+  X,
   Clock3,
   History,
   Layers,
@@ -23,7 +31,6 @@ import { M, type H, type AppModel } from '../types';
 import {
   savings,
   sumTokens,
-  relative,
   taskAction,
   canRunTask,
   isIdle,
@@ -40,12 +47,8 @@ import {
   modKey,
 } from './controls';
 import { titleCase } from './CommandPalette';
-import {
-  fileCountLabel,
-  filesButton,
-  railHidden,
-  FocusCurrent,
-} from './ChangeNavigator';
+import { fileCountLabel, FocusCurrent } from './ChangeNavigator';
+import { splitter } from './Splitter';
 import { AgentInputs } from './AgentInputs';
 
 function context(h: H, m: AppModel) {
@@ -69,7 +72,7 @@ function context(h: H, m: AppModel) {
     .children(
       h.details(
         h.summary
-          .attr('title', 'Selected files + task text')
+          .attr('title', 'Selected files + task text (excludes rules)')
           .children(
             m.contextPending
               ? 'Reading files…'
@@ -87,7 +90,7 @@ function context(h: H, m: AppModel) {
           ),
         h.div.class('rw-stack').children(
           h.div.class('rw-line').children(
-            'Selected files + task text',
+            h.span('Files + instructions'),
             picker(
               h,
               'Token budget',
@@ -100,22 +103,12 @@ function context(h: H, m: AppModel) {
             )
           ),
           !!saved && h.small('Outlines save ~' + fmt(saved) + ' tokens'),
-          m.selectedFilePaths.map(path =>
-            h.div
-              .class('rw-line')
-              .children(
-                h.span
-                  .class('truncate')
-                  .attr('title', path)
-                  .children(relative(m, path)),
-                button(
-                  h,
-                  m.skeletonFilePaths.includes(path)
-                    ? 'Use full content'
-                    : 'Use outline',
-                  M.ToggleSkeleton({ path })
-                )
-              )
+          toggleButton(
+            h,
+            'Put focus files at prompt edges',
+            M.ToggleUOrder(),
+            m.uShapedOrdering,
+            Layers
           ),
           !!count && button(h, 'Clear selection', M.ClearSelection()),
           report.diagnostics.map(d =>
@@ -138,12 +131,12 @@ function context(h: H, m: AppModel) {
       ),
       button(
         h,
-        m.contextBusy ? 'Finding files…' : 'Find relevant files',
+        m.contextBusy ? 'Finding…' : 'Auto-select',
         M.AutoCastContext(),
         Search,
         'ghost',
         m.contextBusy || m.contextPending
-      )
+      ).attr('title', 'Find relevant files from your instructions')
     );
 }
 // One compact row: the command, the turn budget, and the auto-verify switch.
@@ -216,6 +209,17 @@ function liveStageSummary(m: AppModel) {
   return `${stageLabel}${turn} · ${m.single.elapsed}s`;
 }
 
+// Context references change when files are read, removed or regenerated.
+// Avoid rescanning every source line on each keystroke and stream update.
+const adviceFor = new WeakMap<
+  AppModel['context'],
+  ReturnType<typeof recommendEditFormat>
+>();
+function formatAdvice(files: AppModel['context']) {
+  if (!adviceFor.has(files))
+    adviceFor.set(files, recommendEditFormat([...files]));
+  return adviceFor.get(files);
+}
 export function WorkspaceInspector(h: H, m: AppModel) {
   const armed = harnessArmed(m),
     busy = !isIdle(m),
@@ -224,32 +228,33 @@ export function WorkspaceInspector(h: H, m: AppModel) {
     run = taskAction(m),
     canRun = !sample && canRunTask(m);
   const singleRun = m.runs.find(r => r.target === 'single'),
-    advice = recommendEditFormat([...m.context]);
+    advice = formatAdvice(m.context);
+
+  const clipboard = m.taskMode === 'clipboard';
+  const canCopy = !busy && !m.loading && !m.contextBusy && !m.contextPending;
   const title = h.div
-    .class('rw-line')
+    .class('rw-composer-heading')
     .children(
-      railHidden(m) && filesButton(h, m.files.length),
-      h.h1(
-        m.panel === 'history'
-          ? 'Recent prompts'
-          : m.instructions
-            ? 'Task'
-            : 'New task'
-      ),
+      icon(h, m.panel === 'history' ? History : WandSparkles, 17),
+      h.h1(m.panel === 'history' ? 'Prompt history' : 'Compose prompt'),
+      h.span.class('grow'),
       button(
         h,
-        m.panel === 'history' ? 'Back to task' : 'Recent prompts',
+        m.panel === 'history' ? 'Compose' : 'History',
         M.Panel({ panel: m.panel === 'history' ? 'compose' : 'history' }),
-        History
+        m.panel === 'history' ? WandSparkles : History
       )
     );
+  const divider =
+    (!m.paneWidth || m.paneWidth >= 700) && splitter(h, 'composer');
   if (m.panel === 'history')
-    return h.div.class('rw-task-scroll').children(
-      h.div.class('rw-form').children(
-        title,
+    return h.section.class('rw-composer').children(
+      divider,
+      title,
+      h.div.class('rw-task-scroll').children(
         m.promptHistory.length
           ? button(h, 'Clear history', M.ClearHistory())
-          : h.p('Your recent prompts will appear here.'),
+          : h.p('Copy a prompt or run a task to save your instructions here.'),
         m.promptHistory.map(entry =>
           h.button
             .class('rw-history')
@@ -261,153 +266,300 @@ export function WorkspaceInspector(h: H, m: AppModel) {
         )
       )
     );
+  const meta = m.metaPrompts.filter(
+    p => p.mode === 'universal' || p.mode === m.composerMode
+  );
   const instructions = h.textarea
     .id('instructions')
     .class('rw-field')
     .attrs({
-      placeholder: 'Describe the change and how to check it.',
+      placeholder:
+        m.composerMode === 'qa'
+          ? 'What would you like to understand?'
+          : 'Describe the change and how to check it.',
       spellcheck: 'false',
     })
     .disabled(!!m.preparing)
     .value(m.instructions)
-    .on('input', valueField('instructions'));
+    .on('input', valueField('instructions'))
+    .onMount(FocusCurrent({}))
+    .on(
+      'keydown',
+      e =>
+        (clipboard ? canCopy : canRun) &&
+        !m.modal &&
+        !m.menu &&
+        !m.drawer &&
+        !m.confirmation &&
+        e.key === 'Enter' &&
+        (e.meta || e.ctrl) &&
+        !e.alt &&
+        !e.shift &&
+        !e.composing &&
+        !e.repeat
+          ? run.message
+          : undefined,
+      { preventDefault: true }
+    );
   const disclosure = armed
-    ? 'Temporarily writes candidate files and runs ' +
+    ? 'Temporarily writes edits and runs ' +
       m.verifyCmd +
-      '. Builds its own context. Your selected files and prompt options are saved for other modes.'
+      '. Checks can have lasting effects. Your provider receives code and may charge.'
     : compare
-      ? (m.contestants.length === 2 ? 'Both' : 'All') +
-        ' agents receive the same prompt. Each provider may charge for its run. ACP file writes and terminal access are disabled. Use trusted local agents.'
-      : (m.taskMode === 'single' && autoVerifyOn(m)
-          ? 'No check configured. This run will only request a patch. '
-          : '') +
-        'The agent receives your task and selected context. Your provider may charge for this run. Use trusted local agents.';
+      ? 'Each provider receives this prompt and may charge. ACP writes and terminal access are disabled. Use trusted agents.'
+      : 'Your provider receives this prompt and may charge. Use a trusted local agent.';
+  const example = sample && m.submittedComparison?.slots[0]?.rawMarkdown;
   return h.section
     .class('rw-composer')
+    .attr('data-channel', m.taskMode)
     .attr('aria-label', 'Task composer')
     .children(
-      h.div.class('rw-task-scroll').children(
+      divider,
+      title,
+      h.div.class('rw-task-scroll thin-scrollbar').children(
         h.div.class('rw-form').children(
-          title,
           h.div
-            .class('rw-task-modes')
+            .class('rw-segments rw-task-modes')
             .attrs({ role: 'group', 'aria-label': 'Task mode' })
             .children(
-              (['compare', 'single', 'ask'] as const).map(mode =>
+              (['clipboard', 'single', 'compare'] as const).map(mode =>
                 button(
                   h,
-                  { compare: 'Compare', single: 'Single agent', ask: 'Ask' }[
-                    mode
-                  ],
-                  M.SetTaskMode({ mode }),
+                  {
+                    clipboard: 'Copy & Paste',
+                    single: 'Agent',
+                    compare: 'Compare',
+                  }[mode],
+                  M.SetTaskMode({
+                    mode:
+                      mode === 'single' && m.composerMode === 'qa'
+                        ? 'ask'
+                        : mode,
+                  }),
                   undefined,
                   'ghost',
                   busy,
-                  { pressed: m.taskMode === mode }
+                  {
+                    pressed:
+                      m.taskMode === mode ||
+                      (m.taskMode === 'ask' && mode === 'single'),
+                  }
                 )
               )
             ),
-          h.div.class('rw-line').children(
-            h.label.attr('for', 'instructions').children('Task instructions'),
-            popover(h, m, 'spells', 'Templates', BookOpen, () =>
-              h.div(
-                ARCANE_SPELLBOOK.map(spell =>
-                  row(h, spell.title, M.ApplySpell({ id: spell.id }), BookOpen)
-                )
-              )
-            )
-          ),
-          instructions
-            .onMount(FocusCurrent({}))
-            .on(
-              'keydown',
-              e =>
-                canRun &&
-                !m.modal &&
-                !m.menu &&
-                !m.drawer &&
-                !m.confirmation &&
-                e.key === 'Enter' &&
-                (e.meta || e.ctrl) &&
-                !e.alt &&
-                !e.shift &&
-                !e.composing &&
-                !e.repeat
-                  ? run.message
-                  : undefined,
-              { preventDefault: true }
-            ),
-          armed
-            ? h.div
-                .class('rw-automatic')
+          !compare &&
+            h.div.class('rw-line').children(
+              h.strong('Mode'),
+              h.div
+                .class('rw-segments')
+                .attrs({ role: 'group', 'aria-label': 'Prompt mode' })
                 .children(
-                  h.strong('Context will be selected automatically'),
-                  h.p(
-                    fileCountLabel(m.selectedFilePaths.length) +
-                      ' saved for manual runs.'
+                  (['edit', 'qa'] as const).map(mode =>
+                    button(
+                      h,
+                      mode === 'edit' ? 'Edit' : 'Q&A',
+                      clipboard
+                        ? M.SetMode({ mode })
+                        : M.SetTaskMode({
+                            mode: mode === 'edit' ? 'single' : 'ask',
+                          }),
+                      undefined,
+                      'ghost',
+                      busy,
+                      { pressed: m.composerMode === mode }
+                    )
                   )
                 )
-            : context(h, m),
-          sample
-            ? h.p(
-                'Sample · In memory. Agent runs are available in the desktop app.'
+            ),
+          !armed &&
+            m.composerMode === 'edit' &&
+            h.div.class('rw-group').children(
+              h.strong('Edit format'),
+              h.div
+                .class('rw-segments')
+                .attrs({ role: 'group', 'aria-label': 'Edit format' })
+                .children(
+                  (['whole', 'unified', 'diff'] as const).map(format =>
+                    button(
+                      h,
+                      {
+                        whole: 'Whole file',
+                        unified: 'Unified diff',
+                        diff: 'Search/replace',
+                      }[format],
+                      M.SetFormat({ format }),
+                      undefined,
+                      'ghost',
+                      busy,
+                      { pressed: m.editFormat === format }
+                    )
+                  )
+                ),
+              advice &&
+                advice.recommended !== m.editFormat &&
+                button(
+                  h,
+                  'Suggest ' + titleCase(advice.recommended),
+                  M.SetFormat({ format: advice.recommended })
+                ).attr('title', advice.reason)
+            ),
+          !armed &&
+            h.div.class('rw-group').children(
+              h.div
+                .class('rw-line')
+                .children(
+                  h.strong('Meta prompts'),
+                  button(
+                    h,
+                    'Manage',
+                    M.OpenModal({ modal: 'meta' }),
+                    SlidersHorizontal
+                  )
+                ),
+              h.div.class('rw-rules').children(
+                meta.map(p => {
+                  const on = m.enabledMetaPromptIds.includes(p.id);
+                  return h.button
+                    .key(p.id)
+                    .attrs({
+                      'aria-pressed': on ? 'true' : 'false',
+                      title: p.content,
+                    })
+                    .on('click', M.ToggleMeta({ id: p.id }))
+                    .children(
+                      icon(
+                        h,
+                        p.magicType === 'file-tree' ? FolderTree : WandSparkles,
+                        13
+                      ),
+                      h.span.class('truncate').children(p.name),
+                      icon(h, on ? X : Plus, 12)
+                    );
+                }),
+                !meta.length &&
+                  button(
+                    h,
+                    'Add a meta prompt',
+                    M.OpenModal({ modal: 'meta' }),
+                    Plus,
+                    'outline'
+                  )
               )
-            : AgentInputs(h, m),
-          !sample && m.taskMode === 'single' && verifyRow(h, m, busy),
+            ),
+          h.div.class('rw-group').children(
+            h.div.class('rw-line').children(
+              h.label.attr('for', 'instructions').children('Task instructions'),
+              popover(h, m, 'spells', 'Templates', BookOpen, () =>
+                h.div(
+                  ARCANE_SPELLBOOK.map(spell =>
+                    row(
+                      h,
+                      spell.title,
+                      M.ApplySpell({ id: spell.id }),
+                      BookOpen
+                    )
+                  )
+                )
+              )
+            ),
+            instructions,
+            armed
+              ? h.div
+                  .class('rw-automatic')
+                  .children(
+                    h.strong('Context will be selected automatically'),
+                    h.p(
+                      fileCountLabel(m.selectedFilePaths.length) +
+                        ' saved for manual runs.'
+                    )
+                  )
+              : context(h, m)
+          ),
           !m.review &&
             m.reviewError &&
             h.p
               .class('rw-warning')
               .attr('role', 'alert')
               .children(m.reviewError),
-          h.details.class('rw-advanced').children(
-            h.summary('Advanced', armed ? ' · Saved for manual runs' : ''),
-            m.composerMode === 'edit' &&
-              h.div.class('rw-line').children(
-                'Edit format',
-                picker(
-                  h,
-                  'Edit format',
-                  m.editFormat,
-                  ['whole', 'diff', 'unified'].map(id => ({
-                    id,
-                    name: titleCase(id),
-                  })),
-                  value =>
-                    M.SetFormat({ format: value as AppModel['editFormat'] })
-                )
-              ),
-            advice &&
-              m.composerMode === 'edit' &&
-              h.div
-                .class('rw-hint')
-                .children(
-                  button(
-                    h,
-                    'Suggested format · ' + titleCase(advice.recommended),
-                    M.SetFormat({ format: advice.recommended })
+          clipboard
+            ? [
+                h.div
+                  .class('rw-copy')
+                  .children(
+                    button(
+                      h,
+                      'Generate & Copy Prompt',
+                      M.CopyPrompt(),
+                      Clipboard,
+                      'brand',
+                      !canCopy
+                    ).attr('title', modKey('Enter') + ' in Task instructions'),
+                    button(
+                      h,
+                      'Preview',
+                      M.PreviewPrompt(),
+                      Eye,
+                      'outline',
+                      !canCopy
+                    )
                   ),
-                  advice.reason
-                ),
-            toggleButton(
-              h,
-              'Put focus files at prompt edges',
-              M.ToggleUOrder(),
-              m.uShapedOrdering,
-              Layers
-            ),
-            row(h, 'Prompt rules', M.OpenModal({ modal: 'meta' }), BookOpen),
-            h.div
-              .class('rw-actions')
-              .children(
-                button(h, 'Preview', M.PreviewPrompt()),
-                button(h, 'Copy prompt', M.CopyPrompt(), Clipboard)
-              )
-          )
+                m.composerMode === 'edit' &&
+                  !m.review &&
+                  h.div.class('rw-group rw-response').children(
+                    h.div.class('rw-line').children(
+                      h.strong('Paste response'),
+                      h.span.class('grow'),
+                      example &&
+                        !m.legacy &&
+                        button(
+                          h,
+                          'Try example',
+                          M.SetField({ field: 'legacy', value: example })
+                        ),
+                      button(
+                        h,
+                        'Review',
+                        M.StartReviewFromMarkdown({
+                          markdown: m.legacy,
+                          sourceModel: 'Clipboard',
+                        }),
+                        FileDiff,
+                        'outline',
+                        busy || !m.legacy.trim()
+                      )
+                    ),
+                    h.textarea
+                      .class('rw-field')
+                      .attrs({
+                        'aria-label': 'Markdown response',
+                        placeholder: 'Paste the full Markdown reply here…',
+                        spellcheck: 'false',
+                      })
+                      .value(m.legacy)
+                      .on('input', valueField('legacy'))
+                  ),
+              ]
+            : sample
+              ? h.p
+                  .class('rw-hint')
+                  .children(
+                    'Agent runs require the desktop app. Compare the two included proposals in memory.'
+                  )
+              : [
+                  AgentInputs(h, m),
+                  m.taskMode === 'single' && verifyRow(h, m, busy),
+                ]
         )
       ),
-      h.footer.class('rw-task-footer').children(
-        singleRun
+      m.review
+        ? button(
+            h,
+            'Resume review',
+            M.SetView({ view: 'review' }),
+            FileDiff,
+            'brand'
+          )
+        : singleRun
           ? h.div
               .class('rw-live-pill rw-actions')
               .attr('role', 'status')
@@ -426,27 +578,22 @@ export function WorkspaceInspector(h: H, m: AppModel) {
                   'outline'
                 )
               )
-          : m.review
+          : !clipboard && (sample || m.preparingComparison || m.runs.length)
             ? button(
                 h,
-                'Resume review',
-                M.SetView({ view: 'review' }),
+                m.submittedComparison || m.preparingComparison
+                  ? 'Open comparison'
+                  : 'Reset sample',
+                m.submittedComparison || m.preparingComparison
+                  ? M.SetView({ view: 'arena' })
+                  : M.LoadDemoWorkspace(),
                 undefined,
                 'brand'
               )
-            : sample || m.preparingComparison || m.runs.length
-              ? button(
-                  h,
-                  m.submittedComparison || m.preparingComparison
-                    ? 'Open comparison'
-                    : 'Reset sample',
-                  m.submittedComparison || m.preparingComparison
-                    ? M.SetView({ view: 'arena' })
-                    : M.LoadDemoWorkspace(),
-                  undefined,
-                  'brand'
-                )
-              : [
+            : !clipboard &&
+              h.div
+                .class('rw-task-footer')
+                .children(
                   h.p
                     .attr('data-harness-note', armed ? 'true' : undefined)
                     .children(disclosure),
@@ -457,13 +604,22 @@ export function WorkspaceInspector(h: H, m: AppModel) {
                         h,
                         run.label,
                         run.message,
-                        undefined,
+                        Play,
                         'brand',
                         !canRun
                       ).attr(
                         'title',
                         modKey('Enter') + ' in Task instructions'
                       ),
+                      !armed &&
+                        button(
+                          h,
+                          'Preview',
+                          M.PreviewPrompt(),
+                          Eye,
+                          'outline',
+                          !canCopy
+                        ),
                       (m.single.rawMarkdown || m.single.streamStatus) &&
                         button(
                           h,
@@ -471,8 +627,7 @@ export function WorkspaceInspector(h: H, m: AppModel) {
                           M.OpenModal({ modal: 'answer' }),
                           Clock3
                         )
-                    ),
-                ]
-      )
+                    )
+                )
     );
 }

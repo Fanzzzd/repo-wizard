@@ -2,21 +2,27 @@ import { Mount } from 'effect/ui';
 import {
   ChevronDown,
   ChevronRight,
-  FileBraces,
-  FileCode,
-  FileText,
-  Folder,
-  FolderOpen,
+  ArrowDownAZ,
+  ArrowDownWideNarrow,
+  Check,
+  Plus,
+  Files,
+  ListFilter,
+  BookOpen,
   Network,
+  Activity,
   Search,
   X,
 } from 'lucide';
+import { fileIcon } from './FileIcon';
+import { splitter } from './Splitter';
+import { formatTokenCount as fmt } from '#lib/token_estimator';
 import { railHidden, filesButton } from './ChangeNavigator';
 import { getLanguageForFilePath } from '#lib/language_service';
 import { AttachMonacoEditor } from '#lib/monaco_mount';
 import type { FileNode } from '../../types';
 import { M, type AppModel, type H } from '../types';
-import { basename, relative } from '../state/domain';
+import { basename, relative, sumTokens } from '../state/domain';
 import { button, icon, iconButton, input } from './controls';
 
 const counts = new WeakMap<FileNode, number>();
@@ -49,8 +55,7 @@ export function Sidebar(h: H, m: AppModel) {
   }
   const fileRow = (path: string, depth: number, showPath = false) => {
     const name = basename(path),
-      chosen = selected.has(path),
-      lang = getLanguageForFilePath(path);
+      chosen = selected.has(path);
     return h.div
       .key(path)
       .class('rw-tree-row' + (m.activeFilePath === path ? ' active' : ''))
@@ -65,19 +70,7 @@ export function Sidebar(h: H, m: AppModel) {
           .attr('title', relative(m, path))
           .on('click', M.ReadFile({ path }))
           .children(
-            h.span
-              .attr('data-lang', lang ?? '')
-              .children(
-                icon(
-                  h,
-                  lang === 'json'
-                    ? FileBraces
-                    : lang && lang !== 'markdown'
-                      ? FileCode
-                      : FileText,
-                  14
-                )
-              ),
+            fileIcon(h, path),
             h.span
               .class('truncate')
               .children(showPath ? relative(m, path) : name)
@@ -136,7 +129,7 @@ export function Sidebar(h: H, m: AppModel) {
               .on('click', M.ToggleFolder({ path }))
               .children(
                 icon(h, open ? ChevronDown : ChevronRight, 11),
-                icon(h, open ? FolderOpen : Folder, 14),
+                fileIcon(h, path, open),
                 h.span.class('truncate').children(name)
               )
           ),
@@ -159,7 +152,8 @@ export function Sidebar(h: H, m: AppModel) {
     .attr('aria-label', 'Explorer')
     .children(
       h.div.class('rw-side-head').children(
-        h.strong('Files'),
+        icon(h, Files),
+        h.strong('Explorer'),
         h.span.class('grow'),
         h.button
           .attrs({
@@ -168,7 +162,7 @@ export function Sidebar(h: H, m: AppModel) {
           })
           .disabled(!selected.size)
           .on('click', M.ToggleSelectedOnly())
-          .children('Selected ' + selected.size)
+          .children(icon(h, ListFilter, 14), 'Selected ' + selected.size)
       ),
       h.div
         .class('rw-filter')
@@ -198,6 +192,8 @@ export function Sidebar(h: H, m: AppModel) {
                       : 'No files in this repository'
                 )
         ),
+      SelectedFiles(h, m),
+      !railHidden(m) && splitter(h, 'explorer'),
       h.div
         .class('rw-related')
         .children(
@@ -206,64 +202,160 @@ export function Sidebar(h: H, m: AppModel) {
             'Related files',
             M.SetDrawer({ drawer: 'related' }),
             Network
+          ),
+          button(h, 'Signals', M.SetView({ view: 'tarot' }), Activity)
+        )
+    );
+}
+
+function SelectedFiles(h: H, m: AppModel) {
+  const files = new Map(m.context.map(f => [f.path, f]));
+  const rows = m.selectedFilePaths
+    .map(path => {
+      const name = relative(m, path);
+      return { path, name, tokens: files.get(name)?.tokens };
+    })
+    .sort(
+      (a, b) =>
+        (m.tokenSort ? (b.tokens ?? 0) - (a.tokens ?? 0) : 0) ||
+        a.name.localeCompare(b.name)
+    );
+  return h.section
+    .class('rw-selection')
+    .attr('aria-label', 'Selected files')
+    .children(
+      splitter(h, 'selection'),
+      h.div
+        .class('rw-side-head')
+        .children(
+          h.strong('Selected files'),
+          h.span.class('rw-count').children(String(rows.length)),
+          h.span.class('grow'),
+          iconButton(
+            h,
+            m.tokenSort ? 'Sort by name' : 'Sort by token count',
+            M.SortContext(),
+            m.tokenSort ? ArrowDownAZ : ArrowDownWideNarrow
           )
+        ),
+      h.div.class('rw-picked thin-scrollbar').children(
+        !rows.length &&
+          h.p('Check files above to include them in your prompt.'),
+        rows.map(({ name, path, tokens }) =>
+          h.div
+            .key(path)
+            .class('rw-picked-row')
+            .children(
+              h.button
+                .class('rw-file')
+                .attrs({ title: name, 'aria-label': 'View ' + name })
+                .on('click', M.ReadFile({ path }))
+                .children(
+                  fileIcon(h, path),
+                  h.span.class('truncate grow').children(name),
+                  h.small(tokens === undefined ? '…' : fmt(tokens))
+                ),
+              iconButton(h, 'Remove ' + name, M.ToggleFile({ path }))
+            )
+        )
+      ),
+      h.div
+        .class('rw-total')
+        .children(
+          'Estimated tokens',
+          h.strong(m.contextPending ? 'Reading…' : '~' + fmt(sumTokens(m)))
         )
     );
 }
 export function FileViewer(h: H, m: AppModel) {
-  const path = m.activeFilePath!;
+  const path = m.activeFilePath;
+  const selected = !!path && m.selectedFilePaths.includes(path);
+  const language = path ? getLanguageForFilePath(path) : undefined;
   return h.div.class('rw-file-view').children(
     h.div
       .class('rw-file-toolbar')
       .children(
         railHidden(m) && filesButton(h, m.files.length),
-        button(h, 'Back to task', M.CloseFile()),
-        h.span
-          .class('truncate grow')
-          .attr('title', path)
-          .children(relative(m, path)),
-        button(
-          h,
-          m.selectedFilePaths.includes(path)
-            ? 'Remove from context'
-            : 'Add to context',
-          M.ToggleFile({ path }),
-          undefined,
-          'secondary'
-        ),
-        m.selectedFilePaths.includes(path) &&
-          button(
-            h,
-            m.skeletonFilePaths.includes(path)
-              ? 'Use full content'
-              : 'Use outline',
-            M.ToggleSkeleton({ path })
-          )
+        path
+          ? [
+              fileIcon(h, path),
+              h.strong
+                .class('truncate grow')
+                .attr('title', path)
+                .children(relative(m, path)),
+              button(
+                h,
+                selected ? 'In context' : 'Add to context',
+                M.ToggleFile({ path }),
+                selected ? Check : Plus,
+                'ghost',
+                false,
+                { pressed: selected }
+              ).attr(
+                'title',
+                selected ? 'Remove from context' : 'Add to context'
+              ),
+              iconButton(h, 'Close file', M.CloseFile()),
+            ]
+          : h.strong('File preview')
       ),
-    m.fileError
-      ? h.p
-          .attr('role', 'alert')
-          .children(m.fileError, button(h, 'Retry', M.ReadFile({ path })))
-      : m.fileLoading
-        ? h.div
-            .class('rw-viewer-loading')
-            .attrs({ role: 'status', 'aria-live': 'polite' })
-            .children('Loading ' + basename(path) + '…')
-        : m.media?.startsWith('image/')
-          ? h.img
-              .class('rw-media')
-              .attrs({ src: m.content, alt: basename(path) })
-          : m.media?.startsWith('video/')
-            ? h.video.class('rw-media').attrs({ src: m.content, controls: '' })
-            : m.media
-              ? h.p.class('p-6').children(m.content)
-              : h.div.class('rw-editor').onMount(
-                  AttachMonacoEditor({
-                    content: m.content,
-                    language: getLanguageForFilePath(path) ?? 'plaintext',
-                    dark: m.dark,
-                    readOnly: true,
-                  }).pipe(Mount.map(content => M.EditorChanged({ content })))
-                )
+    !path
+      ? h.div
+          .class('rw-empty')
+          .children(
+            icon(h, BookOpen, 30),
+            h.h2('Open a file to preview it'),
+            button(h, 'Find file', M.FindFile(), Search, 'outline')
+          )
+      : m.fileError
+        ? h.p
+            .attr('role', 'alert')
+            .children(m.fileError, button(h, 'Retry', M.ReadFile({ path })))
+        : m.fileLoading
+          ? h.div
+              .class('rw-viewer-loading')
+              .attrs({ role: 'status', 'aria-live': 'polite' })
+              .children('Loading ' + basename(path) + '…')
+          : m.media?.startsWith('image/')
+            ? h.img
+                .class('rw-media')
+                .attrs({ src: m.content, alt: basename(path) })
+            : m.media?.startsWith('video/')
+              ? h.video
+                  .class('rw-media')
+                  .attrs({ src: m.content, controls: '' })
+              : m.media
+                ? h.p.class('p-6').children(m.content)
+                : h.div
+                    .key('file-editor')
+                    .class('rw-editor')
+                    .onMount(
+                      AttachMonacoEditor({
+                        content: m.content,
+                        language: language ?? 'plaintext',
+                        dark: m.dark,
+                        readOnly: true,
+                      }).pipe(
+                        Mount.map(content => M.EditorChanged({ content }))
+                      )
+                    ),
+    path &&
+      !m.fileLoading &&
+      !m.fileError &&
+      h.div
+        .class('rw-status')
+        .children(
+          h.span(
+            m.media ||
+              ({ javascript: 'JavaScript', typescript: 'TypeScript' }[
+                language ?? ''
+              ] ??
+                language ??
+                'Plain text')
+          ),
+          !m.media && h.span(m.content.split('\n').length + ' lines'),
+          h.span.class('grow'),
+          h.span('Read only')
+        )
   );
 }

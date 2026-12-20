@@ -34,7 +34,8 @@ function canvas(h: H, m: AppModel) {
         .class('rw-task-stage')
         .children(
           !railHidden(m) && Sidebar(h, m),
-          m.activeFilePath ? FileViewer(h, m) : WorkspaceInspector(h, m)
+          FileViewer(h, m),
+          WorkspaceInspector(h, m)
         );
     case 'review':
       return DiffReviewView(h, m);

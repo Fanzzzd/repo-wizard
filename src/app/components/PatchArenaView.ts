@@ -1,5 +1,5 @@
 import { Mount } from 'effect/ui';
-import { isDemoPath } from '#lib/demo_sentinel';
+
 import { getLanguageForFilePath } from '#lib/language_service';
 import { AttachMonacoDiff, AttachMonacoEditor } from '#lib/monaco_mount';
 import {
@@ -24,6 +24,8 @@ import {
   fileCountLabel,
   filesButton,
 } from './ChangeNavigator';
+import { fileIcon } from './FileIcon';
+import { ArrowRight, ArrowLeft, Info, Activity } from 'lucide';
 import { button, picker } from './controls';
 
 type Source = ComparisonFile['sources'][number];
@@ -141,6 +143,7 @@ function sourceHeader(
   return h.div
     .class('rw-source')
     .attr('data-chosen', String(chosen))
+    .attr('data-slot', slot.id)
     .children(
       other && compactCode(m) && h.strong(index ? '+' : '−'),
       SourceMark(h, slot.id, chosen),
@@ -195,24 +198,27 @@ function code(h: H, m: AppModel, path: string, left: Source, right?: Source) {
     'content' in s.operation ? s.operation.content : '';
   const label = (s: Source) => s.slot.id + ' · ' + s.slot.name + ' · ' + path;
   if (right && !summary(left) && !summary(right))
-    return h.div.class('rw-code').onMount(
-      AttachMonacoDiff({
-        purpose: 'compare',
-        documentKey: JSON.stringify([
-          m.submittedComparison!.generation,
-          path,
-          left.slot.id,
-          right.slot.id,
-        ]),
-        originalAriaLabel: label(left),
-        modifiedAriaLabel: label(right),
-        original: text(left),
-        modified: text(right),
-        language,
-        dark: m.dark,
-        renderSideBySide: !compactCode(m),
-      })
-    );
+    return h.div
+      .key('diff-editor')
+      .class('rw-code')
+      .onMount(
+        AttachMonacoDiff({
+          purpose: 'compare',
+          documentKey: JSON.stringify([
+            m.submittedComparison!.generation,
+            path,
+            left.slot.id,
+            right.slot.id,
+          ]),
+          originalAriaLabel: label(left),
+          modifiedAriaLabel: label(right),
+          original: text(left),
+          modified: text(right),
+          language,
+          dark: m.dark,
+          renderSideBySide: !compactCode(m),
+        })
+      );
   const pane = (s: Source) =>
     summary(s)
       ? h.pre.class('rw-operation').children(summary(s)!)
@@ -235,8 +241,18 @@ export function PatchArenaView(h: H, m: AppModel) {
   const result = m.submittedComparison,
     files = comparisonFiles(m),
     f = files.find(f => f.path === m.arenaComparePath) ?? files[0];
-  const edit = button(h, 'Edit task', M.SetView({ view: 'workspace' })),
-    details = button(h, 'Run details', M.SetDrawer({ drawer: 'run' }));
+  const edit = button(
+      h,
+      'Edit task',
+      M.SetView({ view: 'workspace' }),
+      ArrowLeft
+    ),
+    details = button(
+      h,
+      'Run details',
+      M.SetDrawer({ drawer: 'run' }),
+      Activity
+    );
   if (m.preparingComparison)
     return h.div
       .class('rw-empty')
@@ -265,17 +281,18 @@ export function PatchArenaView(h: H, m: AppModel) {
     n = files.length,
     coverage = result.slots.filter(c => c.analysis?.operations.length).length;
   const warnings = result.slots.flatMap(issues),
-    hidden = railHidden(m),
-    sample = isDemoPath(m.rootPath);
+    hidden = railHidden(m);
   const outside =
     f.winner && f.winner !== left.slot.id && f.winner !== right?.slot.id;
-  return h.section.class('rw-changes rw-comparison').children(
-    !hidden && ChangeNavigator(h, m, files),
-    h.div.class('rw-sheet').children(
-      h.div
-        .class('rw-path')
-        .children(
+  return h.section
+    .key('comparison')
+    .class('rw-changes rw-comparison')
+    .children(
+      !hidden && ChangeNavigator(h, m, files),
+      h.div.class('rw-sheet').children(
+        h.div.class('rw-path').children(
           hidden && filesButton(h, n),
+          !compactCode(m) && fileIcon(h, f.path),
           h.strong
             .class('truncate grow')
             .attr('title', f.path)
@@ -286,81 +303,83 @@ export function PatchArenaView(h: H, m: AppModel) {
               groupLabels[f.kind],
               outside ? ' · Using ' + f.winner : ''
             ),
-          sample && h.span.class('rw-sample').children('Sample'),
-          button(h, 'Details', M.SetDrawer({ drawer: 'file' })),
+
+          button(h, 'Details', M.SetDrawer({ drawer: 'file' }), Info),
           m.paneWidth && m.paneWidth < 600 ? null : details
         ),
-      coverage < result.slots.length &&
-        h.div.class('rw-warning').children(
-          coverage +
-            ' of ' +
-            result.slots.length +
-            ' agents returned changes. ',
-          result.slots
-            .filter(c => c.error)
-            .map(c => h.p(c.id + ' failed · ' + c.error))
-        ),
-      !!warnings.length &&
-        button(
-          h,
-          warnings.length +
-            ' warning' +
-            (warnings.length === 1 ? '' : 's') +
-            ' · Inspect responses',
-          M.SetDrawer({ drawer: 'run' })
-        ),
-      f.kind === 'normalized' &&
-        h.p
-          .class('rw-warning')
-          .children('Formatting or comments may differ. Choose a version.'),
-      h.div
-        .class('rw-sources')
-        .children(
-          sourceHeader(h, m, f, left, right, 0),
-          right && sourceHeader(h, m, f, right, left, 1)
-        ),
-      code(h, m, f.path, left, right)
-    ),
-    h.footer
-      .class('rw-change-footer')
-      .children(
-        !hidden && h.div.class('rw-rail-actions').children(edit),
+        coverage < result.slots.length &&
+          h.div.class('rw-warning').children(
+            coverage +
+              ' of ' +
+              result.slots.length +
+              ' agents returned changes. ',
+            result.slots
+              .filter(c => c.error)
+              .map(c => h.p(c.id + ' failed · ' + c.error))
+          ),
+        !!warnings.length &&
+          button(
+            h,
+            warnings.length +
+              ' warning' +
+              (warnings.length === 1 ? '' : 's') +
+              ' · Inspect responses',
+            M.SetDrawer({ drawer: 'run' })
+          ),
+        f.kind === 'normalized' &&
+          h.p
+            .class('rw-warning')
+            .children('Formatting or comments may differ. Choose a version.'),
         h.div
-          .class('rw-decision')
+          .class('rw-sources')
           .children(
-            hidden && edit,
-            h.span
-              .attr('role', 'status')
-              .children(
-                chosen + ' of ' + n + ' chosen',
-                h.span
-                  .class('sr-only')
-                  .children(
-                    f.winner
-                      ? '. Using ' + f.winner + ' for ' + f.path
-                      : '. ' + f.path + ' unchosen'
-                  )
-              ),
-            h.span
-              .class('rw-checks')
-              .children(chosen ? 'No checks run' : 'Choose at least one file'),
-            m.review
-              ? button(
-                  h,
-                  'Resume review',
-                  M.SetView({ view: 'review' }),
-                  undefined,
-                  'brand'
+            sourceHeader(h, m, f, left, right, 0),
+            right && sourceHeader(h, m, f, right, left, 1)
+          ),
+        code(h, m, f.path, left, right)
+      ),
+      h.footer.class('rw-change-footer').children(
+        !hidden && h.div.class('rw-rail-actions').children(edit),
+        h.div.class('rw-decision').children(
+          hidden && edit,
+          !hidden &&
+            h.progress.attrs({
+              max: String(n),
+              value: String(chosen),
+              'aria-label': 'Files chosen',
+            }),
+          h.span
+            .attr('role', 'status')
+            .children(
+              chosen + ' of ' + n + ' chosen',
+              h.span
+                .class('sr-only')
+                .children(
+                  f.winner
+                    ? '. Using ' + f.winner + ' for ' + f.path
+                    : '. ' + f.path + ' unchosen'
                 )
-              : button(
-                  h,
-                  chosen ? 'Review ' + fileCountLabel(chosen) : 'Review files',
-                  M.StartReviewFromOps(),
-                  undefined,
-                  'brand',
-                  !chosen || m.reviewBusy
-                )
-          )
+            ),
+          h.span
+            .class('rw-checks')
+            .children(chosen ? 'No checks run' : 'Choose at least one file'),
+          m.review
+            ? button(
+                h,
+                'Resume review',
+                M.SetView({ view: 'review' }),
+                undefined,
+                'brand'
+              )
+            : button(
+                h,
+                chosen ? 'Review ' + fileCountLabel(chosen) : 'Review files',
+                M.StartReviewFromOps(),
+                ArrowRight,
+                'brand',
+                !chosen || m.reviewBusy
+              )
+        )
       )
-  );
+    );
 }

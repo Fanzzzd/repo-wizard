@@ -12,19 +12,27 @@ export function Launchpad(h: H, m: AppModel) {
   return h.div.class('rw-start').children(
     h.div.class('rw-start-inner').children(
       h.section().children(
-        h.h1('Compare changes by file.'),
+        h.img
+          .class('rw-launch-icon')
+          .attrs({ src: '/wand.svg', alt: '', width: '84', height: '84' }),
+        h.h1('Repo Wizard'),
         h.p(
-          'Give two agents the same task. Keep the implementation from one and the tests from the other.'
+          'Choose files, compose a prompt and review the reply. Or compare patches from several coding agents.'
         ),
         h.div
           .class('rw-actions')
           .children(
+            !desktop &&
+              h.a
+                .class('rw-sample-link')
+                .attr('href', '?demo=1')
+                .children('Open sample workspace'),
             button(
               h,
               desktop ? 'Open repository' : 'Try sample comparison',
               open,
               desktop ? FolderOpen : undefined,
-              'brand',
+              desktop ? 'brand' : 'outline',
               m.loading
             ),
             desktop &&
@@ -37,7 +45,11 @@ export function Launchpad(h: H, m: AppModel) {
                 m.loading
               )
           ),
-        !desktop && h.small('Runs in memory. No provider needed.'),
+        h.small(
+          desktop
+            ? 'Open a folder to begin. No agent required.'
+            : 'Runs in memory. No provider needed.'
+        ),
         m.loading &&
           h.p
             .attr('role', 'status')

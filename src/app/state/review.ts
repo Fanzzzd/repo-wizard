@@ -77,7 +77,11 @@ export const StartReviewFromMarkdown = Command.make(
   { args: { rootPath, markdown: S.String, sourceModel: S.String } },
   ({ rootPath, markdown, sourceModel }) =>
     task('review', async () => {
-      if (isDemoPath(rootPath) || !api.hasTauriIpc())
+      if (isDemoPath(rootPath)) {
+        const { sampleResponse } = await import('#lib/demo_workspace');
+        return stage(rootPath, sampleResponse(markdown, sourceModel));
+      }
+      if (!api.hasTauriIpc())
         throw Error(
           'Open Repo Wizard on desktop to parse and stage patches against local files.'
         );

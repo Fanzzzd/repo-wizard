@@ -21,6 +21,7 @@ import {
   getOperationTargetPath,
   validateReviewItems,
   initialModel,
+  starterRules,
   listFiles,
   mergedOperations,
   relative,
@@ -185,11 +186,13 @@ function update(t: Transition, msg: AppMessage, confirmed = false): void {
       'InstallCli',
       'CheckCli',
       'NewWindow',
-      'StartReviewFromMarkdown',
+      'CloseWindow',
     ].includes(msg._tag)
   )
     return warn('Sample runs in memory.');
   function modePatch(mode: AppModel['composerMode']) {
+    if (m.taskMode === 'clipboard')
+      return { composerMode: mode, taskMode: 'clipboard' as const };
     const edit = m.taskMode === 'ask' ? m.lastEditTaskMode : m.taskMode;
     return {
       composerMode: mode,
@@ -278,6 +281,12 @@ function update(t: Transition, msg: AppMessage, confirmed = false): void {
         paneWidth: m.paneWidth,
         ...prefs,
         ...msg.patch,
+        metaPrompts: [
+          ...prefs.metaPrompts,
+          ...starterRules.filter(
+            rule => !prefs.metaPrompts.some(p => p.id === rule.id)
+          ),
+        ],
         savedTheme: msg.patch.theme === undefined ? null : prefs.theme,
         savedDark: msg.patch.dark === undefined ? null : prefs.dark,
         submittedComparison: submitted
@@ -357,7 +366,7 @@ function update(t: Transition, msg: AppMessage, confirmed = false): void {
           paneWidth: m.paneWidth,
           ...preferences(m),
           ...msg.project,
-          taskMode: msg.project.composerMode === 'qa' ? 'ask' : 'compare',
+          taskMode: 'clipboard',
           serial,
           log: m.log,
           rootPath: msg.rootPath,
@@ -390,6 +399,15 @@ function update(t: Transition, msg: AppMessage, confirmed = false): void {
         const allowed = new Set(files);
         const kept = t.model.selectedFilePaths.filter(p => allowed.has(p));
         select(kept, t.model.skeletonFilePaths, true);
+      }
+      if (msg.project) {
+        const path =
+          t.model.selectedFilePaths[0] ??
+          files.find(f => /^readme\.md$/i.test(relative(t.model, f))) ??
+          files.find(f =>
+            /^src\/(main|index|lib|app)\.\w+$/i.test(relative(t.model, f))
+          );
+        if (path) send(M.ReadFile({ path }));
       }
       if (m.activeFilePath && !msg.project) {
         if (valid.has(m.activeFilePath)) {
@@ -467,10 +485,10 @@ function update(t: Transition, msg: AppMessage, confirmed = false): void {
         instructions: msg.instructions,
         ...modePatch(msg.mode),
         view: 'workspace',
-        activeFilePath: null,
         panel: 'compose',
       });
       send(M.AddContext({ paths: [msg.path], skeleton: false }));
+      if (m.files.includes(msg.path)) send(M.ReadFile({ path: msg.path }));
       notice('File added to your task');
       sound('summon');
       break;
@@ -518,6 +536,9 @@ function update(t: Transition, msg: AppMessage, confirmed = false): void {
         fileLoading: false,
         fileVersion: serial,
       });
+      break;
+    case 'SortContext':
+      patch({ tokenSort: !m.tokenSort });
       break;
     case 'ToggleFolder':
       patch({ expanded: toggle(m.expanded, msg.path) });
@@ -647,9 +668,7 @@ function update(t: Transition, msg: AppMessage, confirmed = false): void {
         menu: null,
         modal: null,
         drawer: null,
-        ...(msg.view === 'workspace'
-          ? { activeFilePath: null, panel: 'compose' as const }
-          : {}),
+        ...(msg.view === 'workspace' ? { panel: 'compose' as const } : {}),
       });
       break;
     case 'OpenModal':
@@ -659,6 +678,7 @@ function update(t: Transition, msg: AppMessage, confirmed = false): void {
         menu: null,
         paletteIndex: 0,
         paletteQuery: '',
+        diskMatches: [],
       });
       if (msg.modal === 'settings')
         patch({
@@ -710,11 +730,36 @@ function update(t: Transition, msg: AppMessage, confirmed = false): void {
       }
       break;
     }
+    case 'FilesFound':
+      if (
+        m.modal === 'palette' &&
+        msg.rootPath === rootPath &&
+        msg.query === m.paletteQuery
+      )
+        patch({ diskMatches: msg.results });
+      break;
     case 'SetField':
       patch({
         [msg.field]: msg.value,
-        ...(msg.field === 'paletteQuery' ? { paletteIndex: 0 } : {}),
+        ...(msg.field === 'paletteQuery'
+          ? { paletteIndex: 0, diskMatches: [] }
+          : {}),
       });
+      if (
+        msg.field === 'paletteQuery' &&
+        m.modal === 'palette' &&
+        rootPath &&
+        !isDemoPath(rootPath) &&
+        msg.value.startsWith('/') &&
+        msg.value.slice(1).trim().length >= 2
+      )
+        issue(
+          cmd.SearchFiles.make({
+            rootPath,
+            query: msg.value,
+            settings: ignore(m),
+          })
+        );
       break;
     case 'SetTheme':
       patch({ theme: msg.theme, savedTheme: null });
@@ -757,9 +802,16 @@ function update(t: Transition, msg: AppMessage, confirmed = false): void {
       break;
     case 'SetTaskMode':
       patch({
-        ...modePatch(msg.mode === 'ask' ? 'qa' : 'edit'),
+        composerMode:
+          msg.mode === 'ask'
+            ? 'qa'
+            : msg.mode === 'clipboard'
+              ? m.composerMode
+              : 'edit',
         taskMode: msg.mode,
-        ...(msg.mode === 'ask' ? {} : { lastEditTaskMode: msg.mode }),
+        ...(msg.mode === 'ask' || msg.mode === 'clipboard'
+          ? {}
+          : { lastEditTaskMode: msg.mode }),
       });
       break;
     case 'SetMode':
@@ -774,7 +826,6 @@ function update(t: Transition, msg: AppMessage, confirmed = false): void {
           menu: null,
           instructions: spell.instructions,
           ...modePatch(spell.mode),
-          activeFilePath: null,
           editFormat: spell.recommendedFormat,
         });
         sound('summon');
@@ -782,22 +833,79 @@ function update(t: Transition, msg: AppMessage, confirmed = false): void {
       }
       break;
     }
-    case 'RestoreHistory':
-      patch({
-        view: 'workspace',
-        activeFilePath: null,
-        ...modePatch(m.composerMode),
-        instructions:
-          m.promptHistory.find(h => h.id === msg.id)?.instructions ?? '',
-        panel: 'compose',
-      });
+    case 'RestoreHistory': {
+      const entry = m.promptHistory.find(h => h.id === msg.id);
+      if (entry)
+        patch({
+          view: 'workspace',
+          ...modePatch(entry.mode ?? m.composerMode),
+          editFormat: entry.format ?? m.editFormat,
+          instructions: entry.instructions,
+          panel: 'compose',
+        });
       break;
+    }
     case 'ClearHistory':
       patch({ promptHistory: [] });
       break;
     case 'ToggleMeta':
       patch({ enabledMetaPromptIds: toggle(m.enabledMetaPromptIds, msg.id) });
       break;
+    case 'EditMeta': {
+      const { id, field, value } = msg;
+      patch({
+        metaPrompts: m.metaPrompts.map(p => {
+          if (p.id !== id) return p;
+          if (
+            field === 'mode' &&
+            (value === 'universal' || value === 'edit' || value === 'qa')
+          )
+            return { ...p, mode: value };
+          if (field === 'name' || field === 'content')
+            return { ...p, [field]: value };
+          const tree = p.fileTreeConfig,
+            git = p.gitDiffConfig;
+          if (tree) {
+            if (field === 'scope' && (value === 'selected' || value === 'all'))
+              return { ...p, fileTreeConfig: { ...tree, scope: value } };
+            if (field === 'ignorePatterns')
+              return {
+                ...p,
+                fileTreeConfig: { ...tree, ignorePatterns: value },
+              };
+            if (field === 'maxFilesPerDirectory')
+              return {
+                ...p,
+                fileTreeConfig: {
+                  ...tree,
+                  maxFilesPerDirectory:
+                    Number.isSafeInteger(+value) && +value > 0 ? +value : null,
+                },
+              };
+          }
+          if (git) {
+            if (
+              field === 'gitType' &&
+              (value === 'staged' || value === 'unstaged' || value === 'commit')
+            )
+              return {
+                ...p,
+                name:
+                  value === 'commit'
+                    ? 'Commit diff'
+                    : value === 'staged'
+                      ? 'Staged changes'
+                      : 'Unstaged changes',
+                gitDiffConfig: { ...git, type: value, hash: null },
+              };
+            if (field === 'hash')
+              return { ...p, gitDiffConfig: { ...git, hash: value } };
+          }
+          return p;
+        }),
+      });
+      break;
+    }
     case 'RemoveMeta':
       patch({
         metaPrompts: m.metaPrompts.filter(p => p.id !== msg.id),
@@ -890,6 +998,12 @@ function update(t: Transition, msg: AppMessage, confirmed = false): void {
       break;
     case 'CliResult':
       patch({ cliStatus: msg.status });
+      break;
+    case 'CloseWindow':
+      if (!rootPath || m.loading || !isIdle(m) || session || m.terminalBusy)
+        return warn('Finish the current task or review before closing.');
+      patch({ menu: null });
+      issue(cmd.CloseWindow.make({ rootPath, data: projectData(m) }));
       break;
     case 'NewWindow':
       issue(cmd.NewWindow.make());
@@ -1050,7 +1164,6 @@ function update(t: Transition, msg: AppMessage, confirmed = false): void {
         reviewBusy: false,
         view: resume ? 'arena' : 'workspace',
         legacy: '',
-        activeFilePath: null,
         pendingVerification: null,
         drawer: null,
         confirmation: null,

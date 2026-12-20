@@ -46,10 +46,10 @@ export function monacoTheme(
   dark: boolean
 ): editor.IStandaloneThemeData {
   const paper = dark ? '#171a1e' : '#ffffff',
-    ink = dark ? '#f1f2ef' : '#191c20';
+    ink = dark ? '#f1f2ef' : '#24243c';
   const muted = dark ? '#b3bbc5' : '#565d64',
-    keyword = dark ? '#ffc3a3' : '#7e381e',
-    string = dark ? '#a8d9f2' : '#17536c';
+    keyword = dark ? '#d7a2ff' : '#9632ae',
+    string = dark ? '#96dfcb' : '#067360';
   const selection = dark ? '#a5bfff' : '#184abd';
   const compare = dark ? ['#3a321d', '#534220'] : ['#fff3c9', '#ffdf7a'];
   const add = dark ? ['#193628', '#214833'] : ['#e5f5ec', '#c7ead6'];
@@ -63,10 +63,13 @@ export function monacoTheme(
       { token: '', foreground: ink.slice(1), background: paper.slice(1) },
       { token: 'comment', foreground: muted.slice(1), fontStyle: '' },
       { token: 'keyword', foreground: keyword.slice(1) },
-      ...['string', 'number', 'type'].map(token => ({
-        token,
-        foreground: string.slice(1),
-      })),
+      { token: 'string', foreground: string.slice(1) },
+      { token: 'number', foreground: dark ? 'ffbb85' : 'ad490a' },
+      { token: 'type', foreground: dark ? '86cfff' : '0656bf' },
+      { token: 'type.identifier', foreground: dark ? '86cfff' : '0656bf' },
+      { token: 'delimiter', foreground: dark ? 'c9cbe2' : '54526c' },
+      { token: 'identifier', foreground: dark ? 'bed4ff' : '253d72' },
+      { token: 'variable', foreground: dark ? 'bed4ff' : '253d72' },
     ],
     colors: {
       'editor.background': paper,
@@ -74,7 +77,9 @@ export function monacoTheme(
       ...Object.fromEntries(
         [1, 2, 3, 4, 5, 6].map(i => [
           'editorBracketHighlight.foreground' + i,
-          ink,
+          (dark
+            ? ['#c7b3ff', '#8fd8ff', '#ffbe95']
+            : ['#7342b4', '#167595', '#a64624'])[(i - 1) % 3],
         ])
       ),
       'editorGutter.background': paper,
@@ -199,6 +204,13 @@ function createViewer(
   const instance = api.editor.create(node, {
     ...editorOptions,
     theme: setTheme(api, 'viewer', initial.dark),
+    folding: true,
+    lineNumbersMinChars: 3,
+    lineDecorationsWidth: 10,
+    wordWrap: 'on',
+    guides: { indentation: true },
+    renderLineHighlight: 'line',
+    bracketPairColorization: { enabled: true },
     value: initial.content,
     language: initial.language || 'plaintext',
     readOnly: initial.readOnly,

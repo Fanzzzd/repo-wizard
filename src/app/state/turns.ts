@@ -141,8 +141,8 @@ export function updateTurn(t: Transition, msg: AppMessage, confirmed = false) {
       const first = msg.agents.find(isNativeFastAgent);
       const selectedAgentId = m.selectedAgentId || first?.id || '';
       patch({ agents: msg.agents, discovering: false, selectedAgentId });
-      if (first && selectedAgentId === first.id && !getProbe(m, first.id))
-        send(M.ProbeAcp({ id: first.id }));
+      // Discovering executables must not launch them when opening a folder.
+      // An explicit probe or provider selection starts the ACP handshake.
       break;
     }
     case 'ProbeAcp': {
@@ -317,6 +317,8 @@ export function updateTurn(t: Transition, msg: AppMessage, confirmed = false) {
           promptHistory: [
             {
               timestamp: msg.time,
+              mode: m.composerMode,
+              format: m.editFormat,
               id: String(msg.time),
               instructions: m.instructions,
             },

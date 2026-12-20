@@ -28,7 +28,7 @@ import {
   Trash2,
   X,
 } from 'lucide';
-import { formatTokenCount as fmt } from '#lib/token_estimator';
+import { estimateTokens, formatTokenCount as fmt } from '#lib/token_estimator';
 import {
   M,
   type H,
@@ -66,7 +66,7 @@ function providers(h: H, m: AppModel) {
       .children(
         icon(h, ShieldCheck, 17),
         h.span(
-          'Use trusted local executables. ACP file writes and terminal access are disabled. Providers may charge for runs.'
+          'Probing starts a local executable. Use trusted agents only. ACP write and terminal requests are disabled. Providers can receive code and charge for runs.'
         )
       ),
     h.div
@@ -183,8 +183,8 @@ function settings(h: H, m: AppModel) {
               constellation: 'Dependency map',
             }[m.view] +
             ' · ' +
-            m.selectedFilePaths.length +
-            ' files · ' +
+            fileCountLabel(m.selectedFilePaths.length) +
+            ' · ' +
             fmt(sumTokens(m)) +
             ' tokens · ' +
             m.runs.length +
@@ -281,7 +281,7 @@ function deps(h: H, m: AppModel) {
                   f.reason +
                     ' · ' +
                     f.hopDistance +
-                    ' hops · ' +
+                    (f.hopDistance === 1 ? ' hop · ' : ' hops · ') +
                     fmt(f.estimatedTokens) +
                     ' → ' +
                     fmt(f.skeletonTokens)
@@ -307,16 +307,120 @@ function meta(h: H, m: AppModel) {
   return h.div.class('rw-stack').children(
     m.metaPrompts.map(p =>
       h.div
-        .class('rw-line')
+        .key(p.id)
+        .class('rw-meta-row')
         .children(
-          toggleButton(
-            h,
-            p.name,
-            M.ToggleMeta({ id: p.id }),
-            m.enabledMetaPromptIds.includes(p.id),
-            BookOpen
-          ),
-          iconButton(h, 'Remove ' + p.name, M.RemoveMeta({ id: p.id }), Trash2)
+          h.div
+            .class('rw-line')
+            .children(
+              toggleButton(
+                h,
+                p.name || 'Untitled',
+                M.ToggleMeta({ id: p.id }),
+                m.enabledMetaPromptIds.includes(p.id),
+                BookOpen
+              ),
+              iconButton(
+                h,
+                'Remove ' + p.name,
+                M.RemoveMeta({ id: p.id }),
+                Trash2
+              )
+            ),
+          h.details(
+            h.summary('Configure ' + p.name),
+            h.div.class('rw-stack').children(
+              picker(
+                h,
+                'Applies to',
+                p.mode,
+                [
+                  { id: 'universal', name: 'All prompts' },
+                  { id: 'edit', name: 'Edit only' },
+                  { id: 'qa', name: 'Q&A only' },
+                ],
+                value => M.EditMeta({ id: p.id, field: 'mode', value })
+              ),
+              p.promptType === 'meta' && [
+                h.input
+                  .class('rw-field')
+                  .attr('aria-label', 'Name')
+                  .value(p.name)
+                  .on('input', ({ value }) =>
+                    M.EditMeta({ id: p.id, field: 'name', value })
+                  ),
+                h.textarea
+                  .class('rw-field')
+                  .attrs({ rows: '4', 'aria-label': 'Instructions' })
+                  .value(p.content)
+                  .on('input', ({ value }) =>
+                    M.EditMeta({ id: p.id, field: 'content', value })
+                  ),
+              ],
+              p.fileTreeConfig && [
+                picker(
+                  h,
+                  'Scope',
+                  p.fileTreeConfig.scope,
+                  [
+                    { id: 'all', name: 'All files' },
+                    { id: 'selected', name: 'Selected files' },
+                  ],
+                  value => M.EditMeta({ id: p.id, field: 'scope', value })
+                ),
+                h.label(
+                  'Max files per directory',
+                  h.input
+                    .class('rw-field')
+                    .attrs({
+                      type: 'number',
+                      min: '1',
+                      placeholder: 'No limit',
+                    })
+                    .value(String(p.fileTreeConfig.maxFilesPerDirectory ?? ''))
+                    .on('input', ({ value }) =>
+                      M.EditMeta({
+                        id: p.id,
+                        field: 'maxFilesPerDirectory',
+                        value,
+                      })
+                    )
+                ),
+                h.label(
+                  'Exclude patterns',
+                  h.input
+                    .class('rw-field')
+                    .attr('placeholder', '*.log, dist')
+                    .value(p.fileTreeConfig.ignorePatterns)
+                    .on('input', ({ value }) =>
+                      M.EditMeta({ id: p.id, field: 'ignorePatterns', value })
+                    )
+                ),
+              ],
+              p.gitDiffConfig && [
+                picker(
+                  h,
+                  'Git diff',
+                  p.gitDiffConfig.type,
+                  ['unstaged', 'staged', 'commit'].map(id => ({
+                    id,
+                    name: id,
+                  })),
+                  value => M.EditMeta({ id: p.id, field: 'gitType', value })
+                ),
+                p.gitDiffConfig.type === 'commit' &&
+                  h.input
+                    .class('rw-field')
+                    .attr('placeholder', 'Commit hash')
+                    .value(p.gitDiffConfig.hash ?? '')
+                    .on('input', ({ value }) =>
+                      M.EditMeta({ id: p.id, field: 'hash', value })
+                    ),
+              ],
+              p.terminalCommandConfig &&
+                h.p('Captured output · ' + p.terminalCommandConfig.command)
+            )
+          )
         )
     ),
     h.strong('Dynamic context'),
@@ -431,11 +535,13 @@ function stepStates(p: HarnessProgress, live: boolean): StepState[] {
 }
 function harnessRail(h: H, p: HarnessProgress, live: boolean) {
   const states = stepStates(p, live);
-  const filesMetric = p.files
-    ? p.skeletonFiles
-      ? `${p.files} files (${p.skeletonFiles} outlines)`
-      : `${p.files} files`
-    : 'Packing…';
+  const filesMetric =
+    !p.files && p.stage === 'pack'
+      ? 'Packing…'
+      : fileCountLabel(p.files) +
+        (p.skeletonFiles
+          ? ` (${p.skeletonFiles} ${p.skeletonFiles === 1 ? 'outline' : 'outlines'})`
+          : '');
   return h.div
     .class('rw-harness')
     .attrs({ role: 'region', 'aria-live': 'polite' })
@@ -613,7 +719,7 @@ function recordsView(h: H, m: AppModel) {
 const titles = {
   acp: 'Agent setup',
   settings: 'Settings',
-  meta: 'Prompt rules',
+  meta: 'Manage meta prompts',
   deps: 'Dependencies',
   terminal: 'Terminal',
   answer: 'Agent response',
@@ -794,7 +900,27 @@ export function Modals(h: H, m: AppModel) {
             ? deps(h, m)
             : kind === 'terminal'
               ? terminal(h, m)
-              : h.pre.class('rw-output').children(m.preview);
+              : h.div
+                  .class('rw-stack')
+                  .children(
+                    h.pre.class('rw-output').children(m.preview),
+                    h.div
+                      .class('rw-line')
+                      .children(
+                        h.small(
+                          '~' +
+                            fmt(estimateTokens(m.preview)) +
+                            ' tokens including rules'
+                        ),
+                        button(
+                          h,
+                          'Copy preview',
+                          M.CopyText({ text: m.preview }),
+                          Clipboard,
+                          'brand'
+                        )
+                      )
+                  );
   return h.div.class('contents').children(
     confirmationDialog(h, m),
     ChangeDetails(h, m),

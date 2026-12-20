@@ -401,3 +401,213 @@
     height: calc(100vh - 104px);
   }
 }
+.rw-change-nav {
+  padding-inline: 8px;
+}
+.rw-change-nav h2 {
+  padding-inline: 8px;
+}
+.rw-change-row {
+  border-radius: 8px;
+  height: 54px;
+  padding-inline: 8px;
+}
+.rw-change-row[aria-current] {
+  box-shadow: none;
+}
+.rw-change-row[aria-current] strong {
+  color: var(--brand);
+}
+.rw-change-list {
+  flex: 1;
+  padding-top: 6px;
+}
+.rw-change-list summary {
+  font-size: 12px;
+  padding: 8px;
+}
+.rw-filename strong {
+  font-size: 13px;
+}
+.rw-change-row.rw-review-file {
+  gap: 6px;
+}
+.rw-review-file .rw-file-status {
+  border-radius: 12px;
+  font-size: 11px;
+  padding: 1px 6px;
+  background: var(--card);
+  color: var(--text-secondary);
+}
+.rw-review-file [data-status='applied'] {
+  background: var(--add-line);
+  color: var(--success);
+}
+.rw-brief,
+.rw-batch {
+  margin: 12px 4px 16px;
+  padding: 14px;
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  box-shadow: var(--surface-shadow);
+  font-size: 13px;
+  overflow: auto;
+  max-height: 34%;
+}
+.rw-brief strong {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+.rw-brief svg {
+  color: var(--brand);
+}
+.rw-brief p {
+  color: var(--text-secondary);
+  margin-top: 6px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+.rw-batch {
+  display: grid;
+  gap: 12px;
+}
+.rw-batch > button {
+  font-size: 13px;
+  color: var(--brand);
+}
+.rw-changes progress {
+  appearance: none;
+  height: 5px;
+  border: 0;
+  width: 100%;
+  border-radius: 4px;
+  overflow: hidden;
+  background: var(--accent);
+  accent-color: var(--brand);
+}
+.rw-changes progress::-webkit-progress-bar {
+  background: var(--accent);
+}
+.rw-changes progress::-webkit-progress-value {
+  background: var(--brand);
+  border-radius: 4px;
+}
+.rw-decision progress {
+  width: 90px;
+}
+.rw-checks,
+.rw-decision [role='status'] {
+  font-size: 13px;
+}
+.rw-source-mark,
+.rw-source {
+  --source: var(--brand);
+}
+[data-slot='B'] {
+  --source: #067e74;
+}
+[data-slot='C'] {
+  --source: #b54c16;
+}
+[data-slot='D'] {
+  --source: #2860b6;
+}
+.dark [data-slot='B'] {
+  --source: #86e2d6;
+}
+.dark [data-slot='C'] {
+  --source: #ffbe90;
+}
+.dark [data-slot='D'] {
+  --source: #91beff;
+}
+.rw-source-mark {
+  border-radius: 6px;
+  font-family: var(--font-sans);
+  font-weight: 650;
+  color: var(--source);
+  background: color-mix(in srgb, var(--source) 7%, var(--card));
+  border-color: color-mix(in srgb, var(--source) 22%, var(--card));
+}
+.rw-source-mark[data-chosen='true'] {
+  background: var(--source);
+  border-color: var(--source);
+}
+.rw-source {
+  background: var(--card);
+  font-size: 13px;
+}
+.rw-source[data-slot] {
+  background: color-mix(in srgb, var(--source) 6%, var(--card));
+}
+.rw-source[data-chosen='true'] {
+  background: color-mix(in srgb, var(--source) 11%, var(--card));
+  box-shadow: inset 0 2px var(--source);
+}
+.rw-source button[aria-pressed='true'] {
+  background: var(--source);
+  color: var(--brand-foreground);
+  border-color: transparent;
+}
+.rw-source button {
+  font-size: 13px;
+  padding-inline: 12px;
+  --control-size: 30px;
+}
+.rw-path button,
+.rw-path span {
+  font-size: 13px;
+}
+.rw-review .rw-source:first-child {
+  background: var(--muted);
+}
+.rw-review .rw-source:last-child {
+  background: var(--tint);
+}
+.rw-change-footer {
+  background: var(--card);
+}
+.rw-kind {
+  font-weight: 500;
+}
+@media (max-width: 519px) {
+  .rw-path svg,
+  .rw-source > svg {
+    display: none;
+  }
+  .rw-path button {
+    font-size: 12px;
+    padding-inline: 5px;
+  }
+}
+
+.rw-related-path,
+.rw-neighbors .rw-file {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.rw-related-path {
+  padding: 10px 12px;
+  background: var(--tint);
+  border-radius: 8px;
+  font-family: var(--font-mono);
+  font-size: 13px;
+}
+.rw-neighbors > strong {
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+.rw-neighbors .rw-line {
+  padding: 4px 4px 4px 8px;
+  border-radius: 6px;
+}
+.rw-neighbors .rw-line:hover {
+  background: var(--background);
+}
+.rw-neighbors button[aria-pressed='true'] {
+  color: var(--brand);
+}

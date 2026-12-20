@@ -5,6 +5,7 @@ export const SourceMark = (h: H, letter: Slot, chosen = false) =>
     .class('rw-source-mark')
     .attrs({
       'data-chosen': String(chosen),
+      'data-slot': letter,
       'aria-label': chosen ? 'Using ' + letter : letter,
     })
     .children(letter);

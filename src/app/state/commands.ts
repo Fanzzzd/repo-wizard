@@ -133,7 +133,10 @@ export const InitWorkspace = Command.make('InitWorkspace', {}, () =>
         const overrides = parseDemoUrlParams(window.location.search);
         return M.DemoWorkspaceLoaded({
           preferences,
-          patch: createDemoWorkspacePatch(overrides),
+          patch: createDemoWorkspacePatch({
+            view: overrides.compare ? 'arena' : 'workspace',
+            ...overrides,
+          }),
         });
       }
     }
@@ -242,6 +245,42 @@ export const NewWindow = Command.make('NewWindow', {}, () =>
     await invoke('create_new_window');
     return Component.noop;
   })
+);
+export const CloseWindow = Command.make(
+  'CloseWindow',
+  { args: { rootPath: str, data: Project } },
+  ({ rootPath, data }) =>
+    task('window', async () => {
+      if (!isTauri() || isDemoPath(rootPath)) throw Error(DESKTOP_ONLY);
+      await persist(projectKey(rootPath), data);
+      await invoke('close_window');
+      return Component.noop;
+    })
+);
+
+// File-only searches render cached tree matches immediately. The native search
+// supplements them with files that appeared since the last watcher update.
+export const SearchFiles = Command.make(
+  'SearchFiles',
+  { mode: 'switch', args: { rootPath: str, query: str, settings: Ignore } },
+  ({ rootPath, query, settings }) =>
+    Effect.tryPromise(async () => {
+      if (!isTauri() || isDemoPath(rootPath)) return Component.noop;
+      const hits = await api.searchFiles(
+        rootPath,
+        query.slice(1).trim(),
+        settings,
+        60
+      );
+      return M.FilesFound({
+        rootPath,
+        query,
+        results: hits.filter(h => !h.isDirectory).map(h => h.path),
+      });
+    }).pipe(
+      Effect.orElseSucceed(() => Component.noop),
+      Effect.delay('180 millis')
+    )
 );
 export const RefreshFiles = Command.make(
   'RefreshFiles',

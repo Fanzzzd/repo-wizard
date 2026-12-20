@@ -242,6 +242,11 @@ export function demoTree() {
       node = child;
     }
   }
+  root.children?.sort(
+    (a, b) =>
+      Number(b.isDirectory) - Number(a.isDirectory) ||
+      a.name.localeCompare(b.name)
+  );
   return root;
 }
 
@@ -436,7 +441,13 @@ export function parseDemoUrlParams(search: string): DemoUrlOverrides {
 export function createDemoWorkspacePatch(
   options: Partial<DemoUrlOverrides> = {}
 ): Partial<AppModel> {
-  const { view = 'arena', theme, dark, lens, file } = options;
+  const {
+    view = 'arena',
+    theme,
+    dark,
+    lens,
+    file = view === 'workspace' ? deliver : undefined,
+  } = options;
   const selected = [deliver, retry, test];
   const selectedWinners: [string, Slot][] =
     view === 'review'
@@ -458,7 +469,7 @@ export function createDemoWorkspacePatch(
     view,
     fileTree: demoTree(),
     files: Object.keys(DEMO_FILES).map(full),
-    expanded: ['src', 'test'].map(full),
+    expanded: ['src', 'test', 'docs', 'evo', 'evo/decisions'].map(full),
     selectedFilePaths: selected.map(full),
     skeletonFilePaths: [],
     context: selected.map(path => {
@@ -474,7 +485,8 @@ export function createDemoWorkspacePatch(
     }),
     instructions: taskText,
     composerMode: 'edit',
-    taskMode: 'compare',
+    taskMode: 'clipboard',
+    enabledMetaPromptIds: ['starter-tree', 'starter-reviewer'],
     autoVerify: false,
     verifyCmd: '',
     constellation: demoGraph(),
@@ -501,4 +513,37 @@ export function createDemoWorkspacePatch(
     ...(theme ? { theme } : {}),
     ...(dark !== undefined ? { dark } : {}),
   };
+}
+
+// Browser samples deliberately accept only whole-file edits to known fixtures.
+// Real repositories always use the Rust parser and its backup service.
+export function sampleResponse(markdown: string, sourceModel: string) {
+  const input = markdown.replaceAll('\r\n', '\n').trim();
+  const items = [];
+  const blocks =
+    /^(?:REWRITE|#{1,6})[ \t]+([^\n]+)\n```[^\n]*\n([\s\S]*?)^```[ \t]*$/gm;
+  let end = 0;
+  for (const match of input.matchAll(blocks)) {
+    const filePath = match[1].trim();
+    if (
+      input.slice(end, match.index).trim() ||
+      !Object.hasOwn(DEMO_FILES, filePath)
+    )
+      throw Error('Use a whole-file response for an existing sample file.');
+    items.push({
+      sourceModel,
+      operation: {
+        type: 'modify' as const,
+        filePath,
+        content: match[2],
+        isNewFile: false,
+      },
+    });
+    end = match.index + match[0].length;
+  }
+  if (input.slice(end).trim() || !items.length)
+    throw Error(
+      'The sample accepts REWRITE path and a fenced code block. Try the example response.'
+    );
+  return items;
 }
