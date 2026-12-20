@@ -449,6 +449,39 @@ describe('Review check', () => {
     );
     expect(afterReapply.review!.check?.invalidated).toBe(true);
     expect(reviewCheckStatus(afterReapply.review!, false)?.stale).toBe(true);
+
+    // External edit during a running check prevents a fresh green pass on exit 0.
+    const running2 = transition(applied, M.RunReviewCheck()).model;
+    const editedMidRun = step(running2, M.FileChanged({ rootPath: '/repo' }));
+    const finishedMidRun = transition(
+      editedMidRun,
+      M.TerminalChunk({
+        text: '__RW_CHECK_' + token(running2) + '_0__',
+        done: true,
+      })
+    );
+    expect(finishedMidRun.toasts[0]?.type).toBe('info');
+    expect(finishedMidRun.model.review!.check?.invalidated).toBe(true);
+    expect(reviewCheckStatus(finishedMidRun.model.review!, false)?.stale).toBe(
+      true
+    );
+
+    // External edit during reviewBusy or a failed review mutation invalidates the prior pass.
+    const editedBusy = step(
+      { ...passed, reviewBusy: true },
+      M.FileChanged({ rootPath: '/repo' })
+    );
+    expect(editedBusy.review!.check?.invalidated).toBe(true);
+    expect(reviewCheckStatus(editedBusy.review!, false)?.stale).toBe(true);
+
+    const failedRevert = step(
+      { ...passed, reviewBusy: true },
+      M.ReviewUpdated({
+        review: { ...passed.review!, error: 'File changed since staging.' },
+      })
+    );
+    expect(failedRevert.review!.check?.invalidated).toBe(true);
+    expect(reviewCheckStatus(failedRevert.review!, false)?.stale).toBe(true);
   });
 
   it('words a result by what was applied when it ran', () => {

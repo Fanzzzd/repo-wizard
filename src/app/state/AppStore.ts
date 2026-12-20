@@ -516,31 +516,28 @@ function update(t: Transition, msg: AppMessage, confirmed = false): void {
     }
     case 'FileChanged': {
       const invalidateCheck = (r: AppModel['review']) =>
-        r?.check && r.check.state !== 'running' && !r.check.invalidated
+        r?.check && !r.check.invalidated
           ? { ...r, check: { ...r.check, invalidated: true } }
           : r;
-      if (!m.reviewBusy) {
-        if (rootPath === msg.rootPath && session) {
-          const next = invalidateCheck(session);
-          if (next !== session) patch({ review: next });
-        }
-        if (
-          m.threads.some(
-            s =>
-              s.worktreePath === msg.rootPath &&
-              s.review?.check &&
-              s.review.check.state !== 'running' &&
-              !s.review.check.invalidated
-          )
-        )
-          patch({
-            threads: m.threads.map(s =>
-              s.worktreePath === msg.rootPath
-                ? { ...s, review: invalidateCheck(s.review) }
-                : s
-            ),
-          });
+      if (rootPath === msg.rootPath && session) {
+        const next = invalidateCheck(session);
+        if (next !== session) patch({ review: next });
       }
+      if (
+        m.threads.some(
+          s =>
+            s.worktreePath === msg.rootPath &&
+            s.review?.check &&
+            !s.review.check.invalidated
+        )
+      )
+        patch({
+          threads: m.threads.map(s =>
+            s.worktreePath === msg.rootPath
+              ? { ...s, review: invalidateCheck(s.review) }
+              : s
+          ),
+        });
       if (
         rootPath !== msg.rootPath ||
         m.loading ||
@@ -1394,11 +1391,12 @@ function update(t: Transition, msg: AppMessage, confirmed = false): void {
           if (exit !== null)
             notice(
               checkVerdict(exit, check.appliedIds.length) +
+                (check.invalidated ? ' (files changed)' : '') +
                 ' · ' +
                 check.command,
               exit !== 0
                 ? 'error'
-                : check.appliedIds.length
+                : check.appliedIds.length && !check.invalidated
                   ? 'success'
                   : 'info'
             );
@@ -1596,9 +1594,11 @@ function update(t: Transition, msg: AppMessage, confirmed = false): void {
       // The file commands carry the session they started with. Keep the check
       // recorded since then, and permanently invalidate it once any file status
       // changes so reverting and reapplying never resurrects an older pass.
-      const mutated = msg.review.changes.some(
-        (c, i) => c.status !== session.changes[i]?.status
-      );
+      const mutated =
+        !!msg.review.error ||
+        msg.review.changes.some(
+          (c, i) => c.status !== session.changes[i]?.status
+        );
       const nextCheck = session.check
         ? mutated
           ? { ...session.check, invalidated: true }
