@@ -1241,9 +1241,7 @@ describe('Sample honesty', () => {
     scene.expect(action('refine')).toBeDisabled();
     scene
       .expect(Locator.attr('id', 'why-refine'))
-      .toHaveText(
-        'Refine is off. The sample has no agent. Open a folder to refine with an agent.'
-      );
+      .toHaveText('Refine is off. The sample has no agent.');
     scene.expect(Locator.className('rw-refine')).toHaveCount(0);
     scene
       .expect(Locator.className('rw-note'))

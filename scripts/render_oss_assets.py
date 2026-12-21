@@ -41,38 +41,44 @@ PUBLIC = ("workspace", "diff", "tui", "banner", "social-preview", "social-previe
 QA_VIEWS = (
     "draft-1200x800",
     "applied-1200x800",
-    "ready-dark-1200x800",
-    "ready-narrow-390x844",
+    "passed-dark-1200x800",
+    "passed-narrow-390x844",
     "diff-narrow-390x844",
 )
-BANNED = ("Compare", "Patch Arena", "Format", "Attach", "Turns", "Auto-verify")
-# The banner and both cards name the category first, then what happens, then
-# where it runs. Threads and worktrees stay out of the headline.
+BANNED = ("Compare", "Patch Arena", "Format", "Attach", "Turns", "Auto-verify", "Simulate")
+CHIP = "Sample · nothing runs here"
+PASSED = "The check passed in a fresh copy."
+RECORDED = "Sample · recorded run of the bundled shop-app. Nothing ran here and nothing is written."
+# The banner and both cards name the category first, then the rule that makes it one:
+# where the agent works, where the check runs, when the folder changes and what
+# decides the verdict. Threads and worktrees stay out of the headline.
 HERO = {
     "kind": "A new kind of coding harness.",
-    "how": "Describe the change. It reads your code, makes the edit and runs your check. "
-    "You accept or undo.",
+    "how": "Your agent edits a private copy of your folder. Your check runs in a second, "
+    "fresh copy. Your folder changes only when you accept. The verdict comes only from "
+    "what the check did.",
     "surfaces": "Desktop app · Terminal UI · CLI",
     "zh_kind": "一种新的编程 harness",
-    "zh_how": "说出你要改什么。它读代码、动手改、跑检查。<br>满意就收下，不满意就撤销。",
+    "zh_how": "agent 在你目录的私有副本里改，检查在另一份全新的副本里跑。"
+    "你点收下之前，目录不变。结论只看检查实际做了什么。",
 }
 # Layout rectangles in CSS px: x0, y0, x1, y1.
 BANNER = {
     "hero": (56, 114, 424, 538),
     "desktop": (440, 36, 1131, 525),
-    "terminal": (920, 308, 1416, 632),
+    "terminal": (924, 308, 1420, 632),
 }
-# On both cards the whole desktop window is visible. The terminal starts below the
-# card's buttons (social) or right of the card's text (square). Gate 1 checks both.
+# On both cards the whole desktop window is visible. The terminal starts right of the
+# result card's buttons and below its last sentence. Gate 1 checks both.
 SOCIAL = {
     "hero": (28, 0, 250, 320),
-    "desktop": (262, 8, 538, 210),
-    "terminal": (404, 156, 630, 310),
+    "desktop": (262, 8, 520, 198),
+    "terminal": (446, 170, 634, 304),
 }
 SQUARE = {
     "hero": (30, 28, 510, 228),
     "desktop": (30, 240, 414, 514),
-    "terminal": (302, 376, 528, 530),
+    "terminal": (302, 380, 528, 534),
 }
 # The terminal in front must stay this far, in CSS px, from every desktop word and control.
 CLEARANCE = 6
@@ -82,6 +88,7 @@ TERMINALS = {
     "banner": {"size": "80x20", "font": 10, "line": 14, "pad": 8, "bar": 28},
     "tui": {"size": "100x28", "font": 14, "line": 20, "pad": 16, "bar": 0},
     "card": {"size": "60x16", "font": 6, "line": 8, "pad": 5, "bar": 16},
+    "small": {"size": "60x16", "font": 5, "line": 7, "pad": 4, "bar": 14},
 }
 MONO = "'IBM Plex Mono',Menlo,monospace"
 # Terminal emulators draw these to fill the cell. The font's own glyphs stop short of
@@ -222,13 +229,20 @@ class Page:
         """What the sample says about itself, read from the live DOM."""
         return self.js("""(() => {
             const sheet = document.querySelector('.rw-task-sheet');
-            const icon = document.querySelector('.rw-card-icon');
+            const card = document.querySelector('.rw-card');
+            const words = el => { const copy = el.cloneNode(true);
+                copy.querySelectorAll('kbd').forEach(k => k.remove());
+                return copy.textContent.trim().replace(/\\s+/g, ' '); };
             return {
                 text: document.body.innerText.replaceAll('\\n', ' '),
                 state: sheet?.dataset.state ?? null,
+                verdict: card?.dataset.verdict ?? null,
+                tone: card?.dataset.tone ?? null,
                 title: document.querySelector('.rw-card-title h2')?.innerText ?? null,
-                primary: [...document.querySelectorAll('[data-primary]')].map(b => b.innerText.trim()),
-                icon: icon && getComputedStyle(icon).color,
+                chip: [...document.querySelectorAll('.rw-sample')].filter(e => e.offsetWidth)
+                    .map(e => e.innerText.trim()),
+                primary: [...document.querySelectorAll('[data-primary]')].filter(b => b.offsetWidth)
+                    .map(words),
                 logs: document.querySelectorAll('[role=log]').length,
                 xterm: document.querySelectorAll('.xterm').length +
                     performance.getEntriesByType('resource').filter(r => /xterm/i.test(r.name)).length,
@@ -237,20 +251,19 @@ class Page:
             };
         })()""")
 
-    def assert_sample(self, state=None):
-        """A recording says so, shows one primary action and never loads the terminal."""
+    def assert_sample(self, state=None, verdict=None):
+        """The sample says nothing runs here, shows one primary action and never loads the terminal."""
         facts = self.sample_facts()
-        assert "Sample · recorded" in facts["text"], facts["text"][:200]
+        assert facts["chip"] == [CHIP], facts["chip"]
         for word in BANNED:
             assert word not in facts["text"], word
         assert facts["logs"] == 0 and facts["xterm"] == 0, facts
         assert facts["scroll"][0] <= facts["viewport"][0], facts
-        # The task sheet has one primary action. The diff view marks none.
-        assert len(facts["primary"]) == (1 if facts["state"] else 0), facts["primary"]
-        if state:
-            assert facts["state"] == state, facts["state"]
-        # Emerald is for a check that ran here. The sample only replays one.
-        assert facts["icon"] is None or "16, 185" not in facts["icon"], facts["icon"]
+        assert len(facts["primary"]) == 1, facts["primary"]
+        assert facts["state"] == state, facts["state"]
+        assert facts["verdict"] == verdict, facts["verdict"]
+        # Green is for a check that passed in a fresh copy, and for that change once applied.
+        assert (facts["tone"] == "success") == (verdict in ("passed", "applied")), facts["tone"]
         return facts
 
     def capture(self):
@@ -531,25 +544,43 @@ def open_sample(page, base, state, width=1200, height=800, scheme="light"):
     page.scheme(scheme)
     page.open(base + SAMPLE.format(state, scheme), width, height)
     if state == "diff":
-        page.settle(".rw-review .monaco-diff-editor", ["export function cartTotal(items) {"])
-        # Release the focus ring on the first file tab before a static frame.
+        diff, keys = ".rw-review .monaco-diff-editor", ["export function cartTotal(items) {"]
+        page.settle(diff, keys)
+        # Monaco draws a removed line once, often before the language's colours have
+        # loaded, and then leaves it plain. Switching the layout and back draws it again,
+        # so every run captures the same frame.
+        if page.js("[...document.querySelectorAll('button')].some(b => b.innerText.trim() === 'Split')"):
+            for label in ("Split", "Inline"):
+                page.click(label)
+                page.settle(diff, keys)
+            wait_for(lambda: page.js(REMOVED_LINES_COLOURED))
+        # Release the focus ring before a static frame.
         page.js("document.activeElement.blur()")
-        page.settle(".rw-review .monaco-diff-editor", ["export function cartTotal(items) {"])
+        page.settle(diff, keys)
     else:
         page.settle(".rw-task-sheet")
 
 
-def ready_facts(page):
-    """The Ready card must show exactly what the recording says."""
-    facts = page.assert_sample("Ready")
-    assert facts["title"] == "Recorded run: the change passed the check.", facts["title"]
-    assert facts["primary"] == ["Simulate accept"], facts["primary"]
+# True when every removed line that holds more than one word has more than one colour.
+REMOVED_LINES_COLOURED = """[...document.querySelectorAll('.rw-code .view-zones .view-line')]
+    .every(line => !/\\w\\W+\\w/.test(line.textContent) ||
+        new Set([...line.querySelectorAll('span span')].map(s => getComputedStyle(s).color)).size > 1)"""
+
+
+def passed_facts(page):
+    """The result card must show exactly what the recording says, and that it is one."""
+    facts = page.assert_sample("Result", "passed")
+    assert RUN["verdict_id"] == "passed" and facts["title"] == PASSED, facts["title"]
+    assert facts["primary"] == ["Accept"], facts["primary"]
+    check = RUN["check"]
     for fact in (
-        f"Read, done {RUN['files_read']} files",
-        f"Edit, done {RUN['files_changed']} files",
+        RECORDED,
+        f"Agent, done {RUN['files_changed']} files",
+        "Check, done passed",
         f"{RUN['files_changed']} files +{RUN['added']} -{RUN['removed']}",
-        f"{RUN['check']['command']} passed (recorded)",
+        f"{check['command']} · {RUN['tests_run']} tests · exit {check['exit_code']}",
         f"{RUN['turns']} of {RUN['max_turns']}",
+        "Sample: the buttons act in memory. Your disk is untouched.",
     ):
         # Flex items join without spaces in innerText, so compare without whitespace.
         assert re.sub(r"\s+", "", fact) in re.sub(r"\s+", "", facts["text"]), fact
@@ -557,27 +588,31 @@ def ready_facts(page):
 
 
 def sample_views(page, base, work):
-    open_sample(page, base, "ready")
-    ready_facts(page)
+    open_sample(page, base, "passed")
+    passed_facts(page)
     page.capture().save(work / "workspace-raw.png")
 
     open_sample(page, base, "diff")
     facts = page.assert_sample()
-    head = f"Diff · {RUN['files_changed']} files · +{RUN['added']} -{RUN['removed']}"
+    head = f"Diff · {RUN['files_changed']} files +{RUN['added']} -{RUN['removed']}"
     assert head in facts["text"] and "Back to task" in facts["text"], facts["text"][:300]
-    assert "Nothing ran here." in facts["text"] and "Simulate apply file" in facts["text"]
+    assert "Sample · recorded: " + PASSED in facts["text"], facts["text"][-300:]
+    assert facts["primary"] == ["Accept"] and "Accept only this file" in facts["text"]
     page.capture().save(work / "diff-raw.png")
 
     # The window both cards and the banner show. Rects are kept for the overlap gate.
-    open_sample(page, base, "ready", 960, 640)
-    ready_facts(page)
+    open_sample(page, base, "passed", 960, 640)
+    passed_facts(page)
     kept = page.js("""(() => {
         const box = el => { const r = el.getBoundingClientRect();
             return [[r.left, r.top, r.right, r.bottom]]; };
         // Ink only: the rects of each text node, never the block boxes around them.
+        // A closed disclosure keeps its text laid out but unpainted, so skip it.
         const text = el => { const out = [], range = document.createRange();
             const walk = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
-            for (let node; (node = walk.nextNode());) { range.selectNodeContents(node);
+            for (let node; (node = walk.nextNode());) {
+                if (!node.parentElement.checkVisibility()) continue;
+                range.selectNodeContents(node);
                 out.push(...[...range.getClientRects()].filter(r => r.width && r.height)
                     .map(r => [r.left, r.top, r.right, r.bottom])); }
             return out; };
@@ -596,7 +631,8 @@ def sample_views(page, base, work):
                 buttons: all('.rw-card-actions button', box),
                 // Everything else in the window: top bar, thread list, task heading.
                 words: all('body', text).filter(shown),
-                controls: all('button, a, svg', box).filter(shown),
+                controls: [...document.querySelectorAll('button, a, summary, svg')]
+                    .filter(e => e.checkVisibility()).flatMap(box).filter(shown),
             },
             card: box(document.querySelector('.rw-card'))[0],
             fonts: {goal: size('.rw-goal-text'), title: size('.rw-card-title h2'),
@@ -609,36 +645,42 @@ def sample_views(page, base, work):
 
 
 def walkthrough(page, base):
-    """Click through the sample once. Every step must say that nothing ran."""
-    state = "document.querySelector('.rw-task-sheet')?.dataset.state"
+    """Click through the sample once. Every step must say that nothing ran or was written."""
+    verdict = "document.querySelector('.rw-card')?.dataset.verdict"
+    open_sample(page, base, "passed")
+    page.click("Accept")
+    wait_for(lambda: page.js(verdict) == "applied")
+    page.settle(".rw-task-sheet")
+    applied = page.assert_sample("Result", "applied")
+    files = RUN["files_changed"]
+    assert applied["title"] == f"Applied {files} files. Undo is available.", applied["title"]
+    assert applied["primary"] == ["Done"] and RECORDED in applied["text"], applied["primary"]
+    page.click("Undo")
     toast = "[...document.querySelectorAll(\"[class*='group/toasts']\")].map(e => e.innerText).join(' ')"
-    open_sample(page, base, "ready")
-    page.click("Simulate accept")
-    wait_for(lambda: page.js(state) == "Applied")
-    applied = page.assert_sample("Applied")
-    assert applied["title"].startswith("Simulated:"), applied["title"]
-    page.click("Check again")
-    wait_for(lambda: "Nothing ran here." in page.js(toast))
-    page.click("Simulate undo")
-    after = wait_for(lambda: (now := page.js(state)) != "Applied" and now)
+    wait_for(lambda: "Sample: undone in memory. Your disk is untouched." in page.js(toast))
+    # Undo closes the result. The task is a draft again, with its goal kept.
+    page.settle(".rw-task-sheet")
+    page.assert_sample("Draft")
+    open_sample(page, base, "passed")
     page.click("View diff")
     page.settle(".rw-review .monaco-diff-editor", ["export function cartTotal(items) {"])
+    page.assert_sample()
     page.key("Escape", 27)
-    wait_for(lambda: page.js(state))
-    assert page.assert_sample()["xterm"] == 0
-    print("Sample walkthrough passed: accept, check again, undo ->", after, "-> diff -> Esc")
+    wait_for(lambda: page.js(verdict) == "passed")
+    assert page.assert_sample("Result", "passed")["xterm"] == 0
+    print("Sample walkthrough passed: Accept -> applied -> Undo -> draft, View diff -> Esc -> passed")
 
 
 def qa_views(page, base):
-    for name, state, width, height, scheme in (
-        ("draft-1200x800", "draft", 1200, 800, "light"),
-        ("applied-1200x800", "applied", 1200, 800, "light"),
-        ("ready-dark-1200x800", "ready", 1200, 800, "dark"),
-        ("ready-narrow-390x844", "ready", 390, 844, "light"),
-        ("diff-narrow-390x844", "diff", 390, 844, "light"),
+    for name, state, width, height, scheme, sheet, verdict in (
+        ("draft-1200x800", "draft", 1200, 800, "light", "Draft", None),
+        ("applied-1200x800", "applied", 1200, 800, "light", "Result", "applied"),
+        ("passed-dark-1200x800", "passed", 1200, 800, "dark", "Result", "passed"),
+        ("passed-narrow-390x844", "passed", 390, 844, "light", "Result", "passed"),
+        ("diff-narrow-390x844", "diff", 390, 844, "light", None, None),
     ):
         open_sample(page, base, state, width, height, scheme)
-        page.assert_sample(None if state == "diff" else state.capitalize())
+        page.assert_sample(sheet, verdict)
         page.capture().save(QA / f"{name}.png")
     page.scheme("light")
 
@@ -719,13 +761,13 @@ h1,p{margin:0}
 .banner .wand{top:114px;width:112px;height:112px}
 .banner h1{top:250px;font-size:56px;line-height:60px;letter-spacing:-1.7px}
 .banner .kind{top:326px;width:368px;font-size:30px;line-height:36px;letter-spacing:-.8px}
-.banner .how{top:418px;width:368px;font-size:17px;line-height:26px;letter-spacing:-.1px}
+.banner .how{top:414px;width:368px;font-size:16px;line-height:24px;letter-spacing:-.1px}
 .banner .surfaces{top:520px;font-size:13px;line-height:18px}
 .social .hero{left:28px;width:222px}
 .social .wand{top:50px;width:48px;height:48px}
 .social h1{top:110px;font-size:32px;line-height:36px;letter-spacing:-.9px}
 .social .kind{top:156px;width:222px;font-size:16px;line-height:21px;letter-spacing:-.3px}
-.social .how{top:210px;width:222px;font-size:12px;line-height:17px}
+.social .how{top:208px;width:222px;font-size:12px;line-height:16px}
 .square .hero{left:30px;width:480px}
 .square .wand{top:28px;width:48px;height:48px}
 .square h1{top:84px;font-size:40px;line-height:46px;letter-spacing:-1.1px}
@@ -954,11 +996,7 @@ def render_cards(page, work, snaps, advances, kept):
         "banner",
         1440,
         656,
-        hero(
-            HERO["kind"].replace("of coding", "of<br>coding"),
-            HERO["how"].replace("code, ", "code,<br>").replace("check. ", "check.<br>"),
-            HERO["surfaces"],
-        )
+        hero(HERO["kind"].replace("of coding", "of<br>coding"), HERO["how"], HERO["surfaces"])
         + window("desktop", desktop, clear=term[0] - desktop[0])
         + framed_terminal("banner", term),
         "banner",
@@ -967,16 +1005,25 @@ def render_cards(page, work, snaps, advances, kept):
     cap = check_banner(page, kept)
     check_thumbnail(banner, cap)
 
-    for name, layout, w, h, cls, copy in (
+    for name, layout, w, h, cls, cells, copy in (
         (
             "social-preview",
             SOCIAL,
             640,
             320,
             "social",
+            "small",
             (HERO["kind"].replace("of coding", "of<br>coding"), HERO["how"]),
         ),
-        ("social-preview-zh-square", SQUARE, 540, 540, "square", (HERO["zh_kind"], HERO["zh_how"])),
+        (
+            "social-preview-zh-square",
+            SQUARE,
+            540,
+            540,
+            "square",
+            "card",
+            (HERO["zh_kind"], HERO["zh_how"]),
+        ),
     ):
         desktop, term = layout["desktop"], layout["terminal"]
         render(
@@ -985,9 +1032,9 @@ def render_cards(page, work, snaps, advances, kept):
             h,
             hero(*copy)
             + window("desktop", desktop, clear=term[0] - desktop[0], small=True)
-            + framed_terminal("card", term, small=True),
+            + framed_terminal(cells, term, small=True),
             cls,
-            term="card",
+            term=cells,
         )
         check_overlap(page, kept, layout, name)
         x0, y0, x1, y1 = layout["hero"]

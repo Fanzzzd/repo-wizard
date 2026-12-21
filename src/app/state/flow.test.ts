@@ -969,8 +969,7 @@ describe('Refine', () => {
     expect(sampled.model.runs).toEqual([]);
     expect(sampled.toasts).toEqual([
       {
-        title:
-          'The sample has no agent. Open a folder to refine with an agent.',
+        title: 'The sample has no agent.',
         type: 'warning',
       },
     ]);

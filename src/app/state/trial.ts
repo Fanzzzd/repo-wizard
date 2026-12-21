@@ -249,8 +249,7 @@ const act = (
   disabled: string | null = null
 ): TrialAction => ({ id, label, primary, disabled });
 
-export const sampleRefineReason =
-  'The sample has no agent. Open a folder to refine with an agent.';
+export const sampleRefineReason = 'The sample has no agent.';
 
 /**
  * The buttons of a result card, in order. Exactly one is primary.

@@ -196,9 +196,7 @@ describe('Result buttons', () => {
     const refine = cardActions(receipt('passed'), true).find(
       a => a.id === 'refine'
     );
-    expect(refine?.disabled).toBe(
-      'The sample has no agent. Open a folder to refine with an agent.'
-    );
+    expect(refine?.disabled).toBe('The sample has no agent.');
     expect(
       cardActions(receipt('passed')).find(a => a.id === 'refine')?.disabled
     ).toBeNull();

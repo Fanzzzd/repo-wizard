@@ -33,34 +33,39 @@ cargo run --manifest-path src-tauri/Cargo.toml --release --no-default-features -
 
 ## 提交前自检
 
-发起 PR 前请确认以下检查全部通过：
+发起 PR 前请确认以下检查全部通过。CI 跑的是同一组命令。
 
 ```bash
-# 前端格式、类型检查、单测与生产构建
+# 格式 (prettier 与 cargo fmt)、类型检查、单测与生产构建
 pnpm fmt:check
 pnpm check:web
 pnpm test:ui
 pnpm web:build
 
-# Rust 格式、Clippy、独立 rw 单测与全量库单测
-cargo fmt --manifest-path src-tauri/Cargo.toml --check
-cargo clippy --manifest-path src-tauri/Cargo.toml --release --all-targets -- -D warnings
-cargo test --manifest-path src-tauri/Cargo.toml --release --no-default-features --bin rw
-cargo test --manifest-path src-tauri/Cargo.toml --release --lib
+# 对构建出的示例做布局与无障碍检查 (macOS，需要 uv 和 Chrome)
+uv run scripts/check_layout.py
+
+# 无界面 rw：Clippy、二进制单测、库单测
+cargo clippy --release --locked --manifest-path src-tauri/Cargo.toml --no-default-features --bin rw -- -D warnings
+cargo test --release --locked --manifest-path src-tauri/Cargo.toml --no-default-features --bin rw
+cargo test --release --locked --manifest-path src-tauri/Cargo.toml --no-default-features --lib
+
+# 桌面端：Clippy 与 release 编译 (先跑 pnpm web:build)
+cargo clippy --release --locked --manifest-path src-tauri/Cargo.toml -- -D warnings
+cargo build --release --locked --manifest-path src-tauri/Cargo.toml --bin repo-wizard
 
 # 离线评测框架单元测试 (无需 Docker 或 API 密钥)
-python3 -B -m unittest discover -s bench/coding_pilot -p "test_*.py"
-python3 -B -m unittest discover -s bench/swe_race -p "test_*.py"
-python3 -B -m unittest discover -s bench/swe_science -p "test_*.py"
-python3 -B -m unittest discover -s bench/terminal_bench -p "test_*.py"
+for s in coding_pilot swe_race swe_science terminal_bench; do python3 -B -m unittest discover -s bench/$s; done
 ```
 
 ## 目录结构
 
-- `src/app/`：基于 Effect UI (`effect/ui`) 的单状态桌面端界面 (`Header`、`Sidebar`、`Launchpad`、`WorkspaceInspector`、`DiffReviewView`、`PatchArenaView`、`ConstellationView`、`TarotView`、`CommandPalette`、`Modals`)。
-- `src-tauri/src/core/`：4 级容错补丁引擎 (`patch_engine.rs`)、Markdown/Diff 解析器 (`parser.rs`)、本地 3-gram 留一法交叉熵评分 (`entropy_meter.rs`)、并发受保护文件读写 (`fs_utils.rs`)。
-- `src-tauri/src/services/`：代码上下文图与 Turn-0 打包器 (`context_graph_service.rs`)、闭环编码 Harness (`harness_service.rs`)、原生 JSON-RPC 2.0 ACP 客户端 (`acp_service.rs`)、Git 历史考古 (`archaeology_service.rs`)、有界异步 Git 调用 (`git_service.rs`)、原子审查与备份引擎 (`review_service.rs`)。
-- `src-tauri/src/bin/rw.rs`：独立无界面命令行入口 (`rw run`、`rw pack`、`rw doctor`、`rw bench`)。
+- `src/app/`：基于 Effect UI (`effect/ui`) 的单状态桌面端界面 (`Launchpad`、`Header`、`ThreadSidebar`、`TaskSheet`、`DiffReviewView`、`Sidebar`、`WorkspaceInspector`、`CommandPalette`、`Modals`，以及 `terminal/` 下的停靠终端)。
+- `src-tauri/src/services/trial_*.rs`：桌面应用、`rw tui` 和 `rw run` 共用的试跑引擎。运行、追加要求、收下、撤销与恢复 (`trial_engine.rs`)，试跑副本、diff 采集与导入 (`trial_diff.rs`)，检查命令识别、摘要解析与结论 (`trial_check.rs`)，目录锁 (`trial_lock.rs`)，进程组 (`trial_process.rs`)，文本清洗 (`trial_sanitize.rs`)。
+- `src-tauri/src/services/`：JSON-RPC 2.0 ACP 客户端 (`acp_service.rs`)、检查执行 (`check_service.rs`)、终端会话 (`pty_service.rs`)、有界异步 Git 调用 (`git_service.rs`)、Git 历史考古 (`archaeology_service.rs`)。冻结的评测流程 (`harness_service.rs`) 和 Turn-0 打包器 (`context_graph_service.rs`) 只服务于 `rw pack` 和 `rw run` 的评测模式。请不要改动它们，评测报告依赖这两个文件的字节。
+- `src-tauri/src/core/`：补丁引擎 (`patch_engine.rs`)、Markdown/Diff 解析器 (`parser.rs`)、3-gram 交叉熵评分 (`entropy_meter.rs`)、受保护的文件读写 (`fs_utils.rs`)。
+- `src-tauri/src/tui/`：`rw tui`，用 ratatui 实现。
+- `src-tauri/src/bin/rw.rs`：独立无界面命令行入口 (`rw tui`、`rw run`、`rw undo`、`rw pack`、`rw doctor`、`rw bench`)。
 - `bench/`：可复现的多层评测套件 (`coding_pilot`、`swe_race`、`swe_science`、`terminal_bench`)。
 
 ## 分支与提交规范

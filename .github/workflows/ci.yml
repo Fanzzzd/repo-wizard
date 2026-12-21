@@ -16,8 +16,9 @@ concurrency:
 
 jobs:
   web:
-    name: Web Checks & UI Tests
-    runs-on: ubuntu-latest
+    name: Web Checks, UI Tests & Layout
+    # scripts/check_layout.py drives the Chrome that macOS runners ship in /Applications.
+    runs-on: macos-latest
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -38,6 +39,9 @@ jobs:
         with:
           components: rustfmt
 
+      - name: Setup uv
+        uses: astral-sh/setup-uv@v5
+
       - name: Install Node.js dependencies
         run: pnpm install --frozen-lockfile
 
@@ -53,6 +57,12 @@ jobs:
       - name: Build web bundle
         run: pnpm web:build
 
+      - name: Check layout and accessibility
+        run: uv run scripts/check_layout.py
+
+      - name: Confirm a clean tree
+        run: test -z "$(git status --short)"
+
   rust-headless:
     name: Rust Headless (rw + lib)
     runs-on: ubuntu-latest
@@ -65,24 +75,73 @@ jobs:
       - name: Install Rust stable
         uses: dtolnay/rust-toolchain@stable
         with:
-          components: rustfmt, clippy
+          components: clippy
 
       - name: Rust cache
         uses: swatinem/rust-cache@v2
         with:
           workspaces: './src-tauri -> target'
 
-      - name: Check Rust formatting
-        run: cargo fmt --manifest-path src-tauri/Cargo.toml --check
-
       - name: Clippy headless rw binary
-        run: cargo clippy --manifest-path src-tauri/Cargo.toml --locked --no-default-features --bin rw -- -D warnings
+        run: cargo clippy --release --locked --manifest-path src-tauri/Cargo.toml --no-default-features --bin rw -- -D warnings
 
       - name: Test headless rw binary
-        run: cargo test --manifest-path src-tauri/Cargo.toml --locked --no-default-features --bin rw
+        run: cargo test --release --locked --manifest-path src-tauri/Cargo.toml --no-default-features --bin rw
 
       - name: Test headless library
-        run: cargo test --manifest-path src-tauri/Cargo.toml --locked --no-default-features --lib
+        run: cargo test --release --locked --manifest-path src-tauri/Cargo.toml --no-default-features --lib
+
+      - name: Confirm a clean tree
+        run: test -z "$(git status --short)"
+
+  rust-desktop:
+    name: Rust Desktop (clippy + release compile)
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Tauri system packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 'lts/*'
+          cache: 'pnpm'
+
+      - name: Install Node.js dependencies
+        run: pnpm install --frozen-lockfile
+
+      # The desktop binary embeds dist/, so the web bundle comes first.
+      - name: Build web bundle
+        run: pnpm web:build
+
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - name: Rust cache
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: './src-tauri -> target'
+
+      - name: Clippy desktop feature
+        run: cargo clippy --release --locked --manifest-path src-tauri/Cargo.toml -- -D warnings
+
+      - name: Compile desktop binary
+        run: cargo build --release --locked --manifest-path src-tauri/Cargo.toml --bin repo-wizard
+
+      - name: Confirm a clean tree
+        run: test -z "$(git status --short)"
 
   python-bench:
     name: Python Benchmark Tests
@@ -98,7 +157,6 @@ jobs:
 
       - name: Run benchmark unit tests
         run: |
-          python3 -B -m unittest discover -s bench/coding_pilot
-          python3 -B -m unittest discover -s bench/swe_race
-          python3 -B -m unittest discover -s bench/swe_science
-          python3 -B -m unittest discover -s bench/terminal_bench
+          for s in coding_pilot swe_race swe_science terminal_bench; do
+            python3 -B -m unittest discover -s bench/$s
+          done

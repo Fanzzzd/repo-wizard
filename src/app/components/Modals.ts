@@ -663,7 +663,7 @@ function threadDialog(
       h.p(
         sample
           ? 'A worktree task edits its own checkout on a new branch, apart from your current files. Sample: nothing is created on disk.'
-          : 'Creates a separate checkout on a new branch, so this task cannot touch the files in your current worktree. Leave the base blank to start from the project HEAD.'
+          : 'Creates a separate checkout on a new branch, apart from the files in your current worktree. Commands still run with your OS permissions. Leave the base blank to start from the project HEAD.'
       ),
       h.label(
         'Branch name',
