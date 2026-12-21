@@ -59,7 +59,7 @@
 
 - **起始页**　没有打开目录时，窗口给出 **Open repository** 和最近打开的仓库。
 - **任务页**　一个任务一页：目标、四个步骤（Copy、Agent、Check、Result）和一张结果卡片，没有聊天记录。每张卡片只有一个实心按钮。**Receipt** 展开结论背后的事实。**Run** 旁边的箭头里有 **Ask a question (no check)**，让 agent 不带检查跑一次，并显示它的回答。
-- **Change…**　agent、模型、检查命令、可选的 setup 命令、**Run the check**、**Try again once if the check fails** 和 **Ask me before the agent uses a tool** 都在这一个浮层里。你自己输入的命令只按退出码判定通过或失败。每个任务都可以设置 **Agent timeout (s)** 和 **Check timeout (s)**，取值为 1 到 86,400 之间的整数秒。默认每次 agent 尝试限时 900 秒，setup 和检查各限时 600 秒。任务页会显示自定义时限，**Receipt** 记录两项时限。任务运行期间这些设置不能改。
+- **Change…**　agent、模型、检查命令、可选的 setup 命令、**Run the check**、**Try again once if the check fails** 和 **Ask me before the agent uses a tool** 都在这一个浮层里。你自己输入的命令按退出码判定，除非可识别的摘要显示实际执行了 0 个测试。每个任务都可以设置 **Agent timeout (s)** 和 **Check timeout (s)**，取值为 1 到 86,400 之间的整数秒。默认每次 agent 尝试限时 900 秒，setup 和检查各限时 600 秒。任务页会显示自定义时限，**Receipt** 记录两项时限。任务运行期间这些设置不能改。
 - **信任提示**　一个目录里第一次连接或运行 agent 时，会问 **Run an agent in this folder?**，并写明[信任与限制](#信任与限制)里的限制，同时列出目录和要运行的命令。每个目录只问一次。点 **Not now** 不会启动任何东西。
 - **工具请求**　打开 **Ask me before the agent uses a tool** 后，任务页会逐个显示请求，并给出 **Allow once** 和 **Deny**。请求里出现试跑副本之外的路径时，直接拒绝，不再询问。
 - **View diff**　用 Monaco 逐个文件对照 **Your file** 和 **Change**。**Changes** 列出文件，**Details** 显示当前文件的事实。按 `Esc` 或点 **Back to task** 返回。绿色结果在这里可以直接 **Accept**，其他结果会带你回到卡片。**Accept only this file** 只写入一个文件，结果记为未检查的子集。

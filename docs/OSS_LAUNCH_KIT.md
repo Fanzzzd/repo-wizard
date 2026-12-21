@@ -74,7 +74,7 @@ https://github.com/Fanzzzd/repo-wizard/blob/main/docs/BENCHMARKS.md
 A new kind of coding harness. Your agent edits a private copy of your folder. Your check runs in a second, fresh copy. Your folder changes only when you accept. The verdict comes only from what the check did.
 
 - **Trial engine.** The desktop app, `rw tui` and `rw run` share one engine. The agent runs in a private copy with its own tools. The check runs in a second, fresh copy that holds your files plus the change. From Run until Accept nothing is written in your folder.
-- **Verdict.** Every result is one of 12 states with a fixed sentence. Only `passed` shows the green mark. A check that runs no tests, a check that is not a test run, a change that edits existing tests and a change with no check each have their own state. The [verdict table](../README.md#verdict-table) lists all of them.
+- **Verdict.** Every result is one of 12 states with a fixed sentence. Only `passed` shows the green mark. A successful check gets the zero-test verdict when a recognized summary reports zero executed tests. Non-test checks, changes to existing tests and unchecked changes each have their own state. The [verdict table](../README.md#verdict-table) lists all of them.
 - **Accept, Undo, Refine.** **Accept** writes every file or none. **Undo** restores the exact bytes and modes. **Refine** sends a follow-up to the agent on top of the change and checks again. A result is bound to the folder state it was computed on: if the folder changes, the result is `stale` and Accept is refused.
 - **Trust prompt.** Discovery only looks for executables. The first connection or run in a folder asks you to acknowledge the limits below. Connect lists models in an empty private directory. `rw run` needs `--trust`.
 - **`rw run`.** Review only by default. `--apply` writes a `passed` result, `--apply-anyway` also writes a result that is not green, and `rw undo` restores it. One exit code per outcome class. `--json` prints the receipt.
@@ -129,7 +129,7 @@ Repo Wizard 是一种新的编程 harness。agent 在你目录的私有副本里
 
 让编程 agent 改代码，最后往往是一长串聊天记录和一句"已完成"。改了哪些文件，测试跑没跑，跑的是不是这一版改动，都得自己翻。更麻烦的是，agent 是直接在你的目录里动手的。
 
-Repo Wizard 的流程有四步：Copy、Agent、Check、Result。harness 先给你的目录做一份私有副本，agent 带着它自己的工具在副本里改。harness 取出改动，放到另一份 agent 没碰过的全新副本里，跑你项目自己的检查命令。结果卡片上是一句固定的话，依据只有退出码、解析出的检查输出和 diff。只有"The check passed in a fresh copy."带绿色标记。检查没跑任何测试、改动动了已有的测试文件、根本没有检查，这几种情况各有各的句子，都不给绿色。检查之后目录又变了，原来的结论作废，需要重新运行。
+Repo Wizard 的流程有四步：Copy、Agent、Check、Result。harness 先给你的目录做一份私有副本，agent 带着它自己的工具在副本里改。harness 取出改动，放到另一份 agent 没碰过的全新副本里，跑你项目自己的检查命令。结果卡片上是一句固定的话，依据只有退出码、解析出的检查输出和 diff。只有"The check passed in a fresh copy."带绿色标记。可识别的摘要显示实际执行了 0 个测试、改动动了已有的测试文件、根本没有检查，这几种情况各有各的句子，都不给绿色。检查之后目录又变了，原来的结论作废，需要重新运行。
 
 你点 Accept，改动才写进目录，要么全部文件，要么一个都不写。收下之后还能 Undo，文件按原来的字节放回。
 
