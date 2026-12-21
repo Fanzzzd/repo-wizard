@@ -70,9 +70,9 @@ pnpm web:dev --open "?demo=1"
 
 ## rw tui
 
-同一套流程，在终端里完成。`rw tui` 包含在 `rw` 程序里。
+同一套流程，在终端里完成。`rw tui` 包含在 `rw` 程序里。一个终端就是一个会话，和 Codex、Claude Code、OpenCode 一样。在哪个目录启动，就在那个目录和它当前的分支上工作。要开第二个会话，再开一个终端（`rw tui --repo ../另一个工作树`）。多任务、多工作树并排管理放在桌面应用里。
 
-![终端画面。左列是两个任务和两个工作树。右列是目标、Read 4 files、Edit 2 files、Check passed 和 Ready 四个步骤，以及一张写着 The change passed your check 的卡片，下面标着 Enter Accept 和 u Discard。右上角是 SAMPLE · sample-agent。](assets/tui.png)
+![终端画面，只有一栏。顶部一行是 Repo Wizard、shop-app · main、check npm test 和 SAMPLE · sample-agent。下面依次是目标，Read 4 files、Edit 2 files、Check passed 和 Ready 四个步骤，以及一张写着 The change passed your check 的卡片，下面标着 Enter Accept 和 u Discard。最底下一行是 Sample project. Prepared change, no AI call.](assets/tui.png)
 
 由 `rw tui --demo` 在内置示例项目上的画面渲染而成。agent 这一步回放的是准备好的改动，检查（`npm test`）是真实执行的。
 
@@ -83,7 +83,7 @@ rw tui --repo . --verify "pnpm test:ui"
 
 `--demo` 会把示例复制到临时目录，跑检查需要 Node。不加这个参数时，`rw tui` 在你的仓库里工作，使用找到的第一个本机 agent，也可以用 `--agent` 指定。
 
-输入目标后按回车。出结果后，`Enter` 收下，`u` 丢弃。收下之后，`u` 撤销，`Enter` 完成。`d` 看 diff，`f` 列出 harness 读过和改过的文件。检查失败或没跑检查时，`a` 会先确认一次再收下。`t` 打开你的 shell，`?` 列出全部按键，`q` 退出。`rw tui` 需要真正的终端，脚本里请用 `rw run`。
+在 `›` 提示符后输入目标，按回车。出结果后，`Enter` 收下，`u` 丢弃。收下之后，`u` 撤销，`Enter` 完成，这一轮收成一行记录，提示符可以直接输入下一个目标。`d` 看 diff，`f` 列出 harness 读过和改过的文件。检查失败或没跑检查时，`a` 会先确认一次再收下。`t` 打开你的 shell，`?` 列出全部按键，`q` 退出。在提示符下，`/diff`、`/files`、`/check`、`/undo`、`/clear`、`/shell`、`/help`、`/quit` 做同样的事，`Ctrl+J` 或 `Shift+Enter` 换行，连按两次 `Ctrl+C` 或按 `Ctrl+D` 退出。`/undo` 在下一次运行开始前有效。在交互式终端里只输入 `rw` 也会打开 `rw tui`。`rw tui` 需要真正的终端，脚本里请用 `rw run`。
 
 ## 连接编程 agent
 

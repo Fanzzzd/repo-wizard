@@ -70,9 +70,9 @@ The header says **Sample · recorded**. The browser replays a run that the real 
 
 ## rw tui
 
-The same loop in a terminal. `rw tui` is part of the `rw` binary.
+The same loop in a terminal. `rw tui` is part of the `rw` binary. One terminal is one session, as in Codex, Claude Code or OpenCode. It works in the folder you start it in, on that folder's branch. For a second session, open another terminal (`rw tui --repo ../other-worktree`). The desktop app is where many tasks and worktrees sit side by side.
 
-![A terminal screen. The left column lists two tasks and two worktrees. The right column shows the goal, the steps Read 4 files, Edit 2 files, Check passed and Ready, and a card that says "The change passed your check" with the keys Enter Accept and u Discard. The top right corner reads SAMPLE · sample-agent.](docs/assets/tui.png)
+![A terminal screen with one column. The top line reads Repo Wizard, shop-app · main, check npm test and SAMPLE · sample-agent. Below it are the goal, the steps Read 4 files, Edit 2 files, Check passed and Ready, and a card that says "The change passed your check" with the keys Enter Accept and u Discard. The bottom line reads Sample project. Prepared change, no AI call.](docs/assets/tui.png)
 
 Rendered from `rw tui --demo` on the bundled sample project. The agent step replays a prepared change. The check (`npm test`) ran for real.
 
@@ -83,7 +83,7 @@ rw tui --repo . --verify "pnpm test:ui"
 
 `--demo` copies the sample into a temporary folder and needs Node for its check. Without it, `rw tui` works on your repository with the first local agent it finds, or the one you name with `--agent`.
 
-Type the goal and press Enter. On a result, `Enter` accepts and `u` discards. After Accept, `u` undoes and `Enter` finishes. `d` opens the diff and `f` lists the files the harness read and changed. `a` accepts a failed or unchecked change after asking once. `t` opens your shell, `?` lists every key and `q` quits. `rw tui` needs a real terminal. Use `rw run` in scripts.
+Type the goal at the `›` prompt and press Enter. On a result, `Enter` accepts and `u` discards. After Accept, `u` undoes and `Enter` finishes. The turn folds into a one-line receipt and the prompt is ready for the next goal. `d` opens the diff and `f` lists the files the harness read and changed. `a` accepts a failed or unchecked change after asking once. `t` opens your shell, `?` lists every key and `q` quits. At the prompt, `/diff`, `/files`, `/check`, `/undo`, `/clear`, `/shell`, `/help` and `/quit` do the same jobs, `Ctrl+J` or `Shift+Enter` adds a line, and `Ctrl+C` twice or `Ctrl+D` quits. `/undo` works until your next run. In an interactive terminal, `rw` alone opens `rw tui`. `rw tui` needs a real terminal. Use `rw run` in scripts.
 
 ## Connect a coding agent
 
