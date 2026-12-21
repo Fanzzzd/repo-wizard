@@ -252,7 +252,7 @@ function changeBody(h: H, m: AppModel) {
       h,
       label,
       h.input
-        .key(name + (m.timeoutReset ?? 0))
+        .key(name)
         .class('rw-field')
         .attrs({
           type: 'number',
@@ -260,10 +260,18 @@ function changeBody(h: H, m: AppModel) {
           max: String(maxTimeoutSecs),
           step: '1',
           'aria-label': label,
+          'aria-invalid': m.timeoutDraft?.field === name ? 'true' : undefined,
           title: locked ? lock : 'Whole seconds, 1 to 86,400',
         })
         .disabled(locked)
-        .value(String(taskTimeouts(m)[name]))
+        .value(
+          m.timeoutDraft?.field === name
+            ? m.timeoutDraft.value
+            : String(taskTimeouts(m)[name])
+        )
+        .on('input', e =>
+          M.SetTimeoutSecs({ field: name, value: e.value, editing: true })
+        )
         .on('change', e => M.SetTimeoutSecs({ field: name, value: e.value }))
     );
   return h.div.class('rw-set').children(

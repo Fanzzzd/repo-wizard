@@ -58,6 +58,10 @@ const Menu = S.Literals([
   'change',
   'run',
 ]);
+const timeoutEdit = {
+  field: S.Literals(['agentTimeoutSecs', 'checkTimeoutSecs']),
+  value: str,
+};
 const Fields = S.Literals([
   'instructions',
   'threadFilter',
@@ -437,7 +441,7 @@ export const AppModel = S.Struct({
   trustPrompt: S.optionalKey(maybe),
   pendingProbe: S.optionalKey(maybe),
   trustNotice: S.optionalKey(str),
-  timeoutReset: S.optionalKey(num),
+  timeoutDraft: S.optionalKey(S.NullOr(S.Struct(timeoutEdit))),
   /** A folder edit arrived while the open result was being rechecked. */
   recheck: S.optionalKey(S.Literals(['idle', 'busy', 'dirty'])),
   fileLoading: S.optionalKey(bool),
@@ -591,10 +595,7 @@ export const AppMessage = UiSchema.TaggedEnum({
   ResetVerifyCmd: {},
   ToggleAutoVerify: {},
   SetMaxTurns: { value: num },
-  SetTimeoutSecs: {
-    field: S.Literals(['agentTimeoutSecs', 'checkTimeoutSecs']),
-    value: str,
-  },
+  SetTimeoutSecs: { ...timeoutEdit, editing: S.optionalKey(bool) },
   TogglePermissionPrompts: {},
   TrustChecked: { rootPath: str, trusted: bool, notice: str, run: bool },
   TrustFolder: {},

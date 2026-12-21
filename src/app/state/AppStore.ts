@@ -138,6 +138,8 @@ export function transition(previous: AppModel, message: AppMessage) {
     }
   } else t.send(message);
   syncThread(t, previous, message);
+  if (model.timeoutDraft && model.menu !== 'change')
+    t.patch({ timeoutDraft: null });
   if (model.confirmation) t.patch({ menu: null, modal: null, drawer: null });
   // The thread filter menu belongs to the thread list, which a narrow window
   // shows in a drawer. Every other menu closes under a dialog or drawer.
@@ -843,13 +845,18 @@ function update(t: Transition, msg: AppMessage): void {
     case 'SetTimeoutSecs': {
       if (!isIdle(m) || isDemoPath(rootPath)) break;
       const value = Number(msg.value);
-      if (!validTimeout(value)) {
-        patch({ timeoutReset: serial });
+      if (validTimeout(value)) {
+        patch({ [msg.field]: value, timeoutDraft: null });
+      } else if (msg.editing) {
+        // Allow a temporarily empty number field while the user replaces it.
+        patch({ timeoutDraft: { field: msg.field, value: msg.value } });
+      } else {
+        patch({ timeoutDraft: null });
         notice(
           'Use a whole number from 1 to 86,400 seconds. The previous timeout was kept.',
           'warning'
         );
-      } else patch({ [msg.field]: value });
+      }
       break;
     }
     case 'SetField':

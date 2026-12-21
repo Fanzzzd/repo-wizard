@@ -453,6 +453,16 @@ describe('Run', () => {
     );
   });
 
+  it('keeps an empty timeout editable and pins valid input before blur', () => {
+    const edit = (value: string) =>
+      M.SetTimeoutSecs({ field: 'agentTimeoutSecs', value, editing: true });
+    const cleared = step({ ...trusted(), menu: 'change' }, edit(''));
+    expect(cleared.timeoutDraft?.value).toBe('');
+    const typed = step(cleared, edit('1'), edit('17'));
+    expect(typed.timeoutDraft).toBeNull();
+    expect(trialRequest(running(typed).run).agentTimeoutSecs).toBe(17);
+  });
+
   it('pins valid timeouts for runs and refinements and rejects invalid edits', () => {
     const limits = { agentTimeoutSecs: 1, checkTimeoutSecs: 86400 };
     const m = step(
