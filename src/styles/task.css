@@ -661,8 +661,10 @@
     display: block;
   }
 
+  /* Icon only: it reads like the other header icons, not like an empty field. */
   .rw-repository {
     padding: 5px;
+    background: transparent;
   }
 }
 @media (max-height: 740px) {

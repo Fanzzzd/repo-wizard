@@ -1041,19 +1041,37 @@
   font-family: var(--font-mono);
   font-size: 13px;
 }
+/* One row per step. The shown step carries a faint brand wash; accepted rows recede. */
+.rw-step-row {
+  margin-inline: -8px;
+  padding-inline: 8px;
+  border-radius: 6px;
+}
 .rw-step-row[aria-current] {
   font-weight: 600;
+  background: color-mix(in srgb, var(--brand) 7%, var(--background));
 }
 .rw-step-row[aria-current] .rw-index,
 .rw-current {
   color: var(--brand);
 }
 .rw-current {
-  font-size: 13px;
+  font-size: 12px;
+  font-weight: 600;
 }
 .rw-index {
   min-width: 14px;
   text-align: center;
+  color: var(--text-secondary);
+}
+.rw-step-row[data-place='folder']:not([aria-current]) .rw-ask {
+  color: var(--text-secondary);
+}
+.rw-step-row .rw-link {
+  color: var(--text-secondary);
+}
+.rw-step-row .rw-link:hover:not(:disabled) {
+  color: var(--brand);
 }
 .rw-pass {
   color: var(--success);
@@ -1077,9 +1095,19 @@
   color: var(--text-secondary);
   font-size: 13px;
 }
+/* The folder line: a label and a rule across the ladder. */
 .rw-folder {
-  justify-content: space-between;
+  gap: 10px;
+  font-size: 12px;
   font-weight: 500;
+}
+.rw-folder-label {
+  min-width: 0;
+}
+.rw-folder-rule {
+  flex: 1 1 24px;
+  min-width: 16px;
+  border-top: 1px solid color-mix(in srgb, var(--input) 60%, var(--background));
 }
 .rw-stat {
   white-space: nowrap;
@@ -1116,17 +1144,48 @@
 .rw-evidence .rw-card-icon {
   height: 28px;
 }
+/* Section names frame the content; the verdict and the files lead. */
 .rw-section-label {
-  font-size: 14px;
+  font-size: 13px;
   font-weight: 600;
   line-height: 28px;
+  color: var(--text-secondary);
+}
+.rw-section-sub {
+  display: block;
+  font-size: 12px;
+  font-weight: 400;
+  line-height: 16px;
 }
 .rw-evidence-line {
   margin-top: 4px;
 }
+/* Both scopes open the diff. They read as two quiet buttons, not as prose links. */
+.rw-stats {
+  gap: 8px;
+  flex-wrap: wrap;
+  padding-bottom: 2px;
+}
+.rw-stats .rw-link {
+  display: inline-flex;
+  align-items: center;
+  min-height: 26px;
+  padding: 0 9px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--card);
+  color: var(--foreground);
+  font-family: var(--font-mono);
+  font-size: 12px;
+}
+.rw-stats .rw-link:hover:not(:disabled) {
+  border-color: var(--input);
+  background: var(--card);
+  text-decoration: none;
+}
 .rw-file-row {
   display: grid;
-  grid-template-columns: 18px minmax(0, 1fr) auto 115px;
+  grid-template-columns: 18px minmax(0, 1fr) auto 96px;
   gap: 12px;
   align-items: center;
   width: 100%;
@@ -1134,6 +1193,10 @@
   text-align: left;
   border-radius: 4px;
   padding: 0 6px;
+}
+.rw-file-row + .rw-file-row {
+  border-top: 1px solid color-mix(in srgb, var(--border) 70%, transparent);
+  border-radius: 0;
 }
 .rw-file-row:hover,
 .rw-step-row:hover {
@@ -1175,8 +1238,13 @@
 .rw-current-sheet .rw-more summary {
   min-height: 30px;
   line-height: 30px;
-  color: var(--brand);
+  font-size: 13px;
+  color: var(--text-secondary);
   cursor: pointer;
+}
+.rw-current-sheet .rw-more summary:hover,
+.rw-current-sheet .rw-more[open] > summary {
+  color: var(--foreground);
 }
 .rw-activity,
 .rw-draft-body {
@@ -1192,6 +1260,50 @@
   font-size: 20px;
   font-weight: 600;
 }
+/* Working: one status line, then the instruction being worked on. */
+.rw-activity {
+  gap: 6px;
+  padding-bottom: 18px;
+  border-bottom: 1px solid var(--border);
+}
+.rw-activity-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+  min-width: 0;
+}
+.rw-activity-head strong {
+  font-size: 17px;
+  font-weight: 600;
+}
+.rw-activity-head .rw-working {
+  color: var(--text-secondary);
+}
+.rw-clock {
+  margin-left: auto;
+  font-family: var(--font-mono);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-secondary);
+}
+.rw-pulse {
+  width: 8px;
+  height: 8px;
+  flex: none;
+  border-radius: 50%;
+  background: var(--brand);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .rw-pulse {
+    animation: rw-pulse 1.6s ease-in-out infinite;
+  }
+}
+@keyframes rw-pulse {
+  50% {
+    opacity: 0.35;
+  }
+}
 .rw-prompt-dock {
   flex: none;
   min-height: 132px;
@@ -1204,13 +1316,39 @@
 }
 .rw-dock-line {
   min-height: 32px;
-  gap: 6px;
+  gap: 4px;
   flex-wrap: wrap;
 }
 .rw-dock-line #prompt-status {
   flex: 1;
   min-width: 100px;
   overflow-wrap: anywhere;
+}
+/* Tools in the dock share one weight and one ink. */
+.rw-dock-line > button:not([data-primary]),
+.rw-dock-line .rw-menu-trigger {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--foreground);
+}
+.rw-dock-line > button:not([data-primary]):disabled {
+  color: var(--muted-foreground);
+}
+.rw-dock-line > button svg {
+  flex: none;
+}
+/* An unsent draft holds every Accept path. The status says so with a lock. */
+.rw-prompt-dock[data-held] #prompt-status {
+  color: var(--warning);
+  font-weight: 500;
+}
+.rw-held-mark {
+  display: inline-flex;
+  margin-right: 6px;
+  vertical-align: -2px;
+}
+.rw-prompt-row {
+  align-items: flex-end;
 }
 .rw-prompt-row .rw-goal {
   height: 60px;
@@ -1221,14 +1359,21 @@
   field-sizing: fixed;
   font-size: 16px;
   line-height: 22px;
-  padding: 8px 12px;
+  padding: 9px 12px;
+  border-radius: 10px;
+  background: var(--card);
+}
+.rw-prompt-row .rw-goal:focus-visible {
+  border-color: var(--brand);
+  outline: 2px solid var(--ring);
+  outline-offset: 1px;
 }
 .rw-prompt-row [data-primary] {
   height: 42px;
   padding-inline: 20px;
+  border-radius: 8px;
 }
 .rw-dock-line .rw-menu-trigger {
-  font-size: 14px;
   min-width: 32px;
 }
 .rw-review .rw-change-footer {
@@ -1333,7 +1478,13 @@
   .rw-dock-line {
     font-size: 12px;
     line-height: 16px;
-    gap: 4px;
+    gap: 0 4px;
+    justify-content: flex-end;
+  }
+  /* The status takes its own line, so tools line up beside the primary action. */
+  .rw-dock-line #prompt-status {
+    flex: 1 0 100%;
+    padding-top: 4px;
   }
   .rw-prompt-row {
     gap: 8px;

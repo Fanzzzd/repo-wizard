@@ -14,6 +14,7 @@ import {
   ShieldAlert,
   Trash2,
   History,
+  Lock,
   Settings2,
   ChevronDown,
 } from 'lucide';
@@ -537,10 +538,15 @@ function running(h: H, m: AppModel) {
       .class('rw-activity')
       .attrs({ role: 'status' })
       .children(
-        h.strong(m.activeStep?.checking ? 'Rechecking' : 'Working'),
-        h.span.class('rw-working').attr('role', 'status').children(stage),
-        clock(m.single.elapsed),
-        h.p(inert(run?.prompt ?? '')),
+        h.div
+          .class('rw-activity-head')
+          .children(
+            h.span.class('rw-pulse').attr('aria-hidden', 'true'),
+            h.strong(m.activeStep?.checking ? 'Rechecking' : 'Working'),
+            h.span.class('rw-working').attr('role', 'status').children(stage),
+            h.span.class('rw-clock').children(clock(m.single.elapsed))
+          ),
+        h.p.class('rw-activity-ask').children(inert(run?.prompt ?? '')),
         m.review && h.small('Showing the previous result while this runs.')
       ),
     !!asked &&
@@ -747,9 +753,11 @@ function ladder(h: H, m: AppModel) {
     !task.pointer &&
     isIdle(m) &&
     m.review?.receipt.verdict_id !== 'stale';
+  // The boundary is a rule: rows above it are in the folder, rows below are pending.
   const folder = () =>
     h.div.class('rw-folder').children(
-      h.span(line),
+      h.span.class('rw-folder-label').children(line),
+      h.span.class('rw-folder-rule').attr('aria-hidden', 'true'),
       undo &&
         button(
           h,
@@ -786,7 +794,9 @@ function ladder(h: H, m: AppModel) {
         .class('rw-ladder-wide')
         .children(
           steps.length > 4 && link(h, steps.length - 4 + ' earlier', history),
-          ...recent.slice(0, split).map(s => stepRow(h, m, s)),
+          ...recent
+            .slice(0, split)
+            .map(s => stepRow(h, m, s).attr('data-place', 'folder')),
           folder(),
           ...recent.slice(split).map(s => stepRow(h, m, s)),
           !!aside &&
@@ -898,7 +908,10 @@ function sheetResult(h: H, m: AppModel) {
           .class('rw-section-label')
           .children(
             'Check',
-            m.viewing && ' · recorded at step ' + step?.ordinal
+            m.viewing &&
+              h.span
+                .class('rw-section-sub')
+                .children('recorded at step ' + step?.ordinal)
           ),
         h.div.class('rw-evidence-body').children(
           h.div.class('rw-card-title').children(
@@ -1227,7 +1240,7 @@ export function PromptDock(h: H, m: AppModel) {
       h,
       acceptLabel,
       propose(),
-      undefined,
+      locked ? Lock : undefined,
       filled ? 'brand' : 'outline',
       locked
     ).attrs({
@@ -1431,32 +1444,40 @@ export function PromptDock(h: H, m: AppModel) {
   }
   const showTools = !inDiff && !m.trustPrompt && !m.viewing && !run;
   const legacyMode = m.legacyClipboardEnabled && m.taskMode === 'clipboard';
+  // An unsent draft holds every write. Say so where the eye already is.
+  const held = draft && status.includes(draftBlock);
   return h.footer
     .key('dock')
     .class('rw-prompt-dock')
+    .attr('data-held', held ? 'draft' : undefined)
     .onMount(TrackReview({}))
     .children(
-      h.div
-        .class('rw-dock-line')
-        .children(
-          h.span
-            .class('rw-run-hint')
-            .id('prompt-status')
-            .attr('role', 'status')
-            .children(status),
-          showTools &&
-            task?.pointer &&
-            !draft &&
-            isIdle(m) &&
-            button(h, 'Back one', M.BackOne()).attr('title', modKey('[')),
-          showTools &&
-            !!task?.redo.length &&
-            !draft &&
-            button(h, 'Redo', M.RedoStep()),
-          showTools && settings,
-          showTools && more,
-          !legacyMode && secondary
-        ),
+      h.div.class('rw-dock-line').children(
+        h.span
+          .class('rw-run-hint')
+          .id('prompt-status')
+          .attr('role', 'status')
+          .children(
+            held &&
+              h.span
+                .class('rw-held-mark')
+                .attr('aria-hidden', 'true')
+                .children(icon(h, Lock, 13)),
+            status
+          ),
+        showTools &&
+          task?.pointer &&
+          !draft &&
+          isIdle(m) &&
+          button(h, 'Back one', M.BackOne()).attr('title', modKey('[')),
+        showTools &&
+          !!task?.redo.length &&
+          !draft &&
+          button(h, 'Redo', M.RedoStep()),
+        showTools && settings,
+        showTools && more,
+        !legacyMode && secondary
+      ),
       h.div
         .class('rw-prompt-row')
         .children(goalField(h, m, send), !legacyMode && action),

@@ -94,7 +94,12 @@ impl Canvas<'_> {
             &clip(&project, (w - len - 1).into()),
             Label,
         );
-        self.text(self.w - 2 - len, 0, len, &right, Violet);
+        // Only the sample marker is accented. Step and folder status read as facts.
+        let x = self.w - 2 - len;
+        self.text(x, 0, len, &right, Label);
+        if app.demo {
+            self.text(x, 0, len.min(6), "SAMPLE", Violet);
+        }
     }
     fn ladder(&mut self, app: &App) -> u16 {
         let t = &app.task;
@@ -356,15 +361,20 @@ impl Canvas<'_> {
             .iter()
             .fold((0, 0), |(a, r), f| (a + f.added, r + f.removed));
         let total = format!("{} files · +{a} -{d}", t.files.len());
-        let summary = if t.applied() {
-            format!("{total} written · 0 pending")
+        let (summary, scope) = if t.applied() {
+            (format!("{total} written · 0 pending"), String::new())
         } else if r.verdict_id == VerdictId::NoChange {
-            "Back to folder · 0 pending files".into()
+            ("Back to folder · 0 pending files".into(), String::new())
         } else {
-            format!("{total} · this step {} files · +{da} -{dd}", t.delta.len())
+            (
+                total,
+                format!(" · this step {} files · +{da} -{dd}", t.delta.len()),
+            )
         };
         self.bold(2, y, 9, "Changed", Label);
-        self.bold(11, y, w - 9, &summary, Text);
+        // The whole change leads; the latest step's share follows in a quieter tone.
+        let x = self.bold(11, y, w - 9, &summary, Text);
+        self.text(x, y, (w + 2).saturating_sub(x), &scope, Label);
         y += 1 + u16::from(!compact);
         let chain = app
             .task
