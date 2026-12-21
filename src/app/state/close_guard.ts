@@ -14,9 +14,9 @@ interface CloseDeps {
  * destroyed at once, in the middle of an Accept or Undo. The engine journals
  * both and would roll an interrupted one back on the next start, so nothing
  * is lost, but the window waits for the write to finish instead. A running
- * trial does not hold the window: the engine stops it on exit and it never
- * touched the folder. A second request while the first is still settling
- * joins it.
+ * trial does not hold the window: the engine stops it when its window is
+ * destroyed, and it never touched the folder. A second request while the
+ * first is still settling joins it.
  */
 export function closeGuard({ settle, destroy }: CloseDeps) {
   let closing: Promise<void> | null = null;

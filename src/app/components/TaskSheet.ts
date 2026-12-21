@@ -71,6 +71,7 @@ import {
 } from '../state/steps';
 import { button, icon, modKey, picker, popover, row } from './controls';
 import { FocusCurrent } from './ChangeNavigator';
+import { publishDockTop } from './toastFloor';
 type Kid = View.Input<AppMessage>;
 const plural = (n: number, word: string) =>
   n + ' ' + word + (n === 1 ? '' : 's');
@@ -688,6 +689,12 @@ function scopeLink(h: H, files: readonly TrialFile[], step = false) {
     .on('click', diff(step))
     .children(h.strong(label), ' ', h.span(summary));
 }
+/**
+ * A step's instruction on one line. What was sent while it ran is part of
+ * what was asked, so the ladder names it the way `rw tui` does.
+ */
+const askLine = (step: TaskStep) =>
+  inertLine([step.ask, ...step.amendments].join(' + '));
 function stepRow(h: H, m: AppModel, step: TaskStep, history = false) {
   const current = shownStep(m)?.id === step.id && !!m.review;
   const verdict =
@@ -704,7 +711,7 @@ function stepRow(h: H, m: AppModel, step: TaskStep, history = false) {
     (n, f) => ({ added: n.added + f.added, removed: n.removed + f.removed }),
     { added: 0, removed: 0 }
   );
-  const ask = inertLine(step.ask);
+  const ask = askLine(step);
   return h.div
     .key(step.id)
     .class('rw-step-row')
@@ -837,7 +844,7 @@ function ladder(h: H, m: AppModel) {
                     'aria-label': m.review.receipt.verdict_sentence,
                   })
                   .children(icon(h, Check)),
-              h.span.class('truncate').children(inertLine(step.ask)),
+              h.span.class('truncate').children(askLine(step)),
               icon(h, ChevronDown)
             ),
             ...rows(),
@@ -1100,10 +1107,12 @@ function history(h: H, m: AppModel) {
 const taskAttempt = (m: AppModel) =>
   !!m.task?.last_attempt && !!m.task.pointer && !m.viewing;
 // The input stays mounted. Keep the review opener and the sheet scroll position
-// with this window's dock while Monaco occupies the center pane.
+// with this window's dock while Monaco occupies the center pane, and tell the
+// notifications where the dock begins.
 const TrackReview = Mount.make('TrackReview', {}, (dock: HTMLElement) =>
   Effect.gen(function* () {
     const center = dock.parentElement!;
+    yield* publishDockTop(dock);
     const remember = (e: Event) => {
       const origin = (e.target as HTMLElement)?.closest<HTMLElement>(
         '[data-review-source]'

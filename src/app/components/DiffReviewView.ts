@@ -16,6 +16,7 @@ import {
   railHidden,
 } from './ChangeNavigator';
 import { button } from './controls';
+import { ReviewFoot } from './toastFloor';
 
 const back = (h: H, label: string, variant: 'ghost' | 'brand') =>
   button(h, label, M.SetView({ view: 'workspace' }), ArrowLeft, variant);
@@ -148,21 +149,24 @@ export function DiffReviewView(h: H, m: AppModel) {
             })
           )
       ),
-      h.footer.class('rw-change-footer').children(
-        h.div.class('rw-decision').children(
-          h.div.class('rw-check-line').children(
-            h.span
-              .class(tone === 'success' ? 'rw-verified' : 'rw-checks')
-              .attr('data-state', tone)
-              .children(
-                (!sample
-                  ? ''
-                  : r.run_id === SAMPLE_RUN_ID || r.run_id.startsWith('task-')
-                    ? 'Sample · recorded: '
-                    : 'Sample · example: ') + inertLine(r.verdict_sentence)
-              )
+      h.footer
+        .class('rw-change-footer')
+        .onMount(ReviewFoot({}))
+        .children(
+          h.div.class('rw-decision').children(
+            h.div.class('rw-check-line').children(
+              h.span
+                .class(tone === 'success' ? 'rw-verified' : 'rw-checks')
+                .attr('data-state', tone)
+                .children(
+                  (!sample
+                    ? ''
+                    : r.run_id === SAMPLE_RUN_ID || r.run_id.startsWith('task-')
+                      ? 'Sample · recorded: '
+                      : 'Sample · example: ') + inertLine(r.verdict_sentence)
+                )
+            )
           )
         )
-      )
     );
 }

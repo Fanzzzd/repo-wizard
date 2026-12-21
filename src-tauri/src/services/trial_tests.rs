@@ -8,6 +8,9 @@ use VerdictId::*;
 // Each test process owns its state directory and environment, including the
 // subprocesses simulating abrupt exit. No tests change the runner's HOME.
 fn isolated() -> Result<bool> {
+    isolated_with(&[])
+}
+fn isolated_with(extra: &[(&str, &str)]) -> Result<bool> {
     if std::env::var_os("RW_TEST_CHILD").is_some() {
         return Ok(false);
     }
@@ -19,6 +22,7 @@ fn isolated() -> Result<bool> {
         .env("RW_STATE_DIR", dir.path().join("state"))
         .env("DEMO_VALUE", "12 passed")
         .env("RW_SECRET_NONCE", "rw-unique-value-49ac")
+        .envs(extra.iter().copied())
         .output()?;
     assert!(
         result.status.success(),
@@ -718,5 +722,112 @@ async fn neutral_check_value_is_evidence_but_never_displayed_or_saved() -> Resul
     assert_eq!(*streamed.lock().unwrap(), "[redacted]\n");
     let saved = fs::read_to_string(bundle_path(&state(None)?, &receipt.run_id)?)?;
     assert!(!saved.contains("12 passed"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn tool_credentials_never_reach_events_receipts_or_state() -> Result<()> {
+    const HIDDEN: [&str; 5] = [
+        "IndexPass77Q",
+        "NodeValueQ3344",
+        "RegistryPass88Z",
+        "GitValueQ8812",
+        "UrlOnlyPass55",
+    ];
+    if isolated_with(&[
+        (
+            "UV_INDEX_URL",
+            "https://fixture:IndexPass77Q@index.invalid/simple",
+        ),
+        ("NODE_FIXTURE", "NodeValueQ3344"),
+        (
+            "CARGO_REGISTRIES_LOCAL_INDEX",
+            "sparse+https://ci:RegistryPass88Z@crates.invalid/index/",
+        ),
+        ("GIT_FIXTURE_VALUE", "GitValueQ8812"),
+        ("GIT_AUTHOR_NAME", "j"),
+        ("GIT_COMMITTER_NAME", "j"),
+    ])? {
+        return Ok(());
+    }
+    let d = fixture(false)?;
+    let root = d.path();
+    acknowledge_folder_trust(root)?;
+    // The agent prints each value whole, cut in two and one byte at a time.
+    // Agents and checks run without the harness's GIT_ variables, so that
+    // value is spelled out. Neither it nor the last password, which exists
+    // in no variable, appears whole in the instruction or the check command:
+    // both are stored as written.
+    let task = r#"def say(text):
+    send(dict(method="session/update",params=dict(update=dict(sessionUpdate="agent_message_chunk",content=dict(type="text",text=text)))))
+assert "GIT_FIXTURE_VALUE" not in os.environ
+spelled=["GitValue"+"Q8812","https://deploy:UrlOnly"+"Pass55@host.invalid/repo.git"]
+for value in [os.environ[n] for n in ("UV_INDEX_URL","NODE_FIXTURE","CARGO_REGISTRIES_LOCAL_INDEX")]+spelled:
+    say("just "+value+" adjusted\n")
+    say("just "+value[:9]); say(value[9:]+" adjusted\n")
+    for byte in "just "+value+" adjusted\n": say(byte)
+P('a').write_text('new')"#;
+    let check = r#"printf 'just %s' "$UV_INDEX_URL" | cut -c1-24 | tr -d '\n'; sleep 0.05
+printf '%s adjusted\n' "$UV_INDEX_URL" | cut -c20-
+printf '%s|%s|GitValue' "$NODE_FIXTURE" "$CARGO_REGISTRIES_LOCAL_INDEX"; printf 'Q8812\n'
+printf 'fetch https://deploy:UrlOnly'; sleep 0.05; printf 'Pass55@host.invalid/repo.git just adjusted\n'
+echo '1 passed'"#;
+    let seen = Arc::new(Mutex::new((String::new(), String::new(), String::new())));
+    let sink = seen.clone();
+    let receipt = run_trial(req(root, task, check), "test", move |event| {
+        let mut seen = sink.lock().unwrap();
+        seen.0.push_str(&serde_json::to_string(&event).unwrap());
+        match event {
+            TrialEvent::Agent(AcpStreamEvent::TextDelta(text)) => seen.1.push_str(&text),
+            TrialEvent::Check(text) => seen.2.push_str(&text),
+            _ => {}
+        }
+    })
+    .await?;
+    let (events, said, checked) = seen.lock().unwrap().clone();
+    assert_eq!(receipt.verdict_id, Passed, "{receipt:?}\n{events}");
+    assert_eq!(receipt.tests_run, Some(1));
+    let saved = serde_json::to_string(&receipt)?;
+    for hidden in HIDDEN {
+        assert!(!events.contains(hidden), "{hidden} in events");
+        assert!(!saved.contains(hidden), "{hidden} in receipt");
+    }
+    // A one-byte author name must not blank every "j" around the values.
+    assert_eq!(said.matches("just ").count(), 15, "{said}");
+    assert_eq!(said.matches(" adjusted\n").count(), 15, "{said}");
+    assert_eq!(
+        said.matches("just https://[redacted]@host.invalid/repo.git adjusted\n")
+            .count(),
+        3,
+        "{said}"
+    );
+    for output in [&checked, &receipt.check_output] {
+        assert!(
+            output.contains("fetch https://[redacted]@host.invalid/repo.git just adjusted"),
+            "{output}"
+        );
+        assert!(
+            output.contains("[redacted]|[redacted]|[redacted]"),
+            "{output}"
+        );
+        assert!(output.contains("1 passed"), "{output}");
+    }
+    let mut pending = vec![state(None)?];
+    let mut files = 0;
+    while let Some(dir) = pending.pop() {
+        for entry in fs::read_dir(dir)? {
+            let path = entry?.path();
+            if path.is_dir() {
+                pending.push(path);
+            } else if path.is_file() {
+                let text = String::from_utf8_lossy(&fs::read(&path)?).into_owned();
+                for hidden in HIDDEN {
+                    assert!(!text.contains(hidden), "{hidden} in {path:?}");
+                }
+                files += 1;
+            }
+        }
+    }
+    assert!(files > 0);
     Ok(())
 }

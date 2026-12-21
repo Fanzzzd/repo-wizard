@@ -3,6 +3,7 @@ pub mod demo;
 mod engine;
 mod snapshot;
 mod theme;
+mod tty;
 mod ui;
 
 use anyhow::{bail, ensure, Result};
@@ -17,8 +18,13 @@ use crossterm::{
     terminal::{self, EnterAlternateScreen, LeaveAlternateScreen},
 };
 use engine::LiveEngine;
-use ratatui::{backend::CrosstermBackend, Terminal};
-use repo_wizard::services::trial_sanitize::{sanitize_filename, sanitize_plain};
+use ratatui::{
+    backend::{Backend, ClearType, CrosstermBackend, WindowSize},
+    buffer::Cell,
+    layout::{Position, Size},
+    Terminal,
+};
+use repo_wizard::services::trial_sanitize::{sanitize_error, sanitize_redacted_plain};
 use std::{
     env,
     io::{self, IsTerminal},
@@ -29,7 +35,7 @@ use std::{
         Arc,
     },
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 use theme::{Depth, Theme};
 use tokio::sync::mpsc;
@@ -239,29 +245,38 @@ pub async fn entry(args: impl Iterator<Item = String>) -> Result<ExitCode> {
             return Ok(ExitCode::SUCCESS);
         }
         Err(err) => {
-            eprintln!("{}", sanitize_plain(&err.to_string()));
+            eprintln!("{}", sanitize_redacted_plain(&err.to_string()));
             return Ok(2.into());
         }
     };
     let (mut engine, mut app) = match LiveEngine::init(&args) {
         Ok(pair) => pair,
         Err(err) => {
-            eprintln!("{}", sanitize_filename(&err.to_string()));
+            eprintln!("{}", sanitize_error(&err.to_string()));
             return Ok(1.into());
         }
     };
-    let result = if let Some(size) = args.snapshot {
-        snapshot::export(&mut app, &mut engine, &args, size).await
-    } else {
-        interactive(&mut app, &mut engine, &args.theme)
-            .await
-            .map(|_| ExitCode::SUCCESS)
-    };
-    engine.close(&mut app).await?;
-    if args.snapshot.is_none() && result.is_ok() {
-        ledger(&app, &args.theme, io::stdout().lock())?;
+    if let Some(size) = args.snapshot {
+        let result = snapshot::export(&mut app, &mut engine, &args, size).await;
+        engine.close(&mut app).await?;
+        return result;
     }
-    result
+    let ended = interactive(&mut app, &mut engine, &args.theme).await;
+    // Stop the run, reclaim its copies and record the stop. This holds for a
+    // quit, a signal and a terminal that went away alike.
+    engine.close(&mut app).await?;
+    // Nothing can be printed on a terminal that is gone, an error included.
+    if matches!(ended, Ok(End::TerminalLost)) || tty::lost() {
+        return Ok(tty::HANGUP.into());
+    }
+    ended?;
+    if let Err(err) = ledger(&app, &args.theme, io::stdout().lock()) {
+        if tty::lost() || tty::is_loss(&err) {
+            return Ok(tty::HANGUP.into());
+        }
+        return Err(err.into());
+    }
+    Ok(ExitCode::SUCCESS)
 }
 
 fn ledger(app: &App, theme: &Theme, mut out: impl io::Write) -> io::Result<()> {
@@ -322,22 +337,94 @@ impl TerminalGuard {
         }
         Ok(guard)
     }
+    // A terminal that hung up has no modes left to restore. Leave it alone.
     fn restore() {
-        if KEYBOARD_ENHANCED.swap(false, Ordering::AcqRel) {
-            let _ = execute!(io::stdout(), PopKeyboardEnhancementFlags);
+        let enhanced = KEYBOARD_ENHANCED.swap(false, Ordering::AcqRel);
+        if !tty::output_lost() {
+            if enhanced {
+                let _ = execute!(io::stdout(), PopKeyboardEnhancementFlags);
+            }
+            let _ = execute!(
+                io::stdout(),
+                DisableBracketedPaste,
+                Show,
+                LeaveAlternateScreen
+            );
         }
-        let _ = execute!(
-            io::stdout(),
-            DisableBracketedPaste,
-            Show,
-            LeaveAlternateScreen
-        );
-        let _ = terminal::disable_raw_mode();
+        if !tty::input_lost() {
+            let _ = terminal::disable_raw_mode();
+        }
     }
 }
 impl Drop for TerminalGuard {
     fn drop(&mut self) {
         Self::restore();
+    }
+}
+
+/// The crossterm backend with the screen size kept here. ratatui asks for the
+/// size before every frame and crossterm answers by opening /dev/tty, which
+/// blocks on macOS once the terminal has hung up. Resize events carry the
+/// size, so no frame needs that call.
+struct Screen {
+    inner: CrosstermBackend<io::Stdout>,
+    size: Size,
+}
+impl Screen {
+    fn open() -> io::Result<Self> {
+        let (width, height) = terminal::size()?;
+        Ok(Self {
+            inner: CrosstermBackend::new(io::stdout()),
+            size: Size { width, height },
+        })
+    }
+}
+impl Backend for Screen {
+    type Error = io::Error;
+    fn draw<'a, I>(&mut self, content: I) -> io::Result<()>
+    where
+        I: Iterator<Item = (u16, u16, &'a Cell)>,
+    {
+        self.inner.draw(content)
+    }
+    fn append_lines(&mut self, n: u16) -> io::Result<()> {
+        self.inner.append_lines(n)
+    }
+    fn hide_cursor(&mut self) -> io::Result<()> {
+        self.inner.hide_cursor()
+    }
+    // ratatui shows the cursor again when the terminal value drops and
+    // prints a failure to stderr. On a terminal that is gone stderr is that
+    // same terminal, and the print would panic.
+    fn show_cursor(&mut self) -> io::Result<()> {
+        match self.inner.show_cursor() {
+            Err(err) if tty::is_loss(&err) || tty::output_lost() => Ok(()),
+            result => result,
+        }
+    }
+    fn get_cursor_position(&mut self) -> io::Result<Position> {
+        self.inner.get_cursor_position()
+    }
+    fn set_cursor_position<P: Into<Position>>(&mut self, position: P) -> io::Result<()> {
+        self.inner.set_cursor_position(position)
+    }
+    fn clear(&mut self) -> io::Result<()> {
+        self.inner.clear()
+    }
+    fn clear_region(&mut self, clear_type: ClearType) -> io::Result<()> {
+        self.inner.clear_region(clear_type)
+    }
+    fn size(&self) -> io::Result<Size> {
+        Ok(self.size)
+    }
+    fn window_size(&mut self) -> io::Result<WindowSize> {
+        Ok(WindowSize {
+            columns_rows: self.size,
+            pixels: Size::default(),
+        })
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        Backend::flush(&mut self.inner)
     }
 }
 
@@ -347,13 +434,25 @@ struct Reader {
     handle: Option<thread::JoinHandle<()>>,
 }
 impl Reader {
+    const POLL: Duration = Duration::from_millis(50);
     fn start() -> Self {
         let (tx, rx) = mpsc::unbounded_channel();
         let stop = Arc::new(AtomicBool::new(false));
         let paused = stop.clone();
         let handle = thread::spawn(move || {
             while !paused.load(Ordering::Acquire) {
-                let result = match event::poll(Duration::from_millis(50)) {
+                // crossterm retries a zero-byte read without end, so it must
+                // never read a terminal that hung up. Look first, and let
+                // that wait be the only one.
+                let wait = match tty::wait_input(Self::POLL) {
+                    Some(true) => {
+                        let _ = tx.send(Err(io::ErrorKind::BrokenPipe.into()));
+                        break;
+                    }
+                    Some(false) => Duration::ZERO,
+                    None => Self::POLL,
+                };
+                let result = match event::poll(wait) {
                     Ok(false) => continue,
                     Ok(true) => event::read(),
                     Err(err) => Err(err),
@@ -372,9 +471,20 @@ impl Reader {
     }
 }
 impl Drop for Reader {
+    // A shell that takes over the terminal needs the reader gone first, and
+    // a live reader ends within one poll. A reader caught inside crossterm
+    // by a hangup never returns, so the wait is bounded and that thread is
+    // left to end with the process.
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Release);
-        if let Some(handle) = self.handle.take() {
+        let Some(handle) = self.handle.take() else {
+            return;
+        };
+        let deadline = Instant::now() + Self::POLL * 10;
+        while !handle.is_finished() && !tty::lost() && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(2));
+        }
+        if handle.is_finished() {
             let _ = handle.join();
         }
     }
@@ -402,52 +512,89 @@ fn install_panic_hook() {
     }));
 }
 
-async fn interactive(app: &mut App, engine: &mut LiveEngine, theme: &Theme) -> Result<()> {
+#[derive(Debug, PartialEq, Eq)]
+enum End {
+    /// The user quit or a signal arrived. The terminal is still there.
+    Quit,
+    /// The terminal window closed or the connection dropped.
+    TerminalLost,
+}
+
+async fn interactive(app: &mut App, engine: &mut LiveEngine, theme: &Theme) -> Result<End> {
     install_panic_hook();
     // Register signal handlers before enabling raw mode or probing the tty.
     let shutdown = terminate();
     tokio::pin!(shutdown);
-    tokio::select! { biased; result=&mut shutdown=>{result?;return Ok(())}, _=std::future::ready(())=>() }
+    tokio::select! { biased; result=&mut shutdown=>{result?;return Ok(End::Quit)}, _=std::future::ready(())=>() }
+    let mut hangup = tty::watch();
+    // A lost terminal ends the session from wherever the loss shows first:
+    // the hangup watch, the input reader, a failed draw or SIGHUP. No path
+    // waits on the terminal again after that.
+    let lost = |err: io::Error| -> Result<End> {
+        if tty::lost() || tty::is_loss(&err) {
+            Ok(End::TerminalLost)
+        } else {
+            Err(err.into())
+        }
+    };
     // A shell receives the original tty exclusively. Join the input reader
     // before restoring cooked mode and start a fresh reader on return.
     'resume: loop {
-        let guard = TerminalGuard::enter()?;
-        let mut terminal = Terminal::new(CrosstermBackend::new(io::stdout()))?;
+        if tty::lost() {
+            return Ok(End::TerminalLost);
+        }
+        let guard = match TerminalGuard::enter() {
+            Ok(guard) => guard,
+            Err(err) => return lost(err),
+        };
+        let mut terminal = match Screen::open().and_then(Terminal::new) {
+            Ok(terminal) => terminal,
+            Err(err) => return lost(err),
+        };
         let mut reader = Reader::start();
         let mut tick = tokio::time::interval(Duration::from_millis(100));
         let mut dirty = true;
         loop {
             if dirty {
-                terminal.draw(|f| ui::draw(f, app, theme))?;
+                if let Err(err) = terminal.draw(|f| ui::draw(f, app, theme)) {
+                    return lost(err);
+                }
                 dirty = false;
             }
             tokio::select! {
-                result=&mut shutdown=>{result?;return Ok(())}
-                Some(input)=reader.rx.recv()=>{
-                    let action=match input?{
-                        Event::Key(key) if key.kind!=KeyEventKind::Release=>app.key(key),
-                        Event::Paste(text)=>{app.paste(&text);None},
-                        Event::Resize(..) if !app.busy()=>Some(Effect::Refresh),
-                        Event::Resize(..)=>None,
-                        _=>continue
+                result=&mut shutdown=>{result?;return Ok(End::Quit)}
+                _=hangup.recv()=>return Ok(End::TerminalLost),
+                input=reader.rx.recv()=>{
+                    let action=match input{
+                        // The reader stopped: nothing more can come from this terminal.
+                        None=>return lost(io::ErrorKind::UnexpectedEof.into()),
+                        Some(Err(err))=>return lost(err),
+                        Some(Ok(Event::Key(key))) if key.kind!=KeyEventKind::Release=>app.key(key),
+                        Some(Ok(Event::Paste(text)))=>{app.paste(&text);None},
+                        Some(Ok(Event::Resize(width,height)))=>{
+                            terminal.backend_mut().size=Size{width,height};
+                            (!app.busy()).then_some(Effect::Refresh)
+                        },
+                        Some(Ok(_))=>continue
                     };
                     dirty=true;
                     if let Some(effect)=action{
                         if let Err(err)=engine.execute(app,effect){
-                            app.turn.notice=sanitize_filename(&err.to_string());
+                            app.turn.notice=sanitize_error(&err.to_string());
                         }else if effect==Effect::Shell{
                             drop(reader);drop(terminal);drop(guard);
                             let shell=env::var_os("SHELL").unwrap_or_else(||if cfg!(windows){"cmd.exe"}else{"/bin/sh"}.into());
                             let mut command=tokio::process::Command::new(shell);
                             command.current_dir(&app.folder.root).kill_on_drop(true);
                             tokio::select!{
-                                result=&mut shutdown=>{result?;return Ok(())}
-                                status=command.status()=>if let Err(err)=status{app.turn.notice=sanitize_filename(&err.to_string());}
+                                result=&mut shutdown=>{result?;return Ok(End::Quit)}
+                                _=hangup.recv()=>return Ok(End::TerminalLost),
+                                status=command.status()=>if let Err(err)=status{app.turn.notice=sanitize_error(&err.to_string());}
                             }
-                            if let Err(e)=engine.refresh(app){app.turn.notice=sanitize_filename(&e.to_string());}
+                            if let Err(e)=engine.refresh(app){app.turn.notice=sanitize_error(&e.to_string());}
                             continue 'resume
                         }
-                        if app.quitting{return Ok(())}
+                        if app.quitting{return Ok(End::Quit)}
                     }
                 }
                 Some(message)=engine.rx.recv()=>{engine.receive(app,message);dirty=true;}
@@ -566,7 +713,10 @@ mod tests {
             panic!("panic hook probe");
         }
         let status = entry(args.into_iter()).await?;
-        ensure!(status == ExitCode::SUCCESS, "TUI refused the session.");
+        ensure!(
+            status == ExitCode::SUCCESS || status == ExitCode::from(tty::HANGUP),
+            "TUI refused the session."
+        );
         Ok(())
     }
 

@@ -122,8 +122,18 @@ export function updateTurn(t: Transition, msg: AppMessage) {
       break;
     case 'Discovered': {
       const first = msg.agents.find(isNativeFastAgent);
-      const selectedAgentId = m.selectedAgentId || first?.id || '';
+      // A Connect pressed before any folder was open named its agent. The
+      // folder opened since keeps that choice over its own saved one.
+      const waiting = rootPath ? m.chosenAgent : null;
+      const chosen =
+        waiting && agentConfig({ ...m, agents: msg.agents }, waiting)
+          ? waiting
+          : '';
+      const selectedAgentId = chosen || m.selectedAgentId || first?.id || '';
       patch({ agents: msg.agents, discovering: false, selectedAgentId });
+      if (chosen)
+        patch({ selectedModelId: pickDefaultModelId(getProbe(m, chosen)) });
+      if (waiting) patch({ chosenAgent: null });
       // Discovering executables must not launch them when opening a folder.
       // An explicit probe or provider selection starts the ACP handshake.
       break;
@@ -132,7 +142,11 @@ export function updateTurn(t: Transition, msg: AppMessage) {
       if (isDemoPath(rootPath)) break;
       const config = agentConfig(m, msg.id);
       if (!config || busy || m.probing.includes(msg.id)) break;
-      if (!rootPath) return send(M.OpenFolder());
+      if (!rootPath) {
+        // Connecting needs a folder. The choice waits for the one opened next.
+        patch({ chosenAgent: msg.id });
+        return send(M.OpenFolder());
+      }
       if (!m.trusted?.includes(rootPath)) {
         patch({
           preparing: 'connect',
@@ -192,6 +206,7 @@ export function updateTurn(t: Transition, msg: AppMessage) {
       patch({
         selectedAgentId: msg.id,
         selectedModelId: pickDefaultModelId(getProbe(m, msg.id)),
+        chosenAgent: null,
       });
       if (!getProbe(m, msg.id)?.ok) send(M.ProbeAcp({ id: msg.id }));
       break;

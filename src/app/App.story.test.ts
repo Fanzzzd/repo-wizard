@@ -1019,6 +1019,27 @@ describe('Sample honesty', () => {
     expect(run).not.toHaveBeenCalled();
     expect(write).not.toHaveBeenCalled();
   });
+  it('names what was sent while a step ran in that step of the ladder', () => {
+    const m = gallery('viewing_earlier');
+    const task = m.task!;
+    const steered = task.steps[1];
+    const label = steered.ask + ' + round the totals + keep the tax line';
+    expect(screenText(show(m))).not.toContain(steered.ask + ' + ');
+    const scene = show({
+      ...m,
+      task: {
+        ...task,
+        steps: task.steps.map(s =>
+          s.id === steered.id
+            ? { ...s, amendments: ['round the totals', 'keep the tax line'] }
+            : s
+        ),
+      },
+    });
+    // The wide ladder and its folded form both carry the whole line.
+    expect(screenText(scene).split(label).length - 1).toBeGreaterThanOrEqual(2);
+    expect(screenText(scene)).not.toContain(steered.ask + 'round');
+  });
   it('keeps one focusable prompt through history, draft and diff states', () => {
     for (const state of galleryStates) {
       const scene = show(gallery(state));

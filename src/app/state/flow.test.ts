@@ -18,7 +18,7 @@ import { paletteItems } from '../components/CommandPalette';
 import { TRUST_NOTICE } from '../components/TaskSheet';
 import { sampleModel } from '../testing';
 import * as check from '../terminal/check';
-import { transition } from './AppStore';
+import { projectData, transition } from './AppStore';
 import { liveTurn, trialRequest } from './acp';
 import { collectChanges, type Job } from './commands';
 import { canRunTask, initialModel, project, runReadiness } from './domain';
@@ -1226,6 +1226,59 @@ describe('Opening a folder', () => {
         worktrees: [localTree('/repo')],
       })
     );
+
+  it('keeps the agent whose Connect was pressed before the folder opened', () => {
+    const agents = [
+      agent('claude', 'Claude Code'),
+      agent('codex', 'Codex CLI'),
+    ];
+    const bare = step(initialModel(), M.Discovered({ agents }));
+    expect(runReadiness(bare).label).toBe('Connect Claude Code');
+    // Without a folder the press opens the picker and starts nothing.
+    const pressed = transition(bare, M.ProbeAcp({ id: 'codex' }));
+    expect(names(pressed.jobs)).toEqual(['OpenFolder']);
+    expect(pressed.model.probing).toEqual([]);
+    // A rescan while the picker is open does not use the choice up.
+    const waiting = step(pressed.model, M.Discovered({ agents }));
+    expect(waiting.selectedAgentId).toBe('claude');
+    const load = (m: AppModel, saved: typeof project) =>
+      transition(
+        { ...m, loading: true },
+        M.LoadedWorkspace({
+          rootPath: '/repo',
+          version: m.loadVersion,
+          tree,
+          project: saved,
+          worktrees: [localTree('/repo')],
+        })
+      );
+    // A folder saved with its own agent opens with that agent by default.
+    const saved = projectData(
+      step(load(bare, project).model, M.Discovered({ agents }))
+    );
+    const own = step(load(bare, saved).model, M.Discovered({ agents }));
+    expect(runReadiness(own).label).toBe('Connect Claude Code');
+    for (const stored of [project, saved]) {
+      const opened = load(waiting, stored);
+      expect(names(opened.jobs)).not.toContain('ProbeAcp');
+      const found = step(opened.model, M.Discovered({ agents }));
+      expect(runReadiness(found)).toMatchObject({
+        kind: 'connect',
+        label: 'Connect Codex CLI',
+        targets: ['codex'],
+      });
+      // Opening still starts nothing, and the choice is used once.
+      expect(found.probing).toEqual([]);
+      expect(found.chosenAgent).toBeNull();
+    }
+    // An agent that is gone when the folder opens is not selected.
+    const gone = step(
+      load(waiting, project).model,
+      M.Discovered({ agents: [agents[0]] })
+    );
+    expect(gone.selectedAgentId).toBe('claude');
+    expect(gone.chosenAgent).toBeNull();
+  });
 
   it('recovers interrupted sessions and asks which check the engine would pin', () => {
     const opened = open(project);

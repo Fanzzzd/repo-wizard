@@ -706,23 +706,12 @@
     min-height: 130px;
   }
 }
+/* Notifications float above the prompt dock and, in the diff, above the
+   review footer on top of it. Both are measured where they are mounted: the
+   dock grows with its toolbar and rises with the terminal panel, and the
+   footer stacks on narrow screens. A draft and Run check stay uncovered. */
 [data-side='bottom'][class*='group/toasts'] {
-  bottom: 64px;
-}
-/* The review footer grows with its check line and stacks on narrow screens.
-   Notifications sit above its tallest state so they never cover Run check. */
-body:has(.rw-review) [data-side='bottom'][class*='group/toasts'] {
-  bottom: 76px;
-}
-@media (max-width: 759px) {
-  body:has(.rw-review) [data-side='bottom'][class*='group/toasts'] {
-    bottom: 116px;
-  }
-}
-@media (max-width: 519px) {
-  body:has(.rw-review) [data-side='bottom'][class*='group/toasts'] {
-    bottom: 160px;
-  }
+  bottom: calc(var(--rw-dock-top, 64px) + var(--rw-review-foot, 0px) + 8px);
 }
 .rw-meta-row > .rw-line {
   flex-wrap: nowrap;

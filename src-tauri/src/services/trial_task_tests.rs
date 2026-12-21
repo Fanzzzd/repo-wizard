@@ -23,6 +23,8 @@ for line in sys.stdin:
         result=dict(sessionId="local")
     else:
         text=msg["params"]["prompt"][0]["text"]
+        if len(sys.argv)>1:
+            with open(sys.argv[1],"a") as log: print(json.dumps(text),file=log)
         ask=text.split("Current instruction:\n")[-1].splitlines()[0].split(". ",1)[1]
         f=Path("item")
         if ask=="first":
@@ -35,6 +37,9 @@ for line in sys.stdin:
             f.chmod(0o640)
         if ask=="erase": Path("extra").unlink()
         if ask=="append": f.write_text(f.read_text()+"!")
+        if ask=="wait":
+            f.write_text("half done")
+            __import__("time").sleep(60)
         result=dict(stopReason="end_turn")
     print(json.dumps(dict(jsonrpc="2.0",id=msg["id"],result=result)),flush=True)
 "#;
@@ -312,12 +317,195 @@ async fn replay_starts_clean_after_undo_and_keeps_current_instruction_verbatim()
     .await?;
     let step = replay.task.current().unwrap();
     assert_eq!(step.ask, "append");
-    assert_eq!(step.retry_of, second.pointer);
+    assert_eq!(step.replay_of, second.pointer);
+    assert!(step.retry_of.is_none());
     assert_eq!(step.replayed, ["1. first"]);
     assert!(step.parent.is_none());
     let (whole, _) = review_locked(&lock, &replay.task, &step.id)?;
     assert_eq!(whole.files.len(), 1);
     assert_eq!(whole.files[0].after.as_deref(), Some("original!"));
+    Ok(())
+}
+#[test]
+fn replayed_instructions_are_named_by_ordinal() {
+    let named = |lines: &[&str]| {
+        missing_instructions(&lines.iter().map(|l| l.to_string()).collect::<Vec<_>>())
+    };
+    assert_eq!(named(&[]), None);
+    assert_eq!(
+        named(&["1. one"]).unwrap(),
+        "The folder changed, so the working directory does not contain instruction 1. Apply it together with the current instruction."
+    );
+    assert_eq!(
+        named(&["2. two\n   + more", "3. three", "4. four"]).unwrap(),
+        "The folder changed, so the working directory does not contain instructions 2..4. Apply them together with the current instruction."
+    );
+    assert_eq!(
+        named(&["1. one", "3. three"]).unwrap(),
+        "The folder changed, so the working directory does not contain instructions 1, 3. Apply them together with the current instruction."
+    );
+}
+// The agent's own log of what it was sent, so the text is the delivered brief.
+#[tokio::test]
+async fn stale_replay_names_what_the_copy_lacks_and_only_a_retry_asks_for_another_way() -> Result<()>
+{
+    const INTRO: &str = "You are continuing one task.\nInstructions so far, oldest first. A later instruction overrides an earlier one where they conflict.\n";
+    const KEEP: &str = "\nKeep every earlier instruction the current one does not change.";
+    const MISSING: &str = "\nThe folder changed, so the working directory does not contain instructions 1..2. Apply them together with the current instruction.";
+    const SET_ASIDE: &str =
+        "\nAn earlier attempt at this instruction was set aside. Do it a different way.";
+    let (_temp, lock, t) = fixture()?;
+    let sent = tempfile::NamedTempFile::new()?;
+    let logged = |t: &Task| {
+        let mut req = request(t, "append");
+        req.config
+            .args
+            .push(sent.path().to_string_lossy().into_owned());
+        req
+    };
+    let delivered = || -> Result<String> {
+        let log = fs::read_to_string(sent.path())?;
+        Ok(serde_json::from_str(
+            log.lines().last().context("No brief was sent.")?,
+        )?)
+    };
+    let first = run(&lock, &t, "first").await?.task;
+    let second = run(&lock, &first, "append").await?.task;
+    let third = run(&lock, &second, "append").await?.task;
+    assert_eq!(third.current().unwrap().ordinal, 3);
+
+    // Three steps are pending when something else edits the folder.
+    fs::write(t.root.join("outside"), "external")?;
+    let source = third.pointer.clone().unwrap();
+    let replay = task_replay_step(
+        &lock,
+        &t.id,
+        third.generation,
+        &source,
+        logged(&third),
+        Arc::new(|_| {}),
+    )
+    .await?;
+    let step = replay.task.current().unwrap().clone();
+    assert_eq!(step.replay_of.as_ref(), Some(&source));
+    assert!(step.retry_of.is_none() && step.parent.is_none());
+    assert_eq!(step.replayed, ["1. first", "2. append"]);
+    let replay_brief =
+        format!("{INTRO}1. first\n2. append\nCurrent instruction:\n4. append{KEEP}{MISSING}");
+    assert_eq!(delivered()?, replay_brief);
+    assert_eq!(compose_task_brief(&replay.task, &step)?.text, replay_brief);
+    assert!(!serde_json::to_string(&step)?.contains("\"retry_of\":\""));
+
+    // Trying the replayed step again is a retry of it. The copy still lacks
+    // the earlier pending work, and now another approach is wanted.
+    let retry = task_retry_step(
+        &lock,
+        &t.id,
+        replay.task.generation,
+        &step.id,
+        logged(&replay.task),
+        Arc::new(|_| {}),
+    )
+    .await?;
+    let again = retry.task.current().unwrap();
+    assert_eq!(again.retry_of.as_ref(), Some(&step.id));
+    assert!(again.replay_of.is_none());
+    assert_eq!(
+        delivered()?,
+        format!(
+            "{INTRO}1. first\n2. append\nCurrent instruction:\n5. append{KEEP}{MISSING}{SET_ASIDE}"
+        )
+    );
+
+    // A retry with nothing replayed says only that.
+    let (_other, lock, t) = fixture()?;
+    let first = run(&lock, &t, "append").await?.task;
+    let source = first.pointer.clone().unwrap();
+    let retry = task_retry_step(
+        &lock,
+        &t.id,
+        first.generation,
+        &source,
+        logged(&first),
+        Arc::new(|_| {}),
+    )
+    .await?;
+    let again = retry.task.current().unwrap();
+    assert_eq!(again.retry_of.as_ref(), Some(&source));
+    assert!(again.replay_of.is_none() && again.replayed.is_empty());
+    assert_eq!(
+        delivered()?,
+        format!("{INTRO}Current instruction:\n2. append{KEEP}{SET_ASIDE}")
+    );
+    // A step stored before replays had their own field still loads.
+    let mut legacy = serde_json::to_value(again)?;
+    legacy.as_object_mut().unwrap().remove("replay_of");
+    assert!(serde_json::from_value::<Step>(legacy)?.replay_of.is_none());
+    Ok(())
+}
+// The claim registry is process-wide, so this one test owns every claim.
+#[tokio::test]
+async fn a_closed_window_stops_its_run_and_exit_waits_for_the_rest() -> Result<()> {
+    use super::super::trial_owner::{claim, release, settle, Work};
+    use std::time::{Duration, Instant};
+    let (_temp, lock, t) = fixture()?;
+    let copies = Folder::open(&lock)?.folder.join("copies");
+
+    // The window goes away the moment its run is announced, before the
+    // engine can be told to stop it. The run's next report stops it.
+    let window = claim("window");
+    let other = claim("other");
+    assert!(!other.at(Work::Check, "elsewhere"));
+    let out = window.follow(|event| {
+        if matches!(event, TaskEvent::Started(_)) {
+            release("window");
+        }
+    });
+    let began = Instant::now();
+    let first = task_run_step(&lock, &t.id, t.generation, request(&t, "wait"), out).await?;
+    assert!(began.elapsed() < Duration::from_secs(5));
+    assert_eq!(first.receipt.verdict_id, RunStopped);
+    assert!(first.task.active.is_none() && !copies.exists());
+    assert_eq!(fs::read_to_string(t.root.join("item"))?, "original");
+    assert!(window.at(Work::Trial, "a-later-run"));
+    assert!(!other.at(Work::Check, "elsewhere"));
+    // The same label opened again is not held to the earlier window's end.
+    assert!(!claim("window").at(Work::Trial, "another-run"));
+    drop(window);
+
+    // Exit gives up after its limit while a claim is still held.
+    let began = Instant::now();
+    assert!(!tokio::task::spawn_blocking(|| settle(Duration::from_millis(120))).await?);
+    assert!(began.elapsed() >= Duration::from_millis(120));
+    assert!(other.at(Work::Check, "elsewhere"));
+    drop(other);
+
+    // Exit stops a run in progress and returns once it has settled.
+    let run = async {
+        let window = claim("window");
+        let out = window.follow(|_| {});
+        task_run_step(
+            &lock,
+            &t.id,
+            first.task.generation,
+            request(&t, "wait"),
+            out,
+        )
+        .await
+    };
+    let exit = async {
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        let began = Instant::now();
+        let settled = tokio::task::spawn_blocking(|| settle(Duration::from_secs(5))).await;
+        (settled, began.elapsed())
+    };
+    let (second, (settled, took)) = tokio::join!(run, exit);
+    assert!(settled? && took < Duration::from_secs(4));
+    let second = second?;
+    assert_eq!(second.receipt.verdict_id, RunStopped);
+    assert!(second.task.active.is_none() && !copies.exists());
+    assert_eq!(fs::read_to_string(t.root.join("item"))?, "original");
+    assert!(settle(Duration::ZERO));
     Ok(())
 }
 #[tokio::test]

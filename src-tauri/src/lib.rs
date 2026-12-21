@@ -22,6 +22,7 @@ pub fn run() {
         args: Vec<String>,
         cwd: String,
     }
+    const EXIT_GRACE: std::time::Duration = std::time::Duration::from_secs(4);
 
     if services::trial_engine::recover_interrupted().is_err() {
         eprintln!("An interrupted trial needs recovery. Reopen the affected folder for details.");
@@ -49,11 +50,13 @@ pub fn run() {
                 .build(),
         )
         .plugin(tauri_plugin_http::init())
-        // A destroyed window can no longer release its shells itself. Shell
-        // ids carry the window label, so other windows keep theirs.
+        // A destroyed window can no longer release its shells or stop its
+        // run itself. Shell ids carry the window label and runs are claimed
+        // under it, so other windows keep theirs.
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::Destroyed = event {
                 services::pty_service::kill_pty_prefix(&format!("shell:{}:", window.label()));
+                services::trial_owner::release(window.label());
             }
         })
         .invoke_handler(tauri::generate_handler![
@@ -146,6 +149,10 @@ pub fn run() {
             if matches!(event, tauri::RunEvent::Exit) {
                 services::trial_engine::stop_all_trials();
                 services::pty_service::kill_all_pty();
+                // Stopping only asks. The process must outlive the request
+                // long enough for each run to end its process groups, remove
+                // its copies and record that it was stopped.
+                services::trial_owner::settle(EXIT_GRACE);
             }
         });
 }

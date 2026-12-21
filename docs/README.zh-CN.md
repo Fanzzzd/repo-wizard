@@ -70,7 +70,7 @@
 - **⋯** 里的 **Run check again** 在全新副本中复查当前提案，不新增步骤。停止尝试后仍可返回父步骤。过期时点 **Run again** 会从当前目录重新开始。
 - **Files**　右栏默认收起。运行之后列出改过的文件。用旧版提示词复制时，它是文件选择器。
 - **Terminal**　任务下方的停靠面板，有 **Shell** 标签页和存放检查输出的 **Check** 标签页。点顶栏的 **Terminal**，或按 `` Ctrl+` ``、`⌘J` 打开。`Shift+Esc` 把焦点移出 shell。窗口关闭时 shell 会话随之结束。
-- **任务列表**　左栏列出一个项目下的任务。点 **+** 在当前目录新建任务。**New task in a worktree** 让任务有自己的分支和目录。一个目录同一时间只跑一次试跑。桌面应用正在某个目录里运行、收下或撤销，`rw run` 正在那里工作，或者那里开着一个 `rw tui` 会话时，同目录的第二次运行会被拒绝，并指出占用者。可以在任务所在的行收起、置顶、归档、重命名或删除任务，筛选图标可以缩小列表。
+- **任务列表**　左栏列出一个项目下的任务。点 **+** 在当前目录新建任务。**New task in a worktree** 让任务有自己的分支和目录。一个目录同一时间只跑一次试跑。桌面应用正在某个目录里运行、收下或撤销，`rw run` 正在那里工作，或者那里开着一个 `rw tui` 会话时，同目录的第二次运行会被拒绝，并指出占用者。关闭窗口会停止它发起的运行，退出应用时会等几秒让正在进行的试跑停下，目录随之释放，不会留下仍标为运行中的步骤。可以在任务所在的行收起、置顶、归档、重命名或删除任务，筛选图标可以缩小列表。
 - **命令与设置**　`⌘K` 打开命令面板：任务、文件、目标模板、agent、模型和主题。`⌘P` 找文件，`⌘O` 打开仓库。**More** 菜单里有 **Settings**、**Task history**（步骤、分支和以前写过的目标）和 **Dark mode**。Settings 里有主题、音效、审查用的字母快捷键、桌面启动器和旧版提示词选项。
 
 Windows 和 Linux 上把 `⌘` 换成 Ctrl。在 diff 视图里，`j` / `k` 切换文件，`d` 切换并排和行内视图。字母键不会往你的目录里写东西。可在 Settings 关闭字母快捷键。
@@ -127,7 +127,7 @@ rw tui --repo . --verify "pnpm test:ui"
 | `/shell`、`/help`、`//` | 在实际目录打开 shell、列出命令，或输入以斜杠开头的指令。 |
 | `Ctrl+U`、`Ctrl+C`、`Ctrl+D`、`/quit`、`/exit` | 清草稿。Ctrl+C 停止或清空，连按两次退出。最后三项都能退出。 |
 
-最小尺寸是 60 x 16。小于这个尺寸时，屏幕只显示一行：Resize to at least 60 x 16.。`--color never`、`NO_COLOR` 和 `--ascii` 可以去掉颜色和制表符。在交互式终端里只输入 `rw` 也会打开 `rw tui`。`rw tui` 需要真正的终端，脚本里请用 `rw run`。
+最小尺寸是 60 x 16。小于这个尺寸时，屏幕只显示一行：Resize to at least 60 x 16.。`--color never`、`NO_COLOR` 和 `--ascii` 可以去掉颜色和制表符。在交互式终端里只输入 `rw` 也会打开 `rw tui`。`rw tui` 需要真正的终端，脚本里请用 `rw run`。会话进行中终端消失时，`rw tui` 会停止 agent 和检查、删除试跑副本、记录 `run_stopped`、释放目录，并以 129 退出。
 
 ## 连接编程 agent
 
@@ -196,7 +196,7 @@ rw undo --repo .
 | 15 | `run_stopped` |
 | 130 | SIGINT |
 
-每个结果都有一份 JSON 回执：运行 id、结论 id 和句子、基准提交和指纹、`diff_sha256`、每个文件操作及其 `before_sha256` 和 `after_sha256`、检查命令及其来源（`pinned`、`detected` 或 `none`）、证据类别、退出码、执行的测试数、setup 命令、受保护路径上的改动、尝试次数、agent id、`env`、时间戳和 `rw` 版本。应用失败时，`apply_status` 为 `refused`，`apply_error` 给出原因，`applied` 和 `green` 均为 false。回执保留检查证据。回执和撤销用的备份存在 `~/.repo-wizard/state` 下。设置 `RW_STATE_DIR` 可以换位置，但必须在你的目录之外。
+每个结果都有一份 JSON 回执：运行 id、结论 id 和句子、基准提交和指纹、`diff_sha256`、每个文件操作及其 `before_sha256` 和 `after_sha256`、检查命令及其来源（`pinned`、`detected` 或 `none`）、证据类别、退出码、执行的测试数、setup 命令、受保护路径上的改动、尝试次数、agent id、`env`、时间戳和 `rw` 版本。应用失败时，`apply_status` 为 `refused`，`apply_error` 给出原因，`applied` 和 `green` 均为 false。回执保留检查证据。`rw run --apply` 无法再次询问，写入失败即结束本次运行：结论变为 `refused`，退出码为 13，`prior_verdict` 保留检查得出的结果。桌面应用和 `rw tui` 会保留该结果并写明原因，排除原因后可以再次 Accept。回执和撤销用的备份存在 `~/.repo-wizard/state` 下。设置 `RW_STATE_DIR` 可以换位置，但必须在你的目录之外。
 
 `rw run --responses-url` 以及配套的参数（`--hybrid`、`--terminal-mode`、`--dry-run`、`--max-turns`）是只用于可信容器的评测模式。它们走另一套流程，见 [`rw run` 的各种模式](./BENCHMARKS.md#cli-modes)。不属于所选模式的参数会被拒绝，退出码为 2。
 

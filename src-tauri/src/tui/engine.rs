@@ -6,7 +6,7 @@ use repo_wizard::{
         trial_check::VerdictId,
         trial_engine::{self as trial, TrialEvent, TrialRequest},
         trial_lock::FolderLock,
-        trial_sanitize::{redact, sanitize_filename},
+        trial_sanitize::{redact, sanitize_error, sanitize_filename},
         trial_task::{self as task, Outcome, TaskEvent},
     },
     types::AcpAgentConfig,
@@ -479,7 +479,7 @@ impl LiveEngine {
                 turn.amending = false;
                 if let Err(e) = result {
                     turn.goal.insert(&text);
-                    turn.notice = sanitize_filename(&e.to_string());
+                    turn.notice = sanitize_error(&e.to_string());
                 } else {
                     turn.prompt.push_str("\n+ ");
                     turn.prompt.push_str(&text);
@@ -495,7 +495,7 @@ impl LiveEngine {
                     Ok(out) => {
                         app.task = out.task;
                         if let Err(e) = self.present(app) {
-                            app.turn.notice = sanitize_filename(&redact(&e.to_string()));
+                            app.turn.notice = sanitize_error(&e.to_string());
                         }
                         if app.task.last_attempt.is_some() {
                             app.turn.result = Some(out.receipt);
@@ -503,7 +503,7 @@ impl LiveEngine {
                     }
                     Err(e) => {
                         let _ = self.refresh(app);
-                        app.turn.notice = sanitize_filename(&redact(&e.to_string()));
+                        app.turn.notice = sanitize_error(&e.to_string());
                         if !app.turn.checking && app.turn.goal.text.is_empty() {
                             app.turn.goal.insert(&app.turn.prompt);
                         }

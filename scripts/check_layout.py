@@ -228,7 +228,16 @@ MEASURE = (
     }).map(label);
   const icon = document.querySelector('.rw-card-icon');
   const hue = value => { const [r, g, b] = rgba(value); return g > r + 40 && g > b + 20; };
+  // The lower edge of the notification stack against what is pinned beneath it.
+  const stack = document.querySelector("[data-side='bottom'][class*='group/toasts']");
+  const pinned = [...document.querySelectorAll('.rw-prompt-dock, .rw-review .rw-change-footer')]
+    .filter(shown);
+  const notice = stack && pinned.length ? {
+    edge: innerHeight - parseFloat(getComputedStyle(stack).bottom),
+    floor: Math.min(...pinned.map(el => el.getBoundingClientRect().top)),
+  } : null;
   return {
+    notice,
     state: sheet?.dataset.state ?? null,
     review: !!document.querySelector('.rw-review'),
     chip: [...document.querySelectorAll('.rw-sample')].filter(shown).map(el => el.innerText.trim()),
@@ -521,6 +530,12 @@ def screen(page, state, width, height, tag):
     check(not m["cut"], f"{tag}: clipped text: {m['cut']}")
     check(not m["outside"], f"{tag}: controls leave the viewport sideways: {m['outside']}")
     check(not m["overlaps"], f"{tag}: controls overlap: {m['overlaps']}")
+    # A notification must not sit on the prompt, where a draft is typed, or on Run check.
+    notice = m["notice"]
+    check(
+        notice is not None and notice["edge"] <= notice["floor"] + 0.5,
+        f"{tag}: a notification would cover the prompt or the review footer: {notice}",
+    )
     check(not m["unexplained"], f"{tag}: disabled without a reason: {m['unexplained']}")
     check(not m["tabindex"], f"{tag}: positive tabindex on {m['tabindex']}")
     check(m["reduced"] and m["moving"] == 0, f"{tag}: {m['moving']} animations run")

@@ -7,7 +7,7 @@ use super::{
         self as engine, read, save, Bundle, Folder, Phase, TrialEvent, TrialReceipt, TrialRequest,
     },
     trial_lock::{key, now, private_dir, TrialLock},
-    trial_sanitize::{redact, sanitize_filename, sanitize_plain},
+    trial_sanitize::{sanitize_error, sanitize_filename, sanitize_redacted_plain},
 };
 use anyhow::{ensure, Context, Result};
 use serde::{Deserialize, Serialize};
@@ -59,7 +59,13 @@ pub struct Step {
     pub epoch: u64,
     pub ask: String,
     pub amendments: Vec<String>,
+    /// The step this one tries again, in the same folder state. A retry
+    /// asks for a different approach.
     pub retry_of: Option<String>,
+    /// The step this one runs again because the folder changed under it. A
+    /// replay repeats the request as it was.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replay_of: Option<String>,
     pub run_id: String,
     pub bundle_id: String,
     pub diff_sha256: String,
@@ -151,7 +157,7 @@ fn run_id() -> String {
     format!("task-{}", uuid())
 }
 fn clean(text: &str) -> String {
-    sanitize_plain(&redact(text))
+    sanitize_redacted_plain(text)
 }
 fn location(root: &Path) -> Result<Folder> {
     let root = root.canonicalize()?;
@@ -472,11 +478,7 @@ fn interrupted(t: &mut Task, reason: &str) -> Result<()> {
         .iter_mut()
         .find(|s| s.id == active.step_id)
         .context("Missing active step.")?;
-    let mut a = attempt(
-        step,
-        VerdictId::RunStopped,
-        Some(sanitize_filename(&redact(reason))),
-    );
+    let mut a = attempt(step, VerdictId::RunStopped, Some(sanitize_error(reason)));
     a.run_id = active.run_id;
     step.attempts.push(a.clone());
     if !active.checking {
@@ -819,6 +821,33 @@ fn instruction(s: &Step, accepted: bool) -> String {
     }
     line
 }
+fn missing_instructions(replayed: &[String]) -> Option<String> {
+    let ordinals = replayed
+        .iter()
+        .filter_map(|line| line.split_once('.')?.0.parse::<u64>().ok())
+        .collect::<Vec<_>>();
+    let (named, them) = match ordinals.as_slice() {
+        [] if replayed.is_empty() => return None,
+        [] => ("the earlier pending instructions".to_string(), "them"),
+        [one] => (format!("instruction {one}"), "it"),
+        [first, .., last] if ordinals.windows(2).all(|pair| pair[1] == pair[0] + 1) => {
+            (format!("instructions {first}..{last}"), "them")
+        }
+        many => (
+            format!(
+                "instructions {}",
+                many.iter()
+                    .map(u64::to_string)
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+            "them",
+        ),
+    };
+    Some(format!(
+        "The folder changed, so the working directory does not contain {named}. Apply {them} together with the current instruction."
+    ))
+}
 pub fn compose_task_brief(t: &Task, s: &Step) -> Result<Brief> {
     let chain = t.chain(s.parent.as_deref())?;
     let seeded = t
@@ -833,6 +862,13 @@ pub fn compose_task_brief(t: &Task, s: &Step) -> Result<Brief> {
         "Current instruction:\n{}\nKeep every earlier instruction the current one does not change.",
         instruction(s, false)
     );
+    // Pending steps that sat under a replayed step are gone from the working
+    // directory with the folder state they were built on. Their requests are
+    // listed above. Say that their results are not.
+    if let Some(missing) = missing_instructions(&s.replayed) {
+        tail.push('\n');
+        tail.push_str(&missing);
+    }
     if s.retry_of.is_some() {
         tail.push_str(
             "\nAn earlier attempt at this instruction was set aside. Do it a different way.",
@@ -900,6 +936,7 @@ fn new_step(t: &mut Task, ask: String, parent: Option<String>, retry_of: Option<
         ask,
         amendments: vec![],
         retry_of,
+        replay_of: None,
         run_id: run_id.clone(),
         bundle_id: run_id,
         diff_sha256: String::new(),
@@ -1237,7 +1274,14 @@ async fn start(
         t.pointer = None;
         t.redo.clear();
     }
-    let mut s = new_step(&mut t, ask, parent, source.map(str::to_owned));
+    let source = source.map(str::to_owned);
+    let (retry_of, replay_of) = if replay {
+        (None, source)
+    } else {
+        (source, None)
+    };
+    let mut s = new_step(&mut t, ask, parent, retry_of);
+    s.replay_of = replay_of;
     s.amendments = amendments;
     s.replayed = replayed;
     s.omitted = compose_task_brief(&t, &s)?.omitted;

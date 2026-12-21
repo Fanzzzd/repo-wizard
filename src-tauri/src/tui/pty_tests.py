@@ -54,7 +54,7 @@ for line in sys.stdin:
 
 
 class Terminal:
-    def __init__(self, *args):
+    def __init__(self, *args, controlling=False):
         self.master, self.slave = os.openpty()
         self.original = termios.tcgetattr(self.slave)
         self.size(100, 28)
@@ -66,8 +66,11 @@ class Terminal:
         if LIBTEST:
             env["RW_TUI_TEST_ARGS"] = json.dumps(argv[1:])
             argv = ["--exact", "tui::tests::terminal_child", "--nocapture"]
+        # A controlling terminal makes the kernel send SIGHUP when it goes away.
+        claim = (lambda: fcntl.ioctl(0, termios.TIOCSCTTY, 0)) if controlling else None
         self.proc = subprocess.Popen([RW, *argv], stdin=self.slave, stdout=self.slave,
-                                     stderr=self.slave, start_new_session=True, env=env)
+                                     stderr=self.slave, start_new_session=True, env=env,
+                                     preexec_fn=claim)
         self.data = b""
         self.mark = 0
         self.x=self.y=0
@@ -80,8 +83,14 @@ class Terminal:
         if self.proc.poll() is None:
             self.proc.kill()
         self.proc.wait()
-        os.close(self.master)
+        if self.master is not None:
+            os.close(self.master)
         os.close(self.slave)
+
+    def hang_up(self):
+        """The window closes or the connection drops: the pty master goes away."""
+        os.close(self.master)
+        self.master = None
 
     def size(self, cols, rows):
         self.canvas={}
@@ -153,6 +162,18 @@ keys = b"dfuqatcey?"
 enter = b"\r"
 clear = b"\x15"
 esc = b"\x1b"
+
+
+KEEP = "Keep every earlier instruction the current one does not change."
+SET_ASIDE = "An earlier attempt at this instruction was set aside. Do it a different way."
+
+
+def sent():
+    return [json.loads(line) for line in observed.read_text().splitlines()] if observed.exists() else []
+
+
+def brief():
+    return sent()[-1][0]
 
 
 def task():
@@ -315,6 +336,52 @@ def recovery():
         finish(t,clear+b"/quit\r")
 
 
+def gone(pid):
+    deadline = time.monotonic() + 2
+    while True:
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return
+        assert time.monotonic() < deadline, f"agent {pid} outlived its session"
+        time.sleep(0.05)
+
+
+def hangup():
+    """Losing the terminal ends the session cleanly, idle or mid-run, with or without SIGHUP."""
+    for controlling in [False, True]:
+        for busy in [True, False]:
+            pid = None
+            with Terminal("--new", controlling=controlling) as t:
+                t.expect(b"Describe the change")
+                if busy:
+                    n = len(sent())
+                    t.send(b"wait\r")
+                    t.wait(lambda: len(sent()) > n)
+                    pid = sent()[-1][2]
+                    os.kill(pid, 0)
+                t.hang_up()
+                started = time.monotonic()
+                code = t.proc.wait(timeout=5)
+                assert time.monotonic() - started < 5
+                # The test harness wraps the session, so only the real binary reports the code.
+                assert LIBTEST or code == 129, code
+                # The session itself stopped the run. Nothing waits for the next start.
+                assert not list(state.glob("*/copies/*"))
+                snapshot = task()
+                assert snapshot["active"] is None
+                if busy:
+                    assert snapshot["last_attempt"]["verdict_id"] == "run_stopped"
+                    assert snapshot["steps"][-1]["state"] == "failed"
+                    gone(pid)
+            # The folder lock went with it: the next session opens.
+            with Terminal() as t:
+                t.expect(b"Run stopped" if busy else b"Describe the change")
+                t.expect(b"Enter send")
+                assert t.proc.poll() is None
+                finish(t, clear + b"/quit\r")
+
+
 def commands():
     data = root / "data"
     with Terminal("--new") as t:
@@ -334,10 +401,37 @@ def commands():
         t.send(b"/retry\r")
         t.wait(lambda: current(3))
         t.expect(b"/accept writes")
+        assert brief().endswith("3. change\n" + KEEP + "\n" + SET_ASIDE)
+        retried = task()["steps"][-1]
+        assert retried["retry_of"] and "replay_of" not in retried
         data.write_text("outside")
         confirm(t,b"/accept")
         t.expect(b"folder changed")
         assert data.read_text()=="outside"
+        # Running a stale step again repeats the request. It is not a retry.
+        t.send(b"/retry\r")
+        t.wait(lambda: current(4))
+        t.expect(b"/accept writes")
+        assert brief().endswith("4. change\n" + KEEP)
+        replayed = task()["steps"][-1]
+        assert replayed["replay_of"] and not replayed["retry_of"]
+        # With a second step pending on top, a replay folds the first one in
+        # and tells the agent its copy lacks that work.
+        t.send(b"more\r")
+        t.wait(lambda: current(5))
+        t.expect(b"/accept writes")
+        data.write_text("elsewhere")
+        confirm(t,b"/accept")
+        t.expect(b"folder changed")
+        t.send(b"/retry\r")
+        t.wait(lambda: current(6))
+        t.expect(b"/accept writes")
+        assert brief().endswith(
+            "4. change\nCurrent instruction:\n6. more\n" + KEEP + "\nThe folder changed, so the "
+            "working directory does not contain instruction 4. Apply it together with the "
+            "current instruction.")
+        assert task()["steps"][-1]["replayed"] == ["4. change"]
+        assert data.read_text()=="elsewhere"
         confirm(t,b"/clear")
         t.expect(b"Session cleared")
         finish(t)
@@ -357,6 +451,7 @@ with TemporaryDirectory() as temp:
     lifecycle()
     recovery()
     commands()
+    hangup()
     for action in [b"/quit\r", b"\x04", b"\x03\x03", signal.SIGINT, signal.SIGHUP, signal.SIGTERM]:
         with Terminal() as t:
             t.expect(b"Describe the change")

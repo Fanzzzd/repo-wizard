@@ -480,6 +480,8 @@ export const AppModel = S.Struct({
   /** The folder waiting on the trust notice before its run starts. */
   trustPrompt: S.optionalKey(maybe),
   pendingProbe: S.optionalKey(maybe),
+  /** The agent whose Connect was pressed before any folder was open. */
+  chosenAgent: S.optionalKey(maybe),
   trustNotice: S.optionalKey(str),
   timeoutDraft: S.optionalKey(S.NullOr(S.Struct(timeoutEdit))),
   /** A folder edit arrived while the open result was being rechecked. */

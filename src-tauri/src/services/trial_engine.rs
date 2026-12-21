@@ -7,7 +7,10 @@ use super::{
     trial_check::{self, CheckClass, DetectedCheck, VerdictContext, VerdictId},
     trial_diff::{self as diff, ChangeOp, EnvMode, Fingerprint, Operation, MAX_IMPORT_FILE_BYTES},
     trial_lock::{key, now, private_dir, private_file, TrialLock},
-    trial_sanitize::{redact, sanitize_check_sgr, sanitize_filename, sanitize_plain, Redactor},
+    trial_sanitize::{
+        redact, sanitize_check_sgr, sanitize_error, sanitize_filename, sanitize_plain,
+        sanitize_redacted_plain, Redactor,
+    },
 };
 use crate::types::{AcpAgentConfig, AcpStreamEvent};
 use anyhow::{bail, ensure, Context, Result};
@@ -130,7 +133,7 @@ pub struct TrialReceipt {
 impl TrialReceipt {
     pub(super) fn set(&mut self, id: VerdictId, reason: &str) {
         self.verdict_id = id;
-        self.reason = (!reason.is_empty()).then(|| sanitize_filename(reason));
+        self.reason = (!reason.is_empty()).then(|| sanitize_error(reason));
         self.green = !self.partial && trial_check::is_green(self.check_verdict());
         self.verdict_sentence = self.sentence(id);
         self.finished_at = now();
@@ -654,7 +657,7 @@ fn permission_prompt(emit: Emit) -> acp_service::PermissionPrompt {
             PERMISSIONS.lock().unwrap().insert(pending.0.clone(), tx);
             emit(TrialEvent::Permission {
                 request_id: pending.0.clone(),
-                title: sanitize_filename(&redact(&title)),
+                title: sanitize_error(&title),
             });
             rx.await.unwrap_or(false)
         })
@@ -833,7 +836,7 @@ fn new_bundle(
         max_tries: req.max_tries,
         agent_timeout_secs: req.agent_timeout_secs,
         check_timeout_secs: req.check_timeout_secs,
-        agent_id: sanitize_filename(&redact(&req.config.id)),
+        agent_id: sanitize_error(&req.config.id),
         env: EnvMode::Copied,
         stale_paths: vec![],
         ignored_omitted: 0,
@@ -878,13 +881,13 @@ fn agent_output(emit: &Emit) -> impl FnMut(AcpStreamEvent) + '_ {
         match event {
             TextDelta(s) => delta(text.push(s.as_bytes()), TextDelta),
             ThoughtDelta(s) => delta(thought.push(s.as_bytes()), ThoughtDelta),
-            Status(s) => send(Status(sanitize_plain(&redact(&s)))),
+            Status(s) => send(Status(sanitize_redacted_plain(&s))),
             Error(_) => send(Error("Agent error.".into())),
             Done { stop_reason, .. } => {
                 delta(text.finish(), TextDelta);
                 delta(thought.finish(), ThoughtDelta);
                 send(Done {
-                    stop_reason: sanitize_plain(&redact(&stop_reason)),
+                    stop_reason: sanitize_redacted_plain(&stop_reason),
                     full_text: String::new(),
                 });
             }
@@ -915,7 +918,7 @@ async fn attempts(
         emit(TrialEvent::Step("Preparing a private copy.".into()));
         let agent = copies.join(format!("agent-{}", Uuid::new_v4()));
         if let Err(e) = diff::create_trial_copy(&b.root, &agent, true) {
-            let reason = sanitize_filename(&redact(&e.to_string()));
+            let reason = sanitize_error(&e.to_string());
             b.receipt.refused_reason = Some(reason.clone());
             return Ok((Refused, reason));
         }
@@ -1171,7 +1174,7 @@ pub fn apply_run_locked(
         }
         Ok(r) => return Ok(r),
         Err(e) => {
-            let reason = sanitize_filename(&redact(&e.to_string()));
+            let reason = sanitize_error(&e.to_string());
             receipt.prior_verdict = Some(receipt.verdict_id);
             receipt.refused_reason = Some(reason.clone());
             receipt.set(VerdictId::Refused, &reason);

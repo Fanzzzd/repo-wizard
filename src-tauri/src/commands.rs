@@ -3,7 +3,9 @@ use crate::error::Result;
 use crate::services::{
     acp_service, archaeology_service, check_service, cli_service, context_graph_service,
     evokit_service, file_search_service, git_service, project_service, pty_service, review_service,
-    trial_check, trial_engine, trial_lock, trial_task as task, watcher_service,
+    trial_check, trial_engine, trial_lock,
+    trial_owner::{self, Work},
+    trial_task as task, watcher_service,
 };
 use crate::types::{
     AcpAgentConfig, AcpDiscoveredAgent, AcpProbeResult, AcpStreamEvent, ArenaAnalysis,
@@ -248,13 +250,15 @@ pub fn kill_all_pty() {
 
 #[tauri::command]
 pub async fn run_check(
+    window: tauri::Window,
     req: check_service::CheckRequest,
     on_event: Channel<check_service::CheckEvent>,
 ) -> Result<check_service::CheckOutcome> {
-    Ok(check_service::run_check(req, move |event| {
+    let claim = trial_owner::claim(window.label());
+    let out = claim.cover(Work::Check, &req.run_id, move |event| {
         let _ = on_event.send(event);
-    })
-    .await?)
+    });
+    Ok(check_service::run_check(req, out).await?)
 }
 
 #[tauri::command]
@@ -422,26 +426,28 @@ pub fn trial_trust_notice() -> &'static str {
 }
 #[tauri::command]
 pub async fn run_trial(
+    window: tauri::Window,
     req: trial_engine::TrialRequest,
     on_event: Channel<trial_engine::TrialEvent>,
 ) -> Result<trial_engine::TrialReceipt> {
-    Ok(trial_engine::run_trial(req, "Desktop", move |event| {
+    let claim = trial_owner::claim(window.label());
+    let out = claim.cover(Work::Trial, &req.run_id, move |event| {
         let _ = on_event.send(event);
-    })
-    .await?)
+    });
+    Ok(trial_engine::run_trial(req, "Desktop", out).await?)
 }
 #[tauri::command]
 pub async fn refine_trial(
+    window: tauri::Window,
     req: trial_engine::TrialRequest,
     trial_id: String,
     on_event: Channel<trial_engine::TrialEvent>,
 ) -> Result<trial_engine::TrialReceipt> {
-    Ok(
-        trial_engine::refine_trial(req, &trial_id, "Desktop", move |event| {
-            let _ = on_event.send(event);
-        })
-        .await?,
-    )
+    let claim = trial_owner::claim(window.label());
+    let out = claim.cover(Work::Trial, &req.run_id, move |event| {
+        let _ = on_event.send(event);
+    });
+    Ok(trial_engine::refine_trial(req, &trial_id, "Desktop", out).await?)
 }
 #[tauri::command]
 pub fn answer_trial_permission(request_id: String, allow: bool) -> bool {
@@ -634,19 +640,21 @@ pub async fn task_delete(
 
 #[tauri::command]
 pub async fn task_run_step(
+    window: tauri::Window,
     root_path: PathBuf,
     task_id: String,
     expected_generation: u64,
     req: trial_engine::TrialRequest,
     on_event: Channel<task::TaskEvent>,
 ) -> Result<task::Outcome> {
+    let claim = trial_owner::claim(window.label());
     let lock = trial_lock::TrialLock::acquire(&root_path, "Desktop")?;
     Ok(task::task_run_step(
         &lock,
         &task_id,
         expected_generation,
         req,
-        std::sync::Arc::new(move |event| {
+        claim.follow(move |event| {
             let _ = on_event.send(event);
         }),
     )
@@ -655,6 +663,7 @@ pub async fn task_run_step(
 
 #[tauri::command]
 pub async fn task_replay_step(
+    window: tauri::Window,
     root_path: PathBuf,
     task_id: String,
     expected_generation: u64,
@@ -662,6 +671,7 @@ pub async fn task_replay_step(
     req: trial_engine::TrialRequest,
     on_event: Channel<task::TaskEvent>,
 ) -> Result<task::Outcome> {
+    let claim = trial_owner::claim(window.label());
     let lock = trial_lock::TrialLock::acquire(&root_path, "Desktop")?;
     Ok(task::task_replay_step(
         &lock,
@@ -669,7 +679,7 @@ pub async fn task_replay_step(
         expected_generation,
         &source_step_id,
         req,
-        std::sync::Arc::new(move |event| {
+        claim.follow(move |event| {
             let _ = on_event.send(event);
         }),
     )
@@ -678,6 +688,7 @@ pub async fn task_replay_step(
 
 #[tauri::command]
 pub async fn task_retry_step(
+    window: tauri::Window,
     root_path: PathBuf,
     task_id: String,
     expected_generation: u64,
@@ -685,6 +696,7 @@ pub async fn task_retry_step(
     req: trial_engine::TrialRequest,
     on_event: Channel<task::TaskEvent>,
 ) -> Result<task::Outcome> {
+    let claim = trial_owner::claim(window.label());
     let lock = trial_lock::TrialLock::acquire(&root_path, "Desktop")?;
     Ok(task::task_retry_step(
         &lock,
@@ -692,7 +704,7 @@ pub async fn task_retry_step(
         expected_generation,
         &source_step_id,
         req,
-        std::sync::Arc::new(move |event| {
+        claim.follow(move |event| {
             let _ = on_event.send(event);
         }),
     )
@@ -701,6 +713,7 @@ pub async fn task_retry_step(
 
 #[tauri::command]
 pub async fn task_recheck_step(
+    window: tauri::Window,
     root_path: PathBuf,
     task_id: String,
     expected_generation: u64,
@@ -708,6 +721,7 @@ pub async fn task_recheck_step(
     req: trial_engine::TrialRequest,
     on_event: Channel<task::TaskEvent>,
 ) -> Result<task::Outcome> {
+    let claim = trial_owner::claim(window.label());
     let lock = trial_lock::TrialLock::acquire(&root_path, "Desktop")?;
     Ok(task::task_recheck_step(
         &lock,
@@ -715,7 +729,7 @@ pub async fn task_recheck_step(
         expected_generation,
         &step_id,
         req,
-        std::sync::Arc::new(move |event| {
+        claim.follow(move |event| {
             let _ = on_event.send(event);
         }),
     )

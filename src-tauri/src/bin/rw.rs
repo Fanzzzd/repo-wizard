@@ -18,7 +18,7 @@ use repo_wizard::{
         trial_check::VerdictId,
         trial_engine::{self, TrialEvent, TrialRequest},
         trial_lock::TrialLock,
-        trial_sanitize::{redact, sanitize_filename},
+        trial_sanitize::{sanitize_error, sanitize_redacted_plain},
     },
     types::*,
 };
@@ -914,7 +914,7 @@ async fn route(args: impl IntoIterator<Item = String>) -> Result<(u8, Option<Str
     }
 }
 fn diagnostic(code: u8, err: impl std::fmt::Display) -> (u8, Option<String>) {
-    eprintln!("{}", sanitize_filename(&err.to_string()));
+    eprintln!("{}", sanitize_error(&err.to_string()));
     (code, None)
 }
 async fn run_product(opts: Options, positional: Option<String>) -> Result<(u8, Option<String>)> {
@@ -975,7 +975,7 @@ async fn run_product(opts: Options, positional: Option<String>) -> Result<(u8, O
     };
     let id = req.run_id.clone();
     if let Some(cmd) = &req.setup_command {
-        eprintln!("Setup  {}", sanitize_filename(&redact(cmd)));
+        eprintln!("Setup  {}", sanitize_error(cmd));
     }
     let run = trial_engine::run_locked(
         req,
@@ -985,7 +985,7 @@ async fn run_product(opts: Options, positional: Option<String>) -> Result<(u8, O
             if let TrialEvent::Pinned(check) = event {
                 eprintln!(
                     "Check  {}",
-                    sanitize_filename(check.command.as_deref().unwrap_or("off"))
+                    sanitize_error(check.command.as_deref().unwrap_or("off"))
                 );
             }
         }),
@@ -1059,10 +1059,7 @@ async fn main() -> Result<std::process::ExitCode> {
                     return Ok(code.into());
                 }
                 Err(e) => {
-                    eprintln!(
-                        "{}",
-                        repo_wizard::services::trial_sanitize::sanitize_plain(&e.to_string())
-                    );
+                    eprintln!("{}", sanitize_redacted_plain(&e.to_string()));
                     return Ok(2.into());
                 }
             }

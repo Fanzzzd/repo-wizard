@@ -18,7 +18,10 @@ impl Serialize for AppError {
     where
         S: Serializer,
     {
-        serializer.serialize_str(&self.to_string())
+        // The message crosses into the UI. Private values stay behind.
+        serializer.serialize_str(&crate::services::trial_sanitize::sanitize_redacted_plain(
+            &self.to_string(),
+        ))
     }
 }
 

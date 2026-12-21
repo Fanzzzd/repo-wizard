@@ -1,7 +1,9 @@
 //! Independent working copies and a content-addressed, byte-preserving change.
 //! Renames are represented by a delete/create pair, including on case-folding filesystems.
 use super::{
-    harness_service::sha256_hex, trial_lock::private_dir, trial_sanitize::sanitize_filename,
+    harness_service::sha256_hex,
+    trial_lock::private_dir,
+    trial_sanitize::{sanitize_error, sanitize_filename},
 };
 use anyhow::{bail, ensure, Context, Result};
 use serde::{Deserialize, Serialize};
@@ -651,7 +653,7 @@ fn capture(base: &Path, agent: &Path, cap: u64) -> Result<CapturedChange> {
 }
 pub fn capture_trial_diff(base: &Path, agent: &Path, max_file_bytes: u64) -> CapturedChange {
     capture(base, agent, max_file_bytes).unwrap_or_else(|err| CapturedChange {
-        refused_reason: Some(sanitize_filename(&err.to_string())),
+        refused_reason: Some(sanitize_error(&err.to_string())),
         diff_sha256: diff_hash(&[]),
         ..Default::default()
     })

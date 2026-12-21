@@ -17,6 +17,7 @@ pub mod trial_check;
 pub mod trial_diff;
 pub mod trial_engine;
 pub mod trial_lock;
+pub mod trial_owner;
 mod trial_process;
 pub mod trial_sanitize;
 #[cfg(feature = "desktop")]
