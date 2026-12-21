@@ -8,6 +8,7 @@ import type {
   AcpDiscoveredAgent,
   AcpProbeResult,
   TrialEvent,
+  TaskEvent,
   TrialFile,
   TrialReceipt,
   VerdictId,
@@ -21,7 +22,7 @@ import { transition } from './AppStore';
 import { liveTurn, trialRequest } from './acp';
 import { collectChanges, type Job } from './commands';
 import { canRunTask, initialModel, project, runReadiness } from './domain';
-import { reclaimTargets } from './results';
+
 import { sheetState } from './sheet';
 import { localTree } from './threads';
 import { verdictIds } from './trial';
@@ -321,7 +322,12 @@ describe('Trust: the first agent run in a folder waits for the notice', () => {
 
     // The folder is asked once: the next run starts directly.
     const next = transition(
-      { ...started, runs: [], single: { ...started.single } },
+      {
+        ...started,
+        instructions: 'Next',
+        runs: [],
+        single: { ...started.single },
+      },
       M.RunAcpSingle()
     );
     expect(names(next.jobs)).not.toContain('CheckTrust');
@@ -389,9 +395,7 @@ describe('Trust: the first agent run in a folder waits for the notice', () => {
     expect(other.trusted).toEqual(['/elsewhere']);
     // A press with nothing to answer does nothing.
     expect(transition(armed(), M.TrustFolder()).jobs).toEqual([]);
-    expect(names(transition(sample(), M.RunAcpSingle()).jobs)).toEqual([
-      'SampleRun',
-    ]);
+    expect(names(transition(sample(), M.RunAcpSingle()).jobs)).toEqual([]);
   });
 });
 
@@ -417,14 +421,13 @@ describe('Run', () => {
     const { run, model } = running(m);
     expect(run).toMatchObject({
       rootPath: '/repo',
-      prompt: 'Give 10% off over $100.',
+      prompt: '  Give 10% off over $100.  ',
       mode: 'edit',
       verifyCmd: 'make test',
       setupCommand: 'npm ci',
       autoVerify: true,
       maxTries: 2,
       promptPermissions: true,
-      refineOf: null,
     });
     expect(model.promptHistory[0].instructions).toBe(m.instructions);
     expect(trialRequest(run)).toEqual({
@@ -436,7 +439,7 @@ describe('Run', () => {
         command: '/bin/claude',
         args: ['acp'],
       },
-      prompt: 'Give 10% off over $100.',
+      prompt: '  Give 10% off over $100.  ',
       modelId: 'opus',
       verifyCmd: 'make test',
       setupCommand: 'npm ci',
@@ -484,7 +487,10 @@ describe('Run', () => {
       step(model, M.SetTimeoutSecs({ field: 'checkTimeoutSecs', value: '9' }))
     ).toMatchObject(limits);
     const review = withVerdict('passed', 'prior', m);
-    const refined = step({ ...review, refine: 'Add a test' }, M.RefineTrial());
+    const refined = step(
+      { ...review, instructions: 'Add a test' },
+      M.RunAcpSingle()
+    );
     expect(trialRequest(refined.runs[0])).toMatchObject(limits);
   });
 
@@ -731,15 +737,23 @@ describe('Live run', () => {
       Array.from(chunk)
     );
 
-  it('sends the request to run_trial and turns engine events into progress, a prompt and one receipt', async () => {
+  it('sends the request to task_run_step and turns engine events into progress, a prompt and one receipt', async () => {
     const { run } = running({ ...trusted(), setupCommand: 'npm ci' });
     vi.stubGlobal('window', { crypto: globalThis.crypto });
+    const task = {
+      ...sample({ state: 'steps3' }).task!,
+      root: '/repo',
+      id: run.taskId!,
+    };
     const calls: [string, Record<string, unknown>][] = [];
     mockIPC((command, payload) => {
       calls.push([command, payload as Record<string, unknown>]);
-      if (command === 'trial_files') return files('passed');
-      if (command !== 'run_trial') throw Error('Unexpected ' + command);
-      const channel = (payload as { onEvent: Channel<TrialEvent> }).onEvent;
+      if (command === 'open_or_create_task') return task;
+      if (command === 'task_result')
+        return { receipt: receipt('passed', run.id), files: files('passed') };
+      if (command === 'step_files') return files('passed');
+      if (command !== 'task_run_step') throw Error('Unexpected ' + command);
+      const channel = (payload as { onEvent: Channel<TaskEvent> }).onEvent;
       expect(channel).toBeInstanceOf(Channel);
       const events: TrialEvent[] = [
         { type: 'pinned', data: { command: 'npm test', class: 'tests' } },
@@ -756,16 +770,41 @@ describe('Live run', () => {
         { type: 'step', data: 'Check in a fresh copy.' },
         { type: 'check', data: '\x1b[32mok 1\x1b[0m\x1b]0;owned\x07\n' },
       ];
-      for (const event of events) channel.onmessage(event);
-      return receipt('passed', run.id);
+      channel.onmessage({
+        type: 'started',
+        data: { run_id: run.id, step_id: '3', generation: 2, checking: false },
+      });
+      channel.onmessage({
+        type: 'progress',
+        data: {
+          run_id: 'late',
+          event: {
+            type: 'agent',
+            data: { type: 'textDelta', data: 'ignored' },
+          },
+        },
+      });
+      for (const event of events)
+        channel.onmessage({
+          type: 'progress',
+          data: { run_id: run.id, event },
+        });
+      return { task, receipt: receipt('passed', run.id) };
     });
     const messages = await collect(run);
     expect(calls.map(([command]) => command)).toEqual([
-      'run_trial',
-      'trial_files',
+      'open_or_create_task',
+      'task_run_step',
+      'task_result',
+      'step_files',
     ]);
-    expect(calls[0][1].req).toEqual(trialRequest(run));
-    expect(calls[1][1]).toEqual({ rootPath: '/repo', trialId: run.id });
+    expect(calls[1][1].req).toEqual(trialRequest(run));
+    expect(calls[3][1]).toEqual({
+      rootPath: '/repo',
+      taskId: run.taskId,
+      fromStep: '2',
+      toStep: '3',
+    });
 
     const tags = messages.map(m => m._tag);
     expect(tags.filter(t => t === 'TrialDone')).toHaveLength(1);
@@ -818,44 +857,6 @@ describe('Live run', () => {
     expect(text).toMatch(/exit 0\x1b\[0m\r\n$/);
   });
 
-  it('continues a result through refine_trial with the trial it refines', async () => {
-    const base = {
-      ...withVerdict('check_failed', 'trial-1'),
-      refine: ' Keep the old rate under $100. ',
-    };
-    const refining = step(base, M.RefineTrial());
-    const [run] = refining.runs;
-    expect(run).toMatchObject({
-      refineOf: 'trial-1',
-      prompt: 'Keep the old rate under $100.',
-      mode: 'edit',
-    });
-    vi.stubGlobal('window', { crypto: globalThis.crypto });
-    const calls: [string, Record<string, unknown>][] = [];
-    mockIPC((command, payload) => {
-      calls.push([command, payload as Record<string, unknown>]);
-      return command === 'trial_files'
-        ? files('passed')
-        : receipt('passed', 'trial-2');
-    });
-    const messages = await collect(run);
-    expect(calls.map(([command]) => command)).toEqual([
-      'refine_trial',
-      'trial_files',
-    ]);
-    expect(calls[0][1]).toMatchObject({
-      req: trialRequest(run),
-      trialId: 'trial-1',
-    });
-    expect(calls[0][1].onEvent).toBeInstanceOf(Channel);
-    // The files come from the new trial, not the one it replaced.
-    expect(calls[1][1]).toEqual({ rootPath: '/repo', trialId: 'trial-2' });
-    expect(messages.at(-1)).toMatchObject({
-      _tag: 'TrialDone',
-      receipt: { run_id: 'trial-2' },
-    });
-  });
-
   it('reports the engine error as the result of a run that could not start', async () => {
     const { run } = running();
     vi.stubGlobal('window', { crypto: globalThis.crypto });
@@ -883,8 +884,18 @@ describe('Live run', () => {
         release(receipt('run_stopped', run.id));
         return true;
       }
-      const channel = (payload as { onEvent: Channel<TrialEvent> }).onEvent;
-      channel.onmessage({ type: 'step', data: 'Agent attempt 1.' });
+      const channel = (payload as { onEvent: Channel<TaskEvent> }).onEvent;
+      if (command === 'open_or_create_task')
+        return sample({ state: 'steps3' }).task;
+      channel.onmessage({
+        type: 'started',
+        data: {
+          run_id: 'native',
+          step_id: '4',
+          generation: 4,
+          checking: false,
+        },
+      });
       return new Promise<TrialReceipt>(resolve => (release = resolve));
     });
     const fiber = Effect.runFork(Stream.runCollect(liveTurn(run).stream));
@@ -892,10 +903,11 @@ describe('Live run', () => {
     await Effect.runPromise(Fiber.interrupt(fiber));
     await tick();
     expect(calls.map(([command]) => command)).toEqual([
-      'run_trial',
+      'open_or_create_task',
+      'task_run_step',
       'cancel_trial',
     ]);
-    expect(calls[1][1]).toEqual({ runId: run.id });
+    expect(calls[2][1]).toEqual({ runId: 'native' });
   });
 
   it('runs nothing outside the desktop app and says so', async () => {
@@ -908,463 +920,6 @@ describe('Live run', () => {
       receipt: null,
       error: 'Open Repo Wizard on desktop to run an agent.',
     });
-  });
-});
-
-describe('Refine', () => {
-  const follow = (m: AppModel, text = 'Round to cents.') =>
-    step(m, M.SetField({ field: 'refine', value: text }));
-
-  it('continues from the result on the card and replaces its verdict', () => {
-    const before = follow(withVerdict('check_failed', 'trial-1'));
-    const refining = transition(before, M.RefineTrial());
-    expect(refining.jobs).toEqual([]);
-    const [run] = refining.model.runs;
-    expect(run).toMatchObject({
-      refineOf: 'trial-1',
-      prompt: 'Round to cents.',
-    });
-    // The goal of the task is unchanged and the earlier result is still held.
-    expect(refining.model.instructions).toBe(before.instructions);
-    expect(refining.model.review?.receipt.run_id).toBe('trial-1');
-    expect(sheetState(refining.model)).toBe('Running');
-
-    const done = transition(
-      refining.model,
-      M.TrialDone({
-        id: run.id,
-        frame: frame('Rounded.'),
-        receipt: receipt('passed', 'trial-2'),
-        files: files('passed'),
-        error: null,
-      })
-    );
-    expect(done.model.review).toMatchObject({
-      receipt: { run_id: 'trial-2', verdict_id: 'passed' },
-      answer: 'Rounded.',
-      error: null,
-    });
-    expect(done.model.refine).toBe('');
-    // The replaced trial is removed from the engine's store.
-    expect(args(done.jobs, 'ForgetTrial')).toEqual({
-      rootPath: '/repo',
-      trialId: 'trial-1',
-    });
-    expect(done.toasts).toEqual([
-      { title: 'The check passed in a fresh copy.', type: 'success' },
-    ]);
-  });
-
-  it('keeps the earlier result when the follow-up is stopped or fails', () => {
-    const refining = step(
-      follow(withVerdict('passed', 'trial-1')),
-      M.RefineTrial()
-    );
-    const [run] = refining.runs;
-    const stopped = transition(
-      refining,
-      M.TrialDone({
-        id: run.id,
-        frame: frame(),
-        receipt: receipt('run_stopped', 'trial-2'),
-        files: [],
-        error: null,
-      })
-    );
-    expect(stopped.model.review).toMatchObject({
-      receipt: { run_id: 'trial-1', verdict_id: 'passed', green: true },
-      error:
-        'Run stopped. You stopped the run. The earlier result is unchanged.',
-    });
-    // The stopped attempt is the one that is removed.
-    expect(args(stopped.jobs, 'ForgetTrial')).toEqual({
-      rootPath: '/repo',
-      trialId: 'trial-2',
-    });
-    expect(stopped.model.refine).toBe('Round to cents.');
-    expect(stopped.toasts).toEqual([
-      {
-        title: 'Refine stopped. The earlier result is unchanged.',
-        type: 'warning',
-      },
-    ]);
-
-    const failed = transition(
-      refining,
-      M.TrialDone({
-        id: run.id,
-        frame: frame(),
-        receipt: null,
-        files: [],
-        error: 'The agent exited with code 3.',
-      })
-    );
-    expect(failed.model.review).toMatchObject({
-      receipt: { run_id: 'trial-1' },
-      error: 'The agent exited with code 3.',
-    });
-    // The engine is asked whether the earlier result still stands.
-    expect(names(failed.jobs)).toEqual(['RecheckTrial']);
-    expect(sheetState(failed.model)).toBe('Result');
-  });
-
-  it('refuses with a reason when there is nothing to continue from', () => {
-    const warn = (m: AppModel) => transition(m, M.RefineTrial());
-    const empty = warn(withVerdict('passed'));
-    expect(empty.model.runs).toEqual([]);
-    expect(empty.toasts).toEqual([
-      { title: 'Write a follow-up first.', type: 'warning' },
-    ]);
-    for (const id of [
-      'stale',
-      'refused',
-      'no_change',
-      'run_stopped',
-    ] as const) {
-      const off = warn(follow(withVerdict(id)));
-      expect(off.model.runs, id).toEqual([]);
-      expect(off.toasts, id).toEqual([
-        {
-          title: 'Only a change that is not yet accepted can be refined.',
-          type: 'warning',
-        },
-      ]);
-    }
-    const sampled = warn(follow(sample({ state: 'passed' })));
-    expect(sampled.model.runs).toEqual([]);
-    expect(sampled.toasts).toEqual([
-      {
-        title: 'The sample has no agent.',
-        type: 'warning',
-      },
-    ]);
-    // Without a connected agent the press opens agent setup.
-    const cold = { ...follow(withVerdict('passed')), probes: [] };
-    expect(warn(cold).model).toMatchObject({ runs: [], modal: 'acp' });
-    // A second run cannot start over an open result.
-    expect(transition(withVerdict('passed'), M.RunAcpSingle()).toasts).toEqual([
-      { title: 'Accept or discard the current change first.', type: 'warning' },
-    ]);
-  });
-});
-
-describe('Accept, Undo, Done and Discard', () => {
-  const target = { owner: '', rootPath: '/repo', trialId: 'trial-1' };
-
-  it('accepts a green result as it is and anything else only with explicit approval', () => {
-    const green = transition(withVerdict('passed'), M.AcceptTrial());
-    expect(names(green.jobs)).toEqual(['AcceptTrial']);
-    expect(args(green.jobs, 'AcceptTrial')).toEqual({
-      ...target,
-      allowNonGreen: false,
-      subset: null,
-    });
-    expect(green.model.reviewBusy).toBe(true);
-    // A second press while the engine writes does nothing.
-    expect(transition(green.model, M.AcceptTrial()).jobs).toEqual([]);
-    for (const id of [
-      'passed_protected',
-      'no_tests_ran',
-      'non_test_check',
-      'not_checked',
-      'check_failed',
-      'check_not_run',
-    ] as const)
-      expect(
-        args(transition(withVerdict(id), M.AcceptTrial()).jobs, 'AcceptTrial'),
-        id
-      ).toEqual({ ...target, allowNonGreen: true, subset: null });
-  });
-
-  it('never sends Accept for a result that is out of date, refused or empty', () => {
-    const reasons: [VerdictId, string][] = [
-      [
-        'stale',
-        'The folder changed after this result. Run again to check the current files.',
-      ],
-      ['refused', 'It replaces src/cart.js with a symlink.'],
-      ['no_change', 'This result cannot be accepted.'],
-      ['run_stopped', 'This result cannot be accepted.'],
-    ];
-    for (const [id, title] of reasons)
-      for (const msg of [
-        M.AcceptTrial(),
-        M.AcceptFile({ path: 'src/cart.js' }),
-      ]) {
-        const tried = transition(withVerdict(id), msg);
-        expect(tried.jobs, id).toEqual([]);
-        expect(tried.toasts, id).toEqual([{ title, type: 'warning' }]);
-        expect(tried.model.reviewBusy).toBe(false);
-      }
-  });
-
-  it('applies one file by its recorded path and marks it as approved without a check', () => {
-    const hostile = 'src/\u202Etrac.js';
-    const base = withVerdict('passed');
-    const named: AppModel = {
-      ...base,
-      review: {
-        ...base.review!,
-        receipt: {
-          ...base.review!.receipt,
-          operations: base.review!.receipt.operations.map((op, i) =>
-            i === 0 ? { ...op, path: hostile } : op
-          ),
-        },
-        // The engine lists the sanitized name.
-        files: base.review!.files.map((f, i) =>
-          i === 0 ? { ...f, path: 'src/trac.js' } : f
-        ),
-      },
-    };
-    const one = transition(named, M.AcceptFile({ path: 'src/trac.js' }));
-    expect(args(one.jobs, 'AcceptTrial')).toEqual({
-      ...target,
-      allowNonGreen: true,
-      subset: [hostile],
-    });
-    expect(
-      transition(named, M.AcceptFile({ path: 'src/nope.js' })).jobs
-    ).toEqual([]);
-    // A change of one file has no subset to pick.
-    const single: AppModel = {
-      ...base,
-      review: {
-        ...base.review!,
-        receipt: {
-          ...base.review!.receipt,
-          operations: base.review!.receipt.operations.slice(0, 1),
-        },
-      },
-    };
-    const refused = transition(single, M.AcceptFile({ path: 'src/cart.js' }));
-    expect(refused.jobs).toEqual([]);
-    expect(refused.toasts[0].title).toBe(
-      'This is the only changed file. Use Accept.'
-    );
-  });
-
-  it('shows the applied receipt, and keeps green only when the whole checked change was written', () => {
-    const asking = transition(withVerdict('passed'), M.AcceptTrial()).model;
-    const applied = receipt('applied');
-    const done = transition(
-      { ...asking, view: 'review' },
-      M.TrialUpdated({ owner: '', receipt: applied })
-    );
-    expect(done.model).toMatchObject({ reviewBusy: false, view: 'workspace' });
-    expect(done.model.review?.receipt).toMatchObject({
-      verdict_id: 'applied',
-      green: true,
-    });
-    expect(done.toasts).toEqual([
-      { title: 'Applied 2 files. Undo is available.', type: 'success' },
-    ]);
-    // A subset comes back partial, with only its own file.
-    const partial = receipt('applied', 'trial-1', {
-      partial: true,
-      green: false,
-      operations: applied.operations.slice(0, 1),
-      verdict_sentence:
-        'Applied 1 files without checking this subset. Undo is available.',
-    });
-    const part = transition(
-      asking,
-      M.TrialUpdated({
-        owner: '',
-        receipt: partial,
-        files: files('passed').slice(0, 1),
-      })
-    );
-    expect(part.model.review?.files).toHaveLength(1);
-    expect(part.toasts).toEqual([
-      {
-        title:
-          'Applied 1 files without checking this subset. Undo is available.',
-        type: 'info',
-      },
-    ]);
-    // An answer for a result that is no longer on the card changes nothing.
-    const stray = transition(
-      asking,
-      M.TrialUpdated({ owner: '', receipt: receipt('applied', 'trial-9') })
-    );
-    expect(stray.model.review?.receipt.verdict_id).toBe('passed');
-    expect(stray.model.reviewBusy).toBe(false);
-  });
-
-  it('says why a write was refused and shows the state the engine reports', () => {
-    const asking = transition(withVerdict('passed'), M.AcceptTrial()).model;
-    const error = 'src/cart.js is read-only. Nothing was written.';
-    const refused = transition(
-      asking,
-      M.TrialUpdated({ owner: '', receipt: receipt('passed'), error })
-    );
-    expect(refused.model.review).toMatchObject({
-      receipt: { verdict_id: 'passed' },
-      error,
-    });
-    expect(refused.model.reviewBusy).toBe(false);
-    expect(refused.toasts).toEqual([{ title: error, type: 'error' }]);
-    // The reason stays while the verdict it explains stays.
-    const same = transition(
-      refused.model,
-      M.TrialUpdated({ owner: '', receipt: receipt('passed') })
-    ).model;
-    expect(same.review?.error).toBe(error);
-    const moved = transition(
-      refused.model,
-      M.TrialUpdated({ owner: '', receipt: receipt('stale') })
-    );
-    expect(moved.model.review?.error).toBeNull();
-    expect(moved.toasts).toEqual([
-      {
-        title: 'The folder changed. Review src/cart.js and run again.',
-        type: 'warning',
-      },
-    ]);
-    // A call that fails outright lands on the card too.
-    const broken = transition(
-      asking,
-      M.Failed({
-        scope: 'trial',
-        error: 'The engine did not answer.',
-        owner: '',
-      })
-    ).model;
-    expect(broken.review?.error).toBe('The engine did not answer.');
-    expect(broken.reviewBusy).toBe(false);
-  });
-
-  it('undoes only an applied change and reloads the folder', () => {
-    const applied = step(
-      withVerdict('passed'),
-      M.AcceptTrial(),
-      M.TrialUpdated({ owner: '', receipt: receipt('applied') })
-    );
-    const undoing = transition(applied, M.UndoTrial());
-    expect(args(undoing.jobs, 'UndoTrial')).toEqual(target);
-    const undone = transition(
-      undoing.model,
-      M.TrialUndone({ owner: '', restored: 2 })
-    );
-    expect(undone.model).toMatchObject({ review: null, reviewBusy: false });
-    expect(undone.toasts).toEqual([
-      { title: 'Undo restored 2 files.', type: 'success' },
-    ]);
-    expect(names(undone.jobs)).toContain('RefreshFiles');
-    expect(sheetState(undone.model)).toBe('Draft');
-    const nothing = transition(withVerdict('passed'), M.UndoTrial());
-    expect(nothing.jobs).toEqual([]);
-    expect(nothing.toasts[0].title).toBe(
-      'Nothing was applied, so there is nothing to undo.'
-    );
-    // The folder moved past the applied change: the engine would refuse.
-    const moved = step(
-      applied,
-      M.TrialUpdated({
-        owner: '',
-        receipt: receipt('stale', 'trial-1', { prior_verdict: 'applied' }),
-      })
-    );
-    const refused = transition(moved, M.UndoTrial());
-    expect(refused.jobs).toEqual([]);
-    expect(refused.toasts[0].title).toBe(
-      'The folder changed since Accept. Undo is refused.'
-    );
-  });
-
-  it('keeps the undo journal on Done and deletes an unwritten change on Discard', () => {
-    const applied = step(
-      withVerdict('passed'),
-      M.AcceptTrial(),
-      M.TrialUpdated({ owner: '', receipt: receipt('applied') })
-    );
-    const done = transition(applied, M.FinishReview());
-    expect(args(done.jobs, 'DismissTrial')).toEqual({
-      ...target,
-      applied: true,
-      rerun: false,
-    });
-    // Discard is for a change that was never written.
-    expect(transition(applied, M.DiscardTrial()).jobs).toEqual([]);
-    const discard = transition(withVerdict('check_failed'), M.DiscardTrial());
-    expect(args(discard.jobs, 'DismissTrial')).toEqual({
-      ...target,
-      applied: false,
-      rerun: false,
-    });
-    const closed = transition(discard.model, M.ReviewFinished({ owner: '' }));
-    expect(closed.model).toMatchObject({ review: null, reviewBusy: false });
-    expect(sheetState(closed.model)).toBe('Draft');
-    expect(closed.model.instructions).toBe(discard.model.instructions);
-    // The Discard button asks first.
-    const asked = step(
-      withVerdict('passed'),
-      M.RequestConfirmation({ intent: { _tag: 'Discard' } })
-    );
-    expect(asked.confirmation).toEqual({ _tag: 'Discard' });
-    expect(step(asked, M.CancelConfirmation()).review).not.toBeNull();
-    expect(names(transition(asked, M.Confirm()).jobs)).toEqual([
-      'DismissTrial',
-    ]);
-  });
-
-  it('replaces a result on Run again and returns to the goal on Edit goal', () => {
-    const stale = withVerdict('stale');
-    const again = transition(stale, M.RunAgain());
-    expect(args(again.jobs, 'DismissTrial')).toEqual({
-      ...target,
-      applied: false,
-      rerun: true,
-    });
-    const rerun = transition(
-      again.model,
-      M.ReviewFinished({ owner: '', rerun: true })
-    ).model;
-    expect(rerun.review).toBeNull();
-    expect(rerun.runs).toHaveLength(1);
-    expect(rerun.runs[0].refineOf).toBeNull();
-    expect(
-      args(
-        transition(withVerdict('refused'), M.EditGoal()).jobs,
-        'DismissTrial'
-      )
-    ).toMatchObject({ applied: false, rerun: false });
-    // Written files are settled with Undo or Done, not by running over them.
-    const applied = step(
-      withVerdict('passed'),
-      M.AcceptTrial(),
-      M.TrialUpdated({ owner: '', receipt: receipt('applied') })
-    );
-    const blocked = transition(applied, M.RunAgain());
-    expect(blocked.jobs).toEqual([]);
-    expect(blocked.toasts[0].title).toBe(
-      'Undo or finish the applied change first.'
-    );
-    expect(transition(applied, M.EditGoal()).jobs).toEqual([]);
-  });
-
-  it('acts in memory in the sample and writes nothing', () => {
-    const shown = sample({ state: 'passed' });
-    const accepted = transition(shown, M.AcceptTrial());
-    expect(accepted.jobs).toEqual([]);
-    expect(accepted.model.review?.receipt).toMatchObject({
-      verdict_id: 'applied',
-      green: true,
-    });
-    expect(accepted.toasts).toEqual([
-      {
-        title: 'Sample: applied in memory. Your disk is untouched.',
-        type: 'info',
-      },
-    ]);
-    const undone = transition(accepted.model, M.UndoTrial());
-    expect(undone.jobs).toEqual([]);
-    expect(undone.model.review).toBeNull();
-    for (const msg of [M.FinishReview(), M.RecheckTrial()])
-      expect(transition(accepted.model, msg).jobs).toEqual([]);
-    expect(transition(shown, M.DiscardTrial()).jobs).toEqual([]);
-    expect(step(shown, M.DiscardTrial()).review).toBeNull();
   });
 });
 
@@ -1381,134 +936,231 @@ describe('Engine calls', () => {
     });
     return calls;
   };
-  const job = (m: AppModel, msg: AppMessage) => transition(m, msg).jobs[0];
 
-  it('accepts by trial id, with the approval flag and the subset', async () => {
-    const calls = stub(command =>
-      command === 'accept_trial' ? receipt('applied') : files('passed')
+  const live = (
+    state:
+      | 'steps3'
+      | 'check_failed'
+      | 'draft_pending'
+      | 'viewing_earlier'
+      | 'stale' = 'steps3'
+  ): AppModel => {
+    const m = sample({ state });
+    return {
+      ...m,
+      rootPath: '/repo',
+      task: { ...m.task!, root: '/repo' },
+      review: { ...m.review!, sample: false },
+    };
+  };
+  it('sends the exact pointer and hash of the rendered proposal', async () => {
+    const m = live(),
+      task = m.task!;
+    const calls = stub(name =>
+      name === 'task_accept'
+        ? { task, receipt: m.review!.receipt }
+        : name === 'task_result'
+          ? m.review
+          : []
     );
-    expect(await settle(job(withVerdict('passed'), M.AcceptTrial()))).toEqual(
-      M.TrialUpdated({ owner: '', receipt: receipt('applied') })
-    );
-    expect(calls).toEqual([
-      [
-        'accept_trial',
-        { trialId: 'trial-1', allowNonGreen: false, subsetPaths: null },
-      ],
+    const action = transition(m, M.AcceptTrial());
+    expect(action.model.reviewBusy).toBe(true);
+    await settle(action.jobs[0]);
+    expect(calls[0]).toEqual([
+      'task_accept',
+      {
+        rootPath: '/repo',
+        taskId: task.id,
+        expectedGeneration: task.generation,
+        stepId: '3',
+        diffSha256: m.review!.receipt.diff_sha256,
+        allowNonGreen: false,
+        subsetPaths: null,
+      },
     ]);
-    calls.length = 0;
-    const one = await settle(
-      job(withVerdict('passed'), M.AcceptFile({ path: 'src/cart.js' }))
-    );
-    expect(calls).toEqual([
-      [
-        'accept_trial',
-        {
-          trialId: 'trial-1',
-          allowNonGreen: true,
-          subsetPaths: ['src/cart.js'],
-        },
-      ],
-      ['trial_files', { rootPath: '/repo', trialId: 'trial-1' }],
-    ]);
-    expect(one).toMatchObject({ _tag: 'TrialUpdated', files: files('passed') });
+    expect(transition(action.model, M.AcceptTrial()).jobs).toEqual([]);
   });
-
-  it('asks the engine for the state of the change after a refused write', async () => {
-    const calls = stub(command => {
-      if (command === 'accept_trial')
-        throw 'src/cart.js is read-only. Nothing was written.';
-      return receipt('passed');
+  it('refuses every draft, historical, mismatched and delta write', () => {
+    const m = live();
+    for (const model of [
+      live('draft_pending'),
+      live('viewing_earlier'),
+      live('stale'),
+      step(m, M.ShowDiff({ step: true })),
+      { ...m, task: { ...m.task!, pointer: '2' } },
+      { ...m, instructions: ' ' },
+    ])
+      for (const message of [
+        M.AcceptTrial(),
+        M.AcceptFile({ path: 'src/cart.js' }),
+      ]) {
+        const result = transition(model, message);
+        expect(result.jobs).toEqual([]);
+        expect(result.model.confirmation).toBeNull();
+      }
+  });
+  it('requires a fresh confirmation for a subset and for non-green results', () => {
+    for (const [m, action, subset] of [
+      [live(), M.AcceptFile({ path: 'src/cart.js' }), ['src/cart.js']],
+      [live('check_failed'), M.AcceptTrial(), null],
+    ] as const) {
+      const asked = transition(m, action);
+      expect(asked.jobs).toEqual([]);
+      expect(asked.model.confirmation?._tag).toBe('Write');
+      const issued = transition(asked.model, M.Confirm());
+      expect(args(issued.jobs, 'AcceptTrial')).toMatchObject({
+        subsetPaths: subset,
+        allowNonGreen: true,
+        stepId: m.task!.pointer,
+      });
+      for (const mutation of [
+        { instructions: 'wait' },
+        { task: { ...m.task!, generation: 99 } },
+        { viewing: '1' },
+      ])
+        expect(
+          transition({ ...asked.model, ...mutation }, M.Confirm()).jobs
+        ).toEqual([]);
+    }
+  });
+  it('reads previous steps without opening or refreshing any stored result', async () => {
+    const m = live();
+    const calls = stub(name =>
+      name === 'view_step'
+        ? { ...m.recordings![1], usable: true }
+        : m.recordings![1].delta
+    );
+    const requested = transition(m, M.ShowStep({ id: '2' }));
+    const answer = await settle(requested.jobs[0]);
+    const viewed = step(requested.model, answer!);
+    expect(calls.map(c => c[0])).toEqual(['view_step', 'step_files']);
+    expect(viewed.viewing).toBe('2');
+    expect(viewed.task?.pointer).toBe('3');
+    expect(transition(viewed, M.RecheckTrial()).jobs).toEqual([]);
+    expect(
+      args(transition(viewed, M.UseStep({ target: '2' })).jobs, 'MoveStep')
+    ).toMatchObject({ target: '2', expectedGeneration: 3 });
+  });
+  it('reloads the active result and reports a refused write without changing the proposal', async () => {
+    const m = live();
+    const calls = stub(name => {
+      if (name === 'task_accept') throw Error('read-only file');
+      if (name === 'open_or_create_task') return m.task;
+      if (name === 'task_result')
+        return { ...m.review, receipt: receipt('stale') };
+      return [];
     });
-    expect(await settle(job(withVerdict('passed'), M.AcceptTrial()))).toEqual(
-      M.TrialUpdated({
-        owner: '',
-        receipt: receipt('passed'),
-        error: 'src/cart.js is read-only. Nothing was written.',
+    const action = transition(m, M.AcceptTrial());
+    const after = step(action.model, (await settle(action.jobs[0]))!);
+    expect(calls.map(c => c[0])).toContain('task_result');
+    expect(after.reviewError).toBe('read-only file');
+    expect(after.review?.receipt.verdict_id).toBe('stale');
+    expect(transition(after, M.AcceptTrial()).jobs).toEqual([]);
+  });
+  it('routes steering to the live native generation and keeps a later draft', () => {
+    const { model, run } = running();
+    const ready = step(
+      model,
+      M.TaskStarted({
+        id: run.id,
+        active: {
+          step_id: 's',
+          generation: 42,
+          run_id: 'native',
+          checking: false,
+        },
       })
     );
-    expect(calls.map(([command]) => command)).toEqual([
-      'accept_trial',
-      'get_trial',
-    ]);
-    expect(calls[1][1]).toEqual({ rootPath: '/repo', trialId: 'trial-1' });
-    // When even that fails the first reason is the one reported.
-    stub(() => {
-      throw 'The engine is gone.';
+    const attempt = transition(
+      { ...ready, instructions: 'Amend' },
+      M.RunAcpSingle()
+    );
+    expect(args(attempt.jobs, 'AmendStep')).toMatchObject({
+      expectedGeneration: 42,
+      stepId: 's',
+      text: 'Amend',
     });
-    expect(await settle(job(withVerdict('passed'), M.AcceptTrial()))).toEqual(
-      M.Failed({ scope: 'trial', error: 'The engine is gone.', owner: '' })
+    expect(
+      step(
+        { ...attempt.model, instructions: 'Later' },
+        M.AmendmentSent({ id: run.id, text: 'Amend' })
+      ).instructions
+    ).toBe('Later');
+  });
+  it('keeps the parent and set-aside proposals when a follow-up stops', () => {
+    const m = live(),
+      { model, run } = running({
+        ...trusted(),
+        task: m.task!,
+        review: m.review,
+        instructions: 'Follow up',
+      });
+    const end = transition(
+      model,
+      M.TrialDone({
+        id: run.id,
+        frame: frame(),
+        receipt: receipt('run_stopped'),
+        files: [],
+        error: null,
+      })
+    );
+    expect(end.model.task?.steps).toEqual(m.task?.steps);
+    expect(end.jobs).toEqual([]);
+    expect(transition(end.model, M.AcceptTrial()).jobs).toEqual([]);
+  });
+  it('back and redo move the pointer without running an agent', () => {
+    const m = sample({ state: 'steps3' });
+    const earlier = step(m, M.BackOne());
+    expect(earlier.task?.pointer).toBe('2');
+    expect(earlier.review?.receipt.tests_run).toBe(7);
+    expect(step(earlier, M.RedoStep()).review?.receipt.tests_run).toBe(9);
+    const start = step(earlier, M.BackOne(), M.BackOne(), M.BackOne());
+    expect(start.task?.pointer).toBeNull();
+    expect(
+      step(start, M.ShowStep({ id: '3' }), M.UseStep({ target: '3' })).task
+        ?.pointer
+    ).toBe('3');
+  });
+  it('displays the active receipt again after a burst of file events', () => {
+    const m = live();
+    const event = M.FileChanged({ rootPath: '/repo', paths: ['src/cart.js'] });
+    const a = transition(m, event);
+    expect(names(a.jobs)).toContain('RecheckTrial');
+    const b = transition(a.model, event);
+    expect(b.model.recheck).toBe('dirty');
+    expect(names(b.jobs)).not.toContain('RecheckTrial');
+  });
+
+  it('retains the displayed hash on redo in the one-step sample', () => {
+    const m = sample({ state: 'passed' }),
+      restored = step(m, M.BackOne(), M.RedoStep());
+    expect(restored.review?.receipt.diff_sha256).toBe(
+      m.review?.receipt.diff_sha256
+    );
+    expect(step(restored, M.AcceptTrial()).review?.receipt.verdict_id).toBe(
+      'applied'
     );
   });
 
-  it('undoes, finishes and discards through their own commands', async () => {
-    const applied = step(
-      withVerdict('passed'),
-      M.AcceptTrial(),
-      M.TrialUpdated({ owner: '', receipt: receipt('applied') })
-    );
-    const calls = stub(command =>
-      command === 'undo_trial' ? { run_id: 'trial-1', restored_files: 2 } : null
-    );
-    expect(await settle(job(applied, M.UndoTrial()))).toEqual(
-      M.TrialUndone({ owner: '', restored: 2 })
-    );
-    expect(await settle(job(applied, M.FinishReview()))).toEqual(
-      M.ReviewFinished({ owner: '', rerun: false })
-    );
-    expect(
-      await settle(job(withVerdict('not_checked'), M.DiscardTrial()))
-    ).toEqual(M.ReviewFinished({ owner: '', rerun: false }));
-    expect(calls).toEqual([
-      ['undo_trial', { trialId: 'trial-1' }],
-      ['finish_trial', { rootPath: '/repo', trialId: 'trial-1' }],
-      ['discard_trial', { rootPath: '/repo', trialId: 'trial-1' }],
-    ]);
-    // A result the engine no longer holds still closes.
-    stub(() => {
-      throw 'Unknown trial.';
-    });
-    expect(
-      await settle(job(withVerdict('not_checked'), M.DiscardTrial()))
-    ).toEqual(M.ReviewFinished({ owner: '', rerun: false }));
-  });
-
-  it('runs one engine call per folder at a time', async () => {
-    let open = 0,
-      most = 0;
-    const order: string[] = [];
-    vi.stubGlobal('window', {
-      __TAURI_INTERNALS__: {
-        invoke: async (command: string, payload: { rootPath?: string }) => {
-          open++;
-          most = Math.max(most, open);
-          order.push(command + ':' + (payload.rootPath ?? ''));
-          await tick(command === 'get_trial' ? 15 : 1);
-          open--;
-          return command === 'trial_files' ? [] : receipt('passed');
-        },
-      },
-    });
-    const api = await import('../../services/tauriApi');
-    await Promise.all([
-      api.getTrial('/repo', 'a'),
-      api.trialFiles('/repo', 'a'),
-      api.reclaimTrialState('/repo'),
-    ]);
-    // The engine refuses a second caller for a folder, so they queue.
-    expect(most).toBe(1);
-    expect(order).toEqual([
-      'get_trial:/repo',
-      'trial_files:/repo',
-      'reclaim_trial_state:/repo',
-    ]);
-    // Another folder does not wait.
-    open = most = 0;
-    await Promise.all([
-      api.getTrial('/repo', 'a'),
-      api.getTrial('/other', 'b'),
-    ]);
-    expect(most).toBe(2);
+  it('rejects a previously rendered write after a fork, newer generation or draft', () => {
+    const m = live();
+    const original = args(
+      transition(m, M.AcceptTrial()).jobs,
+      'AcceptTrial'
+    ) as import('../../types').WriteTarget;
+    for (const changes of [
+      { task: { ...m.task!, generation: 99 } },
+      { instructions: 'wait' },
+      { task: { ...m.task!, pointer: '2' } },
+    ]) {
+      const result = transition(
+        { ...m, ...changes },
+        M.WriteStep({ target: original })
+      );
+      expect(result.jobs).toHaveLength(0);
+      expect(result.toasts[0].title).toContain('changed');
+    }
   });
 
   it('asks which check the engine would pin', async () => {
@@ -1535,68 +1187,6 @@ describe('Engine calls', () => {
 });
 
 describe('Folder changes', () => {
-  const changed = M.FileChanged({ rootPath: '/repo', paths: ['src/cart.js'] });
-
-  it('asks the engine whether the result still matches the folder, once per burst', () => {
-    const first = transition(withVerdict('passed'), changed);
-    expect(names(first.jobs)).toEqual(['RecheckTrial', 'RefreshFiles']);
-    expect(args(first.jobs, 'RecheckTrial')).toEqual({
-      owner: '',
-      rootPath: '/repo',
-      trialId: 'trial-1',
-    });
-    expect(first.model.recheck).toBe('busy');
-    // A second edit while the first answer is out asks again afterwards.
-    const second = transition(first.model, changed);
-    expect(names(second.jobs)).not.toContain('RecheckTrial');
-    expect(second.model.recheck).toBe('dirty');
-    const answered = transition(
-      second.model,
-      M.TrialUpdated({ owner: '', receipt: receipt('passed') })
-    );
-    expect(names(answered.jobs)).toEqual(['RecheckTrial']);
-    expect(answered.model.recheck).toBe('busy');
-    expect(answered.model.review?.receipt.verdict_id).toBe('passed');
-  });
-
-  it('turns the card stale on the engine answer and takes Accept away', () => {
-    const asked = transition(withVerdict('passed'), changed).model;
-    const stale = transition(
-      asked,
-      M.TrialUpdated({ owner: '', receipt: receipt('stale') })
-    );
-    expect(stale.model.review?.receipt).toMatchObject({
-      verdict_id: 'stale',
-      green: false,
-      stale_paths: ['src/cart.js'],
-    });
-    expect(stale.toasts).toEqual([
-      {
-        title: 'The folder changed. Review src/cart.js and run again.',
-        type: 'warning',
-      },
-    ]);
-    expect(transition(stale.model, M.AcceptTrial()).jobs).toEqual([]);
-    // Nothing is asked without a result, for another folder, or in the sample.
-    expect(names(transition(trusted(), changed).jobs)).toEqual([
-      'RefreshFiles',
-    ]);
-    expect(
-      transition(
-        withVerdict('passed'),
-        M.FileChanged({ rootPath: '/elsewhere', paths: ['a'] })
-      ).jobs
-    ).toEqual([]);
-    expect(
-      names(
-        transition(
-          sample({ state: 'passed' }),
-          M.FileChanged({ rootPath: sample().rootPath, paths: ['a'] })
-        ).jobs
-      )
-    ).not.toContain('RecheckTrial');
-  });
-
   it('folds a burst of watcher events into one batch that drops no path', () => {
     vi.useFakeTimers();
     try {
@@ -1625,11 +1215,6 @@ describe('Folder changes', () => {
 
 describe('Opening a folder', () => {
   const tree = { name: 'repo', path: '/repo', isDirectory: true, children: [] };
-  /** The task list of a folder that was opened from disk. */
-  const threaded = () => {
-    const { threads, activeThreadId, worktrees } = open(project).model;
-    return { threads, activeThreadId, worktrees };
-  };
   const open = (saved: Parameters<typeof M.LoadedWorkspace>[0]['project']) =>
     transition(
       { ...initialModel(), loading: true },
@@ -1645,116 +1230,17 @@ describe('Opening a folder', () => {
   it('recovers interrupted sessions and asks which check the engine would pin', () => {
     const opened = open(project);
     expect(names(opened.jobs)).toEqual(
-      expect.arrayContaining(['ReclaimTrials', 'DetectCheck'])
+      expect.arrayContaining(['OpenTask', 'DetectCheck'])
     );
-    expect(args(opened.jobs, 'ReclaimTrials')).toEqual({
-      folders: [{ rootPath: '/repo', known: [] }],
+    expect(args(opened.jobs, 'OpenTask')).toEqual({
+      rootPath: '/repo',
+      owner: opened.model.activeThreadId,
     });
     expect(args(opened.jobs, 'DetectCheck')).toEqual({ rootPath: '/repo' });
     // No agent starts and no trust is asked by opening a folder.
     expect(names(opened.jobs)).not.toContain('CheckTrust');
     expect(names(opened.jobs)).not.toContain('ProbeAcp');
     expect(opened.model.runs).toEqual([]);
-  });
-
-  it('calls reclaim first, then reloads each saved result with its files', async () => {
-    const calls: [string, unknown][] = [];
-    vi.stubGlobal('window', {
-      __TAURI_INTERNALS__: {
-        invoke: async (command: string, payload: { trialId?: string }) => {
-          calls.push([command, payload]);
-          if (command === 'reclaim_trial_state')
-            return receipt('applied', 'trial-last');
-          if (command === 'get_trial') {
-            if (payload.trialId === 'trial-gone') throw 'Unknown trial.';
-            return receipt('stale', payload.trialId);
-          }
-          return files('passed');
-        },
-      },
-    });
-    const { Reclaim } = await import('./results');
-    const found = await settle(
-      Reclaim.make({
-        folders: [{ rootPath: '/repo', known: ['trial-1', 'trial-gone'] }],
-      })
-    );
-    expect(calls.map(([command, payload]) => [command, payload])).toEqual([
-      ['reclaim_trial_state', { rootPath: '/repo' }],
-      ['get_trial', { rootPath: '/repo', trialId: 'trial-1' }],
-      ['trial_files', { rootPath: '/repo', trialId: 'trial-1' }],
-      ['get_trial', { rootPath: '/repo', trialId: 'trial-gone' }],
-      ['trial_files', { rootPath: '/repo', trialId: 'trial-last' }],
-    ]);
-    expect(found).toMatchObject({
-      _tag: 'TrialsReclaimed',
-      gone: ['trial-gone'],
-      found: [
-        {
-          rootPath: '/repo',
-          receipt: { run_id: 'trial-1', verdict_id: 'stale' },
-        },
-        { rootPath: '/repo', receipt: { run_id: 'trial-last' } },
-      ],
-    });
-  });
-
-  it('puts a recovered result back on a task of its folder and drops one the engine no longer holds', () => {
-    const base = withVerdict('passed', 'trial-1', {
-      ...trusted(),
-      ...threaded(),
-    });
-    const m = step(base, M.NewThread());
-    expect(m.threads).toHaveLength(2);
-    const first = m.threads.find(s => s.review)!,
-      second = m.threads.find(s => !s.review)!;
-    expect(first.review?.receipt.run_id).toBe('trial-1');
-    expect(m.activeThreadId).toBe(second.id);
-    expect(reclaimTargets(m)).toEqual([
-      { rootPath: '/repo', known: ['trial-1'] },
-    ]);
-
-    // The saved pointer is refreshed with the engine's current receipt and files.
-    const refreshed = step(
-      m,
-      M.TrialsReclaimed({
-        found: [
-          {
-            rootPath: '/repo',
-            receipt: receipt('stale', 'trial-1'),
-            files: files('passed'),
-          },
-          {
-            rootPath: '/repo',
-            receipt: receipt('applied', 'trial-crashed'),
-            files: files('passed'),
-          },
-        ],
-        gone: [],
-      })
-    );
-    expect(
-      refreshed.threads.find(s => s.id === first.id)?.review
-    ).toMatchObject({
-      receipt: { run_id: 'trial-1', verdict_id: 'stale' },
-      files: files('passed'),
-    });
-    // A result no task held, from a session that ended mid-way, is shown again.
-    expect(refreshed.activeThreadId).toBe(second.id);
-    expect(refreshed.review?.receipt).toMatchObject({
-      run_id: 'trial-crashed',
-      verdict_id: 'applied',
-    });
-    expect(sheetState(refreshed)).toBe('Result');
-
-    const gone = step(
-      m,
-      M.SelectThread({ id: first.id }),
-      M.TrialsReclaimed({ found: [], gone: ['trial-1'] })
-    );
-    expect(gone.review).toBeNull();
-    expect(gone.threads.every(s => !s.review)).toBe(true);
-    expect(sheetState(gone)).toBe('Draft');
   });
 });
 

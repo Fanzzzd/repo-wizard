@@ -609,19 +609,25 @@ export const Cli = Command.make(
       return M.CliResult({ status: result.error || result.status });
     })
 );
-/** Shows the recording made by the real binary. Nothing runs in the browser. */
-export const SampleRun = Command.make(
-  'SampleRun',
-  { args: { instructions: str } },
-  ({ instructions }) =>
-    task('review', async () => {
-      const { sampleRun } = await import('#lib/demo_workspace');
-      const review = sampleRun(instructions);
-      if (!review)
-        throw Error(
-          'Sample: only the first task has a recorded run. Nothing ran here.'
-        );
-      return M.ReviewReady({ review });
+export const DeleteTask = Command.make(
+  'DeleteTask',
+  {
+    args: {
+      rootPath: str,
+      id: str,
+      generation: S.Number,
+      removeWorktree: S.Boolean,
+      force: S.Boolean,
+    },
+  },
+  ({ rootPath, id, generation, removeWorktree, force }) =>
+    task('delete-task', async () => {
+      await api.taskDelete({
+        rootPath,
+        taskId: id,
+        expectedGeneration: generation,
+      });
+      return M.TaskDeleted({ id, removeWorktree, force });
     })
 );
 export const TerminalAction = Command.make(

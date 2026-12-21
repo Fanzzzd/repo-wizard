@@ -1,3 +1,4 @@
+import { PromptDock } from './components/TaskSheet';
 import { isDemoPath } from '#lib/demo_sentinel';
 import { Schema, Stream } from 'effect';
 import { Subscription } from 'effect/ui';
@@ -68,6 +69,18 @@ function shortcuts(m: AppModel) {
       ...(free && m.rootPath
         ? [
             shortcut('j', M.ToggleTerminal()),
+            ...(m.view === 'workspace' && !m.viewing && !m.instructions
+              ? [shortcut('[', M.BackOne())]
+              : []),
+            ...(m.view === 'workspace' && m.runs[0]
+              ? [
+                  {
+                    key: 'Escape',
+                    message: M.CancelAcpRun({ id: m.runs[0].id }),
+                    whileTyping: true,
+                  },
+                ]
+              : []),
             {
               key: '`',
               ctrl: true,
@@ -174,7 +187,8 @@ export function leaveDiff(
     target?.closest(
       '.find-widget,.rw-term,input,select,[contenteditable=true],[role=dialog]'
     ) ||
-    (target?.closest('textarea') && !target.closest('.monaco-editor'))
+    (target?.closest('textarea') &&
+      !target.closest('.monaco-editor,.rw-prompt-dock'))
   )
     return;
   return M.SetView({ view: 'workspace' });
@@ -290,6 +304,7 @@ export const Observatory = Html.component({
                       .class('rw-center')
                       .children(
                         h.div.class('rw-canvas').children(canvas(h, m)),
+                        PromptDock(h, m),
                         TerminalPanel(h, m)
                       ),
                     m.rightRailOpen && !rightDrawer(m) && Sidebar(h, m)

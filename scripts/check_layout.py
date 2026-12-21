@@ -15,7 +15,7 @@ What it measures:
 - Accessible names from Chrome's accessibility tree.
 - Keyboard: a real Tab walk. Every stop is visible, shows a focus ring of
   3:1 or more, and the walk returns to its start.
-- Text contrast of 4.5:1 (3:1 for large text) against every colour behind it,
+- Text contrast of 4.5:1 against every colour behind it,
   each stop of a gradient included, and form control borders of 3:1, in every
   theme, light and dark.
 - 200% zoom of 1200x800 (a 600x400 CSS viewport) and the 320 px reflow width.
@@ -47,7 +47,7 @@ SCHEMES = ("light", "dark")
 STATES = {
     "draft": ("Draft", "Run", None),
     "running": ("Running", "Stop", None),
-    "passed": ("Result", "Accept", "The check passed in a fresh copy."),
+    "passed": ("Result", "Accept 2 files", "The check passed in a fresh copy."),
     "passed_protected": (
         "Result",
         "View diff",
@@ -63,17 +63,21 @@ STATES = {
     "check_failed": ("Result", "View diff", "The check failed."),
     "check_not_run": ("Result", "View diff", "The check could not run."),
     "stale": ("Result", "Run again", "The folder changed. Review"),
-    "no_change": ("Result", "Edit goal", "The agent made no changes."),
+    "no_change": ("Result", "Run", "The agent made no changes."),
     "run_stopped": ("Result", "Run again", "Run stopped."),
-    "refused": ("Result", "Edit goal", "Cannot import this change."),
-    "applied": ("Result", "Done", "Applied 2 files. Undo is available."),
-    "diff": (None, "Accept", None),
+    "refused": ("Result", "Run", "Cannot import this change."),
+    "applied": ("Result", "View written files", "Applied 2 files. Undo is available."),
+    "diff": (None, "Accept 4 files", None),
+    "steps3": ("Result", "Accept 4 files", assets.PASSED),
+    "followup_running": ("Running", "Stop", assets.PASSED),
+    "viewing_earlier": ("Result", "Back to step 3", assets.PASSED),
+    "set_aside": ("Result", "Accept 3 files", assets.PASSED),
+    "applied_continue": ("Result", "View written files", "Applied 4 files. Undo is available."),
+    "draft_pending": ("Result", "Run", assets.PASSED),
 }
 # Only a check that passed in a fresh copy is green, and an applied change that keeps that mark.
-GREEN = ("passed", "applied")
-BANNED = (*assets.BANNED, "Simulate")
-# The keyboard walk covers every state on the first theme and these on the others.
-WALKED = ("draft", "passed", "diff")
+GREEN = ("passed", "applied", "applied_continue", "steps3", "followup_running", "viewing_earlier", "set_aside", "draft_pending")
+BANNED = (*assets.BANNED, "Simulate", "Refine", "Done", "Round ")
 CHIP = "Sample · nothing runs here"
 
 HELPERS = r"""
@@ -268,8 +272,7 @@ CONTRAST = (
     const style = getComputedStyle(el), back = behind(el);
     if (back.image) { skipped++; continue; }
     const ink = rgba(style.color);
-    const size = parseFloat(style.fontSize), bold = parseInt(style.fontWeight, 10) >= 700;
-    const need = size >= 24 || (bold && size >= 18.66) ? 3 : 4.5;
+    const need = 4.5;
     const got = least([ink[0], ink[1], ink[2], ink[3] * opacity(el)], back);
     measured++;
     if (need === 4.5) lowest = Math.min(lowest, got);
@@ -295,6 +298,15 @@ CONTRAST = (
     measured++;
     if (Math.max(border, fill) < 3) edges.push({label: label(el),
       got: +Math.max(border, fill).toFixed(2), cls: el.className?.toString().slice(0, 40)});
+  }
+  for(const el of controls()) {
+    if(el.disabled || el.matches('input,select,textarea') || el.closest('.sr-only')) continue;
+    const icon=el.querySelector('svg');
+    const marker=icon || el;
+    const style=getComputedStyle(marker), ink=rgba(style.color);
+    const got=least(ink,behind(marker));
+    measured++;
+    if(got<3)edges.push({label:label(el),got:+got.toFixed(2),cls:marker.tagName});
   }
   return {text, edges, skipped, measured, lowest: +lowest.toFixed(2)};
 }"""
@@ -441,7 +453,7 @@ def unnamed(page):
 
 def walk(page, tag):
     """Press Tab until focus returns to the first stop. Returns the stops."""
-    page.js("document.activeElement?.blur()")
+    page.js("document.body.tabIndex=-1;document.body.focus();document.body.removeAttribute('tabindex')")
     stops = []
     for _ in range(240):
         page.key("Tab", 9)
@@ -519,7 +531,7 @@ def screen(page, state, width, height, tag):
         if t["w"] < floor - 0.5 or t["h"] < floor - 0.5
     ]
     check(not small, f"{tag}: targets under {floor}px: {small}")
-    if sheet == "Result":
+    if sheet == "Result" or state == "followup_running":
         card = m["card"]
         if check(card is not None, f"{tag}: no outcome card"):
             # A narrow window scrolls a long card. Its title and primary action stay on screen.
@@ -528,7 +540,8 @@ def screen(page, state, width, height, tag):
                 inside(card, width, height) if width >= 760 else fits,
                 f"{tag}: card leaves the viewport {card}",
             )
-            check(card["verdict"] == state, f"{tag}: card verdict is {card['verdict']}")
+            expected = "applied" if state == "applied_continue" else "passed" if state in GREEN and state != "applied" else state
+            check(card["verdict"] == expected, f"{tag}: card verdict is {card['verdict']}")
             green = state in GREEN
             check(
                 (card["tone"] == "success") == green and card["green"] == green,
@@ -548,6 +561,18 @@ def screen(page, state, width, height, tag):
         check(m["live"] and not m["live"]["text"], f"{tag}: a verdict is announced: {m['live']}")
     if state == "diff":
         check(m["verified"] == [True], f"{tag}: check line is {m['verified']}")
+    prompt = page.js("""(() => {
+        const fields = document.querySelectorAll('#instructions');
+        const field = fields[0];
+        if (!field || fields.length !== 1 || field.disabled) return false;
+        field.focus();
+        return document.activeElement === field && field.getBoundingClientRect().height >= 44;
+    })()""")
+    check(prompt, f"{tag}: prompt cannot receive focus")
+    if state == "draft_pending":
+        check("Send or clear your draft first." in text, f"{tag}: missing draft reason")
+        check(page.js("""[...document.querySelectorAll('button')].filter(b =>
+            b.textContent.startsWith('Accept')).every(b=>b.disabled)"""), f"{tag}: draft permits Accept")
     missing = unnamed(page)
     check(not missing, f"{tag}: controls without an accessible name: {missing}")
     return m
@@ -602,10 +627,10 @@ def opened(page, base, state, name, width, height):
     return m["count"]
 
 
-def zoomed(page, base, state, width, height):
+def zoomed(page, base, state, width, height, theme, scheme):
     """Reflow: no sideways scroll, and the primary action can be brought on screen."""
-    tag = f"{width}x{height} zoom {state}"
-    load(page, base, state, width, height)
+    tag = f"{width}x{height} zoom {theme} {scheme} {state}"
+    load(page, base, state, width, height, theme, scheme)
     m = page.js(f"({MEASURE})()")
     check(m["scroll"][0] <= width, f"{tag}: the page scrolls sideways ({m['scroll'][0]}px)")
     reach = page.js("""(() => {
@@ -630,6 +655,32 @@ def zoomed(page, base, state, width, height):
     check(not m["cut"], f"{tag}: clipped text: {m['cut']}")
 
 
+def draft_review(page, base, width, height):
+    """A real unsent draft survives scope changes and the keyboard return."""
+    tag = f"{width}x{height} draft review"
+    load(page, base, "steps3", width, height)
+    field = "document.querySelector('#instructions')"
+    check(page.js(f"document.activeElement === {field}"), f"{tag}: initial focus missed prompt")
+    page.call("Input.insertText", text="Keep this draft.")
+    assets.wait_for(lambda: page.js("document.querySelector('#prompt-status').innerText.includes('clear your draft')"))
+    page.click("View diff")
+    assets.wait_for(lambda: page.js("document.querySelectorAll('.view-line').length > 3"))
+    for scope, endpoint in (("This step", "Step 2"), ("Whole change", "Folder at run")):
+        page.click(scope)
+        assets.wait_for(lambda: page.js("document.querySelector('.rw-source').innerText.includes(" + repr(endpoint) + ")"))
+        locked = page.js("""(() => {
+            const buttons = [...document.querySelectorAll('button')].filter(b => b.innerText.startsWith('Accept'));
+            return buttons.length === 2 && buttons.every(b=>b.disabled) &&
+                document.body.innerText.includes('Send or clear your draft first.');
+        })()""")
+        check(locked, f"{tag}: {scope} leaves an Accept path open")
+    page.key("Escape", 27)
+    assets.wait_for(lambda: page.js("!!document.querySelector('.rw-task-sheet')"))
+    check(page.js(f"{field}.value === 'Keep this draft.' && document.activeElement === {field}"),
+          f"{tag}: lost the draft or focus")
+    return tag + ": both scopes locked, focus restored"
+
+
 def main():
     rows = []
     only = set(sys.argv[1:])
@@ -644,16 +695,17 @@ def main():
                 stops = walk(page, tag)
                 if state == "diff":
                     panes = [s["label"] for s in stops if s["editor"]]
-                    check(len(panes) == 1 and panes[0].startswith("Change"), f"{tag}: inline stops {panes}")
+                    check(len(panes) == 1 and panes[0].startswith("Step 3"), f"{tag}: inline stops {panes}")
                     if width >= 1000:
                         page.click("Split")
                         page.settle(".rw-review")
                         split = [s["label"] for s in walk(page, tag + " split") if s["editor"]]
-                        check(len(split) == 2 and split[0].startswith("Your file"), f"{tag}: split stops {split}")
+                        check(len(split) == 2 and split[0].startswith("Folder at run"), f"{tag}: split stops {split}")
                 # Every control on screen is a tab stop, or the keyboard cannot reach it.
                 check(len(stops) >= 1, f"{tag}: nothing takes focus")
                 rows.append(f"{tag}: {m['controls']} controls, {len(stops)} tab stops")
             rows.append(terminal(page, base, width, height))
+            rows.append(draft_review(page, base, width, height))
             # Every header control, and the disclosures of the sheet.
             load(page, base, "passed", width, height)
             header = page.js(
@@ -671,9 +723,11 @@ def main():
                 count = opened(page, base, state, name, width, height)
                 rows.append(f"{width}x{height} {state} after {name!r}: {count} new controls")
         for width, height in ZOOMED:
-            for state in states:
-                zoomed(page, base, state, width, height)
-            rows.append(f"{width}x{height} zoom: {len(states)} states")
+            for theme in THEMES:
+                for scheme in SCHEMES:
+                    for state in states:
+                        zoomed(page, base, state, width, height, theme, scheme)
+            rows.append(f"{width}x{height} zoom: {len(states)} states in all themes and schemes")
         measured = skipped = 0
         lowest = 21.0
         for theme in THEMES:
@@ -681,6 +735,7 @@ def main():
                 for state in states:
                     tag = f"{theme} {scheme} {state}"
                     load(page, base, state, 1200, 800, theme, scheme)
+                    screen(page, state, 1200, 800, tag)
                     c = page.js(f"({CONTRAST})()")
                     measured += c["measured"]
                     skipped += c["skipped"]
@@ -689,21 +744,26 @@ def main():
                         check(False, f"{tag}: text {t['text']!r} ({t['cls']}) is {t['got']}:1, needs {t['need']}")
                     for e in c["edges"]:
                         check(False, f"{tag}: field {e['label']!r} ({e['cls']}) edge is {e['got']}:1")
-                    if (theme, scheme) != ("paper", "light") and state in WALKED:
+                    if (theme, scheme) != ("paper", "light"):
                         walk(page, tag)
                 rows.append(f"{theme} {scheme}: contrast on {len(states)} states")
-        # The narrow layout has its own surfaces. One theme pair covers its tokens.
-        for scheme in SCHEMES:
-            for state in states:
-                load(page, base, state, 390, 844, "paper", scheme)
-                c = page.js(f"({CONTRAST})()")
-                measured += c["measured"]
-                skipped += c["skipped"]
-                lowest = min(lowest, c["lowest"])
-                for t in c["text"]:
-                    check(False, f"390 paper {scheme} {state}: text {t['text']!r} ({t['cls']}) is {t['got']}:1")
-                for e in c["edges"]:
-                    check(False, f"390 paper {scheme} {state}: field {e['label']!r} edge is {e['got']}:1")
+        # Narrow surfaces use different geometry, check each token set.
+        for theme in THEMES:
+            for scheme in SCHEMES:
+                for state in states:
+                    tag = f"390 {theme} {scheme} {state}"
+                    load(page, base, state, 390, 844, theme, scheme)
+                    screen(page, state, 390, 844, tag)
+                    c = page.js(f"({CONTRAST})()")
+                    measured += c["measured"]
+                    skipped += c["skipped"]
+                    lowest = min(lowest, c["lowest"])
+                    for t in c["text"]:
+                        check(False, f"{tag}: text {t['text']!r} ({t['cls']}) is {t['got']}:1")
+                    for e in c["edges"]:
+                        check(False, f"{tag}: field {e['label']!r} edge is {e['got']}:1")
+                    if (theme, scheme) != ("paper", "light"):
+                        walk(page, tag)
         rows.append(
             f"contrast: {measured} colours measured, lowest body text {lowest}:1, "
             f"{skipped} behind an image not measured"

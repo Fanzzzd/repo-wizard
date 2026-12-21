@@ -77,7 +77,6 @@ const runOf = (
   checkTimeoutSecs: 600,
   maxTries: mode === 'edit' ? 2 : 1,
   promptPermissions: true,
-  refineOf: null,
 });
 /** A receipt as the engine returns it: the sample's facts under a real run id. */
 const receipt = (id: VerdictId, runId = 'trial-1'): TrialReceipt => ({
@@ -105,7 +104,25 @@ const live = (m: AppModel, run: Run) =>
 /** A finished run with this verdict on the active task's card. */
 const withVerdict = (m: AppModel, verdict: VerdictId = 'passed') => {
   const run = runOf('run-1');
-  return step(live(m, run), ended(run.id, verdict));
+  const result = step(live(m, run), ended(run.id, verdict));
+  const task = demo().task!;
+  return step(
+    {
+      ...result,
+      instructions: '',
+      task: {
+        ...task,
+        root,
+        id: m.activeThreadId!,
+        steps: task.steps.map(s => ({
+          ...s,
+          bundle_id: result.review!.receipt.run_id,
+          diff_sha256: result.review!.receipt.diff_sha256,
+        })),
+      },
+    },
+    M.ThreadClockTick()
+  );
 };
 /** A folder with a connected agent whose trust notice was acknowledged. */
 const connected = (m: AppModel): AppModel => ({
@@ -192,8 +209,8 @@ describe('Thread workbench', () => {
     expect(m.threads.map(threadBadge)).toEqual([
       'Draft',
       'Draft',
-      'Done',
-      'Done',
+      'Completed',
+      'Completed',
     ]);
     expect(demo().threads.map(threadBadge)[0]).toBe('Ready');
     expect(demo('applied').threads.map(threadBadge)[0]).toBe('Applied');
@@ -231,13 +248,8 @@ describe('Thread workbench', () => {
     expect(away.review).toBeNull();
     expect(away.view).toBe('workspace');
     expect(step(away, select(hero.id)).review).toEqual(ready.review);
-    // Accepting and closing records what was written on the round.
-    const settled = step(
-      demo('applied'),
-      M.FinishReview(),
-      M.ReviewFinished({})
-    );
-    expect(settled.review).toBeNull();
+    const settled = step(demo('passed'), M.AcceptTrial());
+    expect(settled.review?.receipt.verdict_id).toBe('applied');
     expect(round(settled)).toMatchObject({
       number: 1,
       status: 'applied',
@@ -245,12 +257,7 @@ describe('Thread workbench', () => {
       removedLines: SAMPLE_RUN.removed,
     });
     expect(round(settled).touchedFiles).toHaveLength(SAMPLE_RUN.files_changed);
-    // The goal stays for the next change. Run opens the next round by itself.
-    expect(settled.instructions).toBe(SAMPLE_TASKS[0].goal);
-    expect(activeThread(settled)!.rounds).toHaveLength(1);
-    const rerun = step(settled, M.RunAcpSingle());
-    expect(round(rerun).number).toBe(2);
-    expect(activeThread(rerun)!.rounds[0].status).toBe('applied');
+    expect(settled.instructions).toBe('');
   });
   it('simulates creation, rename, same-tree threads, opt-in removal and keeping a checkout without IPC', () => {
     const { invoke } = mockDesktop();
@@ -350,7 +357,16 @@ describe('Thread workbench', () => {
   it('asks the engine whether a result still stands when its task is opened again and on reload', () => {
     const held = withVerdict(desktop());
     const id = held.activeThreadId!;
-    const target = { owner: id, rootPath: root, trialId: 'trial-1' };
+    const target = { task: held.task };
+    const loaded = (verdict: VerdictId) =>
+      M.TaskLoaded({
+        owner: id,
+        task: held.task!,
+        review: { ...held.review!, receipt: receipt(verdict) },
+        viewing: null,
+        marks: {},
+        refresh: true,
+      });
     // Only the open folder is watched, so a result that sat in the
     // background is checked against the folder before it is shown as current.
     const away = step(
@@ -362,10 +378,7 @@ describe('Thread workbench', () => {
     expect(argsOf(back.jobs, 'RecheckTrial')).toEqual(target);
     expect(back.model.review?.receipt.verdict_id).toBe('passed');
     // The engine's answer decides. The card turns stale and Accept goes away.
-    const moved = step(
-      back.model,
-      M.TrialUpdated({ owner: id, receipt: receipt('stale') })
-    );
+    const moved = step(back.model, loaded('stale'));
     expect(moved.review?.receipt).toMatchObject({
       verdict_id: 'stale',
       green: false,
@@ -373,10 +386,7 @@ describe('Thread workbench', () => {
     expect(threadBadge(activeThread(moved)!)).toBe('Stale');
     expect(transition(moved, M.AcceptTrial()).jobs).toEqual([]);
     // An unchanged folder leaves the result as it was.
-    const same = step(
-      back.model,
-      M.TrialUpdated({ owner: id, receipt: receipt('passed') })
-    );
+    const same = step(back.model, loaded('passed'));
     expect(same.review?.receipt).toMatchObject({
       verdict_id: 'passed',
       green: true,
@@ -401,38 +411,14 @@ describe('Thread workbench', () => {
       })
     );
     expect(reloaded.model.activeThreadId).toBe(id);
-    expect(reloaded.model.review?.receipt.run_id).toBe('trial-1');
-    expect(reloaded.model.review?.files).toEqual([]);
-    const reclaim = argsOf(reloaded.jobs, 'ReclaimTrials') as {
-      folders: { rootPath: string; known: string[] }[];
-    };
-    expect(reclaim.folders).toContainEqual({
+    expect(reloaded.model.review).toBeNull();
+    expect(argsOf(reloaded.jobs, 'OpenTask')).toEqual({
+      owner: id,
       rootPath: root,
-      known: ['trial-1'],
     });
-    const found = step(
-      reloaded.model,
-      M.TrialsReclaimed({
-        found: [
-          {
-            rootPath: root,
-            receipt: receipt('stale'),
-            files: files('passed'),
-          },
-        ],
-        gone: [],
-      })
-    );
-    expect(found.review).toMatchObject({
-      receipt: { verdict_id: 'stale' },
-      files: files('passed'),
-    });
-    const gone = step(
-      reloaded.model,
-      M.TrialsReclaimed({ found: [], gone: ['trial-1'] })
-    );
-    expect(gone.review).toBeNull();
-    expect(sheetState(gone)).toBe('Draft');
+    expect(
+      step(reloaded.model, loaded('stale')).review?.receipt.verdict_id
+    ).toBe('stale');
   });
   it('saves validated timeouts per task and restores defaults on a new task', () => {
     const first = step(
@@ -544,7 +530,13 @@ describe('Thread workbench', () => {
     }
     const written = step(
       writing,
-      M.TrialUpdated({ owner: aId, receipt: receipt('applied') })
+      M.TaskLoaded({
+        owner: aId,
+        task: { ...writing.task!, pointer: null },
+        review: { ...writing.review!, receipt: receipt('applied') },
+        viewing: null,
+        marks: {},
+      })
     );
     expect(threadBadge(activeThread(written)!)).toBe('Applied');
     expect(step(written, M.NewThread()).review).toBeNull();
@@ -561,23 +553,25 @@ describe('Thread workbench', () => {
     expect(discarded.instructions).toBe(sample.instructions);
     // One file of two: the round records that file and its lines only.
     const [first] = sample.review!.files;
-    const partial = step(sample, M.AcceptFile({ path: first.path }));
+    const partial = step(
+      sample,
+      M.AcceptFile({ path: first.path }),
+      M.Confirm()
+    );
     expect(partial.review?.receipt).toMatchObject({
       verdict_id: 'applied',
       partial: true,
       green: false,
     });
     const stat = fileStat(first);
-    expect(
-      round(step(partial, M.FinishReview(), M.ReviewFinished({})))
-    ).toMatchObject({
+    expect(round(partial)).toMatchObject({
       status: 'applied',
       summary: 'Applied 1 file',
       touchedFiles: [first.path],
       addedLines: stat.added,
       removedLines: stat.removed,
     });
-    expect(stat.added).toBeLessThan(SAMPLE_RUN.added);
+    expect(stat.added).toBeLessThan(34);
   });
   it('refuses main and shared worktree removal and creates a default when the last thread goes away', () => {
     const m = desktop(),
@@ -1067,7 +1061,13 @@ describe('Thread triage', () => {
     const closed = step(
       reviewing,
       M.DiscardTrial(),
-      M.ReviewFinished({ owner: id }),
+      M.TaskLoaded({
+        owner: id,
+        task: { ...reviewing.task!, pointer: null },
+        review: null,
+        viewing: null,
+        marks: {},
+      }),
       archive(id)
     );
     expect(closed.review).toBeNull();

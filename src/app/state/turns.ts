@@ -18,13 +18,8 @@ import * as cmd from './commands';
 import * as results from './results';
 import { nextRound, siblingWorktreeContention } from './threads';
 import type { Transition } from './AppStore';
-import {
-  canAccept,
-  isApplied,
-  sampleRefineReason,
-  toneOf,
-  trialId,
-} from './trial';
+import { toneOf, trialId, fileStat, fileKind } from './trial';
+import { locate } from './steps';
 
 const DEFAULT_MAX_TRIES = 2;
 const STOPPING = 'Stopping…';
@@ -39,19 +34,9 @@ const firstLine = (text: string) =>
     .map(line => line.trim())
     .find(Boolean) ?? '';
 
-/** The unaccepted result a typed follow-up would continue from. */
-const refineTarget = (m: AppModel) =>
-  m.review &&
-  !m.review.sample &&
-  canAccept(m.review.receipt) &&
-  (m.refine ?? '').trim()
-    ? m.review.receipt.run_id
-    : null;
-
-/** Starts the trial. Every guard has passed and the folder is trusted. */
-function start(t: Transition, refineOf: string | null) {
+function start(t: Transition, operation = 'run', source: string | null = null) {
   const m = t.model,
-    edit = closedLoop(m) || !!refineOf;
+    edit = closedLoop(m) || !!m.task?.pointer;
   const probe = getProbe(m);
   const label =
     probe?.models.find(x => x.id === m.selectedModelId)?.name ||
@@ -65,7 +50,12 @@ function start(t: Transition, refineOf: string | null) {
     label,
     config: agentConfig(m, m.selectedAgentId)!,
     modelId: m.selectedModelId,
-    prompt: (refineOf ? (m.refine ?? '') : m.instructions).trim(),
+    prompt:
+      source && m.task ? (locate(m.task, source)?.ask ?? '') : m.instructions,
+    taskId: m.activeThreadId ?? trialId(),
+    ...(m.task ? { generation: m.task.generation } : {}),
+    operation,
+    source,
     mode: edit ? 'edit' : 'qa',
     // A question changes nothing, so it has nothing to check.
     verifyCmd: edit ? verifyCommand(m) : '',
@@ -74,9 +64,8 @@ function start(t: Transition, refineOf: string | null) {
     ...taskTimeouts(m),
     maxTries: edit ? maxTurnsOf(m) : 1,
     promptPermissions: promptsOn(m),
-    refineOf,
   };
-  if (!refineOf)
+  if (!source)
     t.patch({
       promptHistory: [
         {
@@ -93,6 +82,8 @@ function start(t: Transition, refineOf: string | null) {
   t.sound('cast');
   t.patch({
     runs: [run],
+    instructions: '',
+    activeStep: null,
     preparing: null,
     trustPrompt: null,
     harness: acp.trialIdle(),
@@ -109,9 +100,9 @@ function start(t: Transition, refineOf: string | null) {
  * The first agent run in a folder waits for the trust notice. The engine
  * keeps the record, so it is asked before anything starts.
  */
-function begin(t: Transition, refineOf: string | null) {
+function begin(t: Transition) {
   const m = t.model;
-  if ((m.trusted ?? []).includes(m.rootPath)) return start(t, refineOf);
+  if ((m.trusted ?? []).includes(m.rootPath)) return start(t);
   t.patch({ preparing: 'single', pendingProbe: null, reviewError: '' });
   t.issue(results.CheckTrust.make({ rootPath: m.rootPath, run: true }));
 }
@@ -246,91 +237,155 @@ export function updateTurn(t: Transition, msg: AppMessage) {
       send(M.RunAcpSingle());
       break;
     case 'EditGoal':
-      if (busy) break;
-      if (m.review) {
-        // Back to the draft: the result is closed and the goal stays. An
-        // applied change is settled with Done or Undo instead.
-        if (!isApplied(m.review.receipt)) send(M.DiscardTrial());
-        break;
-      }
-      patch({
-        harness: null,
-        single: idle,
-        reviewError: '',
-        trustPrompt: null,
-      });
+      if (!busy) patch({ reviewError: '', trustPrompt: null });
       break;
     case 'RunAgain': {
-      if (busy) return fail('A run is already in progress.');
-      const session = m.review;
-      if (!session) {
-        patch({ harness: null, single: idle, reviewError: '' });
-        send(M.RunAcpSingle());
-        break;
-      }
-      // A result is replaced, never stacked. Written files stay: the user
-      // settles those with Undo or Done first.
-      if (isApplied(session.receipt))
-        return fail('Undo or finish the applied change first.');
-      if (session.sample) {
-        patch({ review: null, harness: null, single: idle });
-        send(M.RunAcpSingle());
-        break;
-      }
-      patch({ reviewBusy: true, reviewError: '' });
-      issue(
-        results.Dismiss.make({
-          owner: m.activeThreadId ?? '',
-          rootPath,
-          trialId: session.receipt.run_id,
-          applied: false,
-          rerun: true,
-        })
-      );
+      if (busy || m.viewing) break;
+      if (isDemoPath(rootPath))
+        return fail(
+          'Only recorded edits replay here. Real agents run in the desktop app.'
+        );
+      const task = m.task;
+      if (task?.pointer && m.review?.receipt.verdict_id === 'stale')
+        return send(M.RunStep({ operation: 'replay', source: task.pointer }));
+      patch({
+        instructions:
+          m.instructions ||
+          task?.last_attempt?.ask ||
+          m.promptHistory[0]?.instructions ||
+          '',
+      });
+      send(M.RunAcpSingle());
       break;
     }
-    case 'RefineTrial': {
-      const session = m.review;
-      if (!session || busy) break;
-      if (session.sample) return fail(sampleRefineReason);
-      if (!canAccept(session.receipt))
-        return fail('Only a change that is not yet accepted can be refined.');
-      if (!(m.refine ?? '').trim()) return fail('Write a follow-up first.');
+    case 'RunStep': {
+      if (
+        busy ||
+        m.instructions.length ||
+        !msg.source ||
+        !m.task ||
+        !locate(m.task, msg.source)
+      )
+        break;
+      if (isDemoPath(rootPath))
+        return fail(
+          'Only recorded edits replay here. Real agents run in the desktop app.'
+        );
+      if (!m.trusted?.includes(rootPath) || !getProbe(m)?.ok)
+        return send(M.ConnectAgents());
       if (siblingWorktreeContention(m, rootPath))
         return fail('Another task is working in this folder.');
-      if (!agentConfig(m, m.selectedAgentId) || !getProbe(m)?.ok)
-        return send(M.OpenModal({ modal: 'acp' }));
-      begin(t, session.receipt.run_id);
+      if (m.viewing)
+        patch({
+          review: m.storedReview ?? null,
+          viewing: null,
+          storedReview: null,
+        });
+      start(t, msg.operation, msg.source);
       break;
     }
+    case 'TaskStarted':
+      if (
+        runs.some(r => r.id === msg.id) &&
+        (!m.activeStep || m.activeStep.generation < msg.active.generation)
+      )
+        patch({
+          activeStep: msg.active,
+          harness: acp.trialIdle(),
+          single: idle,
+        });
+      break;
+    case 'AmendmentSent':
+      if (runs.some(r => r.id === msg.id) && m.instructions === msg.text)
+        patch({ instructions: '' });
+      break;
     case 'RunAcpSingle':
     case 'CopyPrompt':
     case 'PreviewPrompt': {
       if (msg._tag === 'CopyPrompt' && !m.legacyClipboardEnabled) break;
       const live = msg._tag === 'RunAcpSingle';
       patch({ menu: null });
-      if (live && isDemoPath(rootPath)) {
-        // Nothing executes in the browser. Run shows the recording, at once.
-        if (busy || m.review)
-          return fail('Sample: recorded result. Nothing ran here.');
-        if (m.taskMode !== 'single')
-          return fail('Sample: questions run in the desktop app.');
-        patch({
-          reviewBusy: true,
-          reviewError: '',
-          view: 'workspace',
-          ...nextRound(m),
-        });
-        issue(cmd.SampleRun.make({ instructions: m.instructions }));
+      if (live && m.viewing) return fail('Return to the current step first.');
+      if (
+        live &&
+        runs.length &&
+        m.instructions.trim() &&
+        !isDemoPath(rootPath)
+      ) {
+        const step = m.activeStep;
+        if (!step || step.checking)
+          return fail('Wait for the agent to start or the check to finish.');
+        issue(
+          acp.Amend.make({
+            id: runs[0].id,
+            taskId: runs[0].taskId ?? '',
+            rootPath,
+            expectedGeneration: step.generation,
+            stepId: step.step_id,
+            text: m.instructions,
+          })
+        );
         break;
+      }
+      if (live && isDemoPath(rootPath)) {
+        const task = m.task,
+          next = task?.pointer ? Number(task.pointer) - 1 : -1;
+        const recorded = m.recordings?.[next + 1];
+        const ask = recorded && 'ask' in recorded ? recorded.ask : undefined;
+        if (
+          !busy &&
+          task &&
+          recorded &&
+          typeof ask === 'string' &&
+          ask === m.instructions &&
+          task.folder_line.epoch === 0 &&
+          !task.last_attempt &&
+          (!m.review || m.review.receipt.verdict_id === 'passed')
+        ) {
+          const ordinal = next + 2;
+          const step = task.steps.find(s => s.ordinal === ordinal) ?? {
+            id: String(ordinal),
+            ordinal,
+            parent: task.pointer,
+            epoch: 0,
+            ask,
+            amendments: [],
+            bundle_id: recorded.receipt.run_id,
+            diff_sha256: recorded.receipt.diff_sha256,
+            verdict_at_publish: recorded.receipt.verdict_id,
+            touched: (recorded.delta ?? []).map(f => ({
+              path: f.path,
+              kind: fileKind(f),
+              ...fileStat(f),
+            })),
+            state: 'published' as const,
+            omitted: 0,
+            replayed: [],
+          };
+          patch({
+            task: {
+              ...task,
+              steps: task.steps.includes(step)
+                ? task.steps
+                : [...task.steps, step],
+              next_ordinal: Math.max(task.next_ordinal, ordinal + 1),
+              pointer: step.id,
+              redo: [],
+              generation: task.generation + 1,
+            },
+            review: recorded,
+            instructions: '',
+            reviewError: '',
+          });
+          break;
+        }
+        return fail(
+          'Only recorded edits replay here. Real agents run in the desktop app.'
+        );
       }
       if (busy) return fail('A run is already in progress.');
       if (m.loading) return fail('The repository is loading.');
       if (!rootPath) return send(M.OpenFolder());
-      if (live && m.review) {
-        patch({ view: 'workspace' });
-        return fail('Accept or discard the current change first.');
-      }
       if (live && siblingWorktreeContention(m, rootPath))
         return fail('Another task is working in this folder.');
       if (live && !m.instructions.trim()) {
@@ -341,7 +396,7 @@ export function updateTurn(t: Transition, msg: AppMessage) {
         if (!agentConfig(m, m.selectedAgentId) || !getProbe(m)?.ok)
           return send(M.OpenModal({ modal: 'acp' }));
         patch({ harness: null, single: idle, reviewError: '' });
-        begin(t, null);
+        begin(t);
         break;
       }
       // Copy and Preview build the legacy prompt from the selected files.
@@ -411,7 +466,7 @@ export function updateTurn(t: Transition, msg: AppMessage) {
       else if (m.preparing === 'connect') {
         patch({ trustPrompt: null, pendingProbe: null });
         if (m.pendingProbe) send(M.ProbeAcp({ id: m.pendingProbe }));
-      } else start(t, refineTarget(t.model));
+      } else start(t);
       break;
     }
     case 'TrustFolder':
@@ -501,53 +556,43 @@ export function updateTurn(t: Transition, msg: AppMessage) {
     case 'TrialDone': {
       const run = runs.find(r => r.id === msg.id);
       if (!run) break;
-      const prior = m.review,
-        receipt = msg.receipt;
+      const receipt = msg.receipt;
       patch({
         runs: runs.filter(x => x.id !== run.id),
         single: msg.frame,
         harness: null,
+        activeStep: null,
       });
       if (!receipt) {
-        // The engine could not start or finish. Its sentence says why.
         const error = msg.error || 'The run failed.';
-        if (prior) {
-          patch({ review: { ...prior, error } });
-          send(M.RecheckTrial());
-        } else patch({ reviewError: error });
+        patch({
+          reviewError: error,
+          instructions: m.instructions || run.prompt,
+        });
+        if (run.taskId)
+          issue(results.OpenTask.make({ owner: run.taskId, rootPath, error }));
         return notice(firstLine(error), 'error');
       }
-      if (prior && run.refineOf && receipt.verdict_id === 'run_stopped') {
-        // A stopped follow-up changes nothing: the earlier result stands.
-        issue(
-          results.Forget.make({
-            rootPath: run.rootPath,
-            trialId: receipt.run_id,
-          })
-        );
-        patch({
-          review: {
-            ...prior,
-            error:
-              receipt.verdict_sentence + ' The earlier result is unchanged.',
-          },
-        });
-        return fail('Refine stopped. The earlier result is unchanged.');
-      }
-      if (prior && run.refineOf)
-        issue(
-          results.Forget.make({
-            rootPath: run.rootPath,
-            trialId: prior.receipt.run_id,
-          })
-        );
+      const task = msg.task ?? m.task;
+      const step = task && !task.last_attempt ? task.pointer : null;
       patch({
-        review: results.freshReview(
-          receipt,
-          msg.files,
-          msg.frame.rawMarkdown.trim()
-        ),
-        refine: '',
+        task: task ?? null,
+        review: {
+          ...results.freshReview(
+            receipt,
+            msg.files,
+            msg.frame.rawMarkdown.trim()
+          ),
+          delta: msg.delta ?? msg.files,
+        },
+        ...(step
+          ? { marks: { ...m.marks, [step]: receipt.verdict_sentence } }
+          : {}),
+        instructions:
+          m.instructions ||
+          (['no_change', 'refused'].includes(receipt.verdict_id)
+            ? (task?.last_attempt?.ask ?? run.prompt)
+            : ''),
         reviewError: '',
         view: 'workspace',
         modal: null,

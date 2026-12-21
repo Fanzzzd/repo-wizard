@@ -4,22 +4,17 @@ import { verdictFixture } from '#lib/demo_workspace';
 import type { TrialReceipt, VerdictId } from '../../types';
 import {
   appliedLocally,
-  canAccept,
   outcomeNote,
-  cardActions,
   changedLine,
   checkLine,
   checkSentence,
   checkVerdict,
   classLabels,
-  diffAction,
-  fileAcceptBlock,
   fileKind,
   fileStat,
   inert,
   inertLine,
   inertSgr,
-  isApplied,
   toneOf,
   totalStat,
   verdictIds,
@@ -106,123 +101,6 @@ describe('Verdict sentences', () => {
       ' files. Undo is available.',
     ])
       expect(rust, text).toContain(text);
-  });
-});
-
-describe('Result buttons', () => {
-  const labels = (r: TrialReceipt, sample = false) =>
-    cardActions(r, sample).map(
-      a => (a.primary ? '*' : '') + a.label + (a.disabled ? ' (off)' : '')
-    );
-
-  it('gives every verdict exactly one primary button', () => {
-    for (const id of verdictIds) {
-      const actions = cardActions(receipt(id));
-      expect(
-        actions.filter(a => a.primary),
-        id
-      ).toHaveLength(1);
-      // A primary button is never the one that is off.
-      expect(actions.find(a => a.primary)?.disabled, id).toBeNull();
-      expect(new Set(actions.map(a => a.id)).size, id).toBe(actions.length);
-    }
-  });
-
-  it('offers Accept as the primary button only for a green result', () => {
-    expect(labels(receipt('passed'))).toEqual([
-      '*Accept',
-      'View diff',
-      'Refine',
-      'Discard',
-    ]);
-    for (const id of [
-      'passed_protected',
-      'no_tests_ran',
-      'non_test_check',
-      'not_checked',
-      'check_failed',
-      'check_not_run',
-    ] as const)
-      expect(labels(receipt(id)), id).toEqual([
-        '*View diff',
-        'Accept anyway',
-        'Refine',
-        'Discard',
-      ]);
-    expect(labels(receipt('applied'))).toEqual(['*Done', 'Undo', 'View diff']);
-    expect(labels(receipt('no_change'))).toEqual(['*Edit goal', 'Run again']);
-    expect(labels(receipt('run_stopped'))).toEqual([
-      '*Run again',
-      'Edit goal',
-      'Discard',
-    ]);
-  });
-
-  it('turns Accept off with a reason when the folder moved or the change was refused', () => {
-    const stale = cardActions(receipt('stale'));
-    expect(labels(receipt('stale'))).toEqual([
-      '*Run again',
-      'Accept (off)',
-      'View diff',
-      'Discard',
-    ]);
-    expect(stale.find(a => a.id === 'accept')?.disabled).toBe(
-      'The folder changed after this result. Run again to check the current files.'
-    );
-    const refused = receipt('refused');
-    expect(labels(refused)).toEqual(['*Edit goal', 'Accept (off)', 'Discard']);
-    expect(cardActions(refused).find(a => a.id === 'accept')?.disabled).toBe(
-      refused.refused_reason
-    );
-    for (const r of [receipt('stale'), refused, receipt('no_change')]) {
-      expect(canAccept(r)).toBe(false);
-      expect(diffAction(r)).toMatchObject({ id: 'view', primary: true });
-      expect(fileAcceptBlock(r)).toBeTruthy();
-    }
-  });
-
-  it('refuses Undo once the folder moved past an applied change', () => {
-    const moved = receipt('stale', { prior_verdict: 'applied' });
-    expect(isApplied(moved)).toBe(true);
-    expect(labels(moved)).toEqual(['*Done', 'Undo (off)', 'View diff']);
-    expect(cardActions(moved).find(a => a.id === 'undo')?.disabled).toMatch(
-      /Undo is refused/
-    );
-    expect(fileAcceptBlock(moved)).toBe(
-      'This change is already in your folder.'
-    );
-  });
-
-  it('keeps Refine off in the sample, with the reason', () => {
-    const refine = cardActions(receipt('passed'), true).find(
-      a => a.id === 'refine'
-    );
-    expect(refine?.disabled).toBe('The sample has no agent.');
-    expect(
-      cardActions(receipt('passed')).find(a => a.id === 'refine')?.disabled
-    ).toBeNull();
-  });
-
-  it('fills Accept in the diff only for a green result', () => {
-    expect(diffAction(receipt('passed'))).toMatchObject({
-      id: 'accept',
-      label: 'Accept',
-      primary: true,
-    });
-    for (const id of verdictIds.filter(id => id !== 'passed'))
-      expect(diffAction(receipt(id)), id).toMatchObject({
-        id: 'view',
-        label: 'Back to result',
-      });
-    expect(fileAcceptBlock(receipt('passed'))).toBeNull();
-    expect(fileAcceptBlock(receipt('check_failed'))).toBeNull();
-    expect(
-      fileAcceptBlock(
-        receipt('passed', {
-          operations: receipt('passed').operations.slice(0, 1),
-        })
-      )
-    ).toBe('This is the only changed file. Use Accept.');
   });
 });
 

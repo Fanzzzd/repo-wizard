@@ -1,3 +1,4 @@
+import { scopeOf } from './steps';
 import { isDemoPath } from '#lib/demo_sentinel';
 import { Schema as S } from 'effect';
 import { Command } from 'effect/ui';
@@ -68,11 +69,7 @@ export const projectData = (m: AppModel) =>
           )
           // A saved result is a pointer to the engine's receipt. The file
           // text is reloaded from the engine when the folder opens.
-          .map(s =>
-            s.review?.files.length
-              ? { ...s, review: { ...s.review, files: [] } }
-              : s
-          ),
+          .map(s => ({ ...s, review: null })),
     activeThreadId: isDemoPath(m.rootPath) ? null : m.activeThreadId,
   });
 const prefKeys = Object.keys(Preferences.fields) as (keyof Preferences)[];
@@ -127,8 +124,8 @@ export function transition(previous: AppModel, message: AppMessage) {
         jobs: jobs.map(job =>
           Command.map(job, result =>
             '_tag' in result &&
-            (result._tag === 'ReviewReady' ||
-              (result._tag === 'Failed' && result.scope === 'review'))
+            result._tag === 'Failed' &&
+            result.scope === 'review'
               ? { ...result, owner }
               : result
           )
@@ -238,7 +235,9 @@ function update(t: Transition, msg: AppMessage): void {
       'CastTarot',
       'RestoreHistory',
     ].includes(msg._tag) ||
-      (msg._tag === 'SetField' && msg.field === 'instructions'))
+      (msg._tag === 'SetField' &&
+        msg.field === 'instructions' &&
+        m.preparing === 'copy'))
   )
     return;
   if (
@@ -341,6 +340,7 @@ function update(t: Transition, msg: AppMessage): void {
     case 'DeleteThread':
     case 'CreateWorktreeThread':
     case 'WorktreeCreated':
+    case 'TaskDeleted':
     case 'WorktreeRemoved':
       return updateThreads(t, msg);
     case 'SetDrawer':
@@ -369,6 +369,16 @@ function update(t: Transition, msg: AppMessage): void {
       const intent = m.confirmation;
       if (!intent) break;
       patch({ confirmation: null });
+      if (intent._tag === 'Write')
+        return update(t, M.WriteStep({ target: intent.target }));
+      if (intent._tag === 'Undo') {
+        if (
+          m.task?.id === intent.taskId &&
+          m.task.generation === intent.generation
+        )
+          return update(t, M.UndoTrial());
+        return;
+      }
       return update(t, M.DiscardTrial());
     }
     case 'Initialized':
@@ -547,9 +557,10 @@ function update(t: Transition, msg: AppMessage): void {
         send(M.DiscoverAcp());
         // Recover interrupted sessions and bring back the open results of
         // every folder this project's tasks work in.
-        issue(
-          results.Reclaim.make({ folders: results.reclaimTargets(t.model) })
-        );
+        for (const s of t.model.threads.filter(s => !s.archived).reverse())
+          issue(
+            results.OpenTask.make({ owner: s.id, rootPath: s.worktreePath })
+          );
         if (t.model.rootPath !== msg.rootPath) {
           patch({ loading: false, workspaceVersion: serial });
           send(M.RefreshFiles());
@@ -752,6 +763,9 @@ function update(t: Transition, msg: AppMessage): void {
       if (msg.view === 'review' && !session) break;
       patch({
         view: msg.view,
+        ...(session && msg.view === 'workspace'
+          ? { review: scopeOf(session, false) }
+          : {}),
         menu: null,
         modal: null,
         drawer: null,
@@ -862,6 +876,7 @@ function update(t: Transition, msg: AppMessage): void {
     case 'SetField':
       if (msg.field === 'legacy' && !m.legacyClipboardEnabled) break;
       if (msg.field === 'instructions') {
+        if (m.viewing) return;
         const title = (value: string) =>
           value.trim().split('\n')[0].slice(0, 64) || 'New task';
         const active = m.threads.find(s => s.id === m.activeThreadId);
@@ -1209,6 +1224,7 @@ function update(t: Transition, msg: AppMessage): void {
               : m.loadVersion)
       )
         break;
+      if (scope === 'delete-task') patch({ worktreeBusy: false });
       if (scope === 'create-worktree' || scope === 'remove-worktree')
         patch({
           worktreeBusy: false,
@@ -1221,6 +1237,7 @@ function update(t: Transition, msg: AppMessage): void {
       if (scope === 'file') patch({ fileLoading: false, fileError: msg.error });
       if (['workspace', 'demo', 'open', 'init'].includes(scope))
         patch({ openError: msg.error });
+      if (scope === 'amend') return warn(msg.error);
       if (scope === 'review')
         patch({ reviewBusy: false, reviewError: msg.error });
       if (scope === 'trial')

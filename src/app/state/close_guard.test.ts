@@ -89,10 +89,24 @@ describe('Writes a closing window waits for', () => {
 
   it('holds until Accept and Undo have answered, whether they succeed or fail', async () => {
     const calls = stub();
-    const accept = api.acceptTrial('/repo', 'trial-1', false, null);
-    const undo = api.undoTrial('/other', 'trial-2').catch(error => error);
+    const accept = api.taskAccept({
+      rootPath: '/repo',
+      taskId: 'one',
+      expectedGeneration: 2,
+      stepId: 's',
+      diffSha256: 'hash',
+      allowNonGreen: false,
+      subsetPaths: null,
+    });
+    const undo = api
+      .taskUndoWrite({
+        rootPath: '/other',
+        taskId: 'two',
+        expectedGeneration: 3,
+      })
+      .catch(error => error);
     await settled();
-    expect(calls.map(c => c.name)).toEqual(['accept_trial', 'undo_trial']);
+    expect(calls.map(c => c.name)).toEqual(['task_accept', 'task_undo_write']);
     let free = false;
     const waiting = api.settleWrites().then(() => {
       free = true;
@@ -111,14 +125,22 @@ describe('Writes a closing window waits for', () => {
 
   it('does not hold the window for a run, a recheck or a discard', async () => {
     const calls = stub();
-    void api.getTrial('/repo', 'trial-1');
-    void api.discardTrial('/elsewhere', 'trial-2');
+    void api.taskResult({
+      rootPath: '/repo',
+      taskId: 'one',
+      expectedGeneration: 2,
+    });
+    void api.taskClearPending({
+      rootPath: '/elsewhere',
+      taskId: 'two',
+      expectedGeneration: 3,
+    });
     void api.cancelTrial('run-1');
     await settled();
     expect(calls.map(c => c.name).sort()).toEqual([
       'cancel_trial',
-      'discard_trial',
-      'get_trial',
+      'task_clear_pending',
+      'task_result',
     ]);
     // None of these writes the folder, so the window may close.
     expect(await api.settleWrites()).toBe(true);

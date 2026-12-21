@@ -1,3 +1,5 @@
+import recording from '../../samples/shop-app/demo_task.json';
+import type { TrialTask, TaskStep } from '../types';
 import { Schema as S } from 'effect';
 import {
   ThemeName,
@@ -368,6 +370,12 @@ export const galleryStates = [
   'running',
   ...verdictIds,
   'diff',
+  'steps3',
+  'followup_running',
+  'viewing_earlier',
+  'set_aside',
+  'applied_continue',
+  'draft_pending',
 ] as const;
 export type GalleryState = (typeof galleryStates)[number];
 interface DemoUrlOverrides {
@@ -415,17 +423,108 @@ const frozenRun = (): Run => ({
   agentTimeoutSecs: 900,
   checkTimeoutSecs: 600,
   promptPermissions: true,
-  refineOf: null,
 });
 
 export function createDemoWorkspacePatch(
   options: Partial<DemoUrlOverrides> = {}
 ): Partial<AppModel> {
   const { state = 'passed', theme, dark, file } = options;
-  const review =
+  const many = [
+    'diff',
+    'steps3',
+    'followup_running',
+    'viewing_earlier',
+    'set_aside',
+    'applied_continue',
+    'draft_pending',
+  ].includes(state);
+  const recordings = recording.steps.map(
+    ({ files, receipt, delta, ask }): ReviewSessionState => ({
+      files,
+      delta,
+      ask,
+      receipt: receipt as TrialReceipt,
+      activeId: files[0].path,
+      sideBySide: false,
+      sample: true,
+      answer: '',
+      error: null,
+    })
+  );
+  const running = state === 'running' || state === 'followup_running';
+  const count =
     state === 'draft' || state === 'running'
-      ? null
-      : verdictFixture(state === 'diff' ? 'passed' : state);
+      ? 0
+      : state === 'followup_running'
+        ? 2
+        : many
+          ? 3
+          : 1;
+  const pointer = state === 'set_aside' ? 2 : count;
+  const viewing = state === 'viewing_earlier' ? '2' : null;
+  const applied = state === 'applied_continue' || state === 'applied';
+  let review = !count
+    ? null
+    : many
+      ? recordings[viewing ? 1 : pointer - 1]
+      : verdictFixture(state as VerdictId);
+  if (!many && review && !applied) {
+    recordings[0] = { ...review, ask: HERO.goal, delta: review.files };
+  }
+  if (state === 'applied_continue' && review)
+    review = { ...review, receipt: appliedLocally(review.receipt, null) };
+  const steps = recording.steps
+    .slice(0, count)
+    .map(({ ask, delta, receipt }, i): TaskStep => {
+      const r =
+        !many && review && !applied
+          ? review.receipt
+          : (receipt as TrialReceipt);
+      return {
+        id: String(i + 1),
+        ordinal: i + 1,
+        parent: i ? String(i) : null,
+        epoch: 0,
+        ask,
+        amendments: [],
+        bundle_id: r.run_id,
+        diff_sha256: r.diff_sha256,
+        verdict_at_publish: r.verdict_id,
+        touched: delta,
+        state: 'published',
+        omitted: 0,
+        replayed: [],
+      };
+    });
+  const failed = ['no_change', 'refused', 'run_stopped'].includes(state);
+  if (failed) steps[0].state = 'failed';
+  const task: TrialTask = {
+    id: HERO.id,
+    root: DEMO_ROOT,
+    generation: count,
+    next_ordinal: count + 1,
+    steps,
+    pointer: count && !applied && !failed ? String(pointer) : null,
+    redo: state === 'set_aside' ? ['3'] : [],
+    folder_line: {
+      epoch: applied ? 1 : 0,
+      context_head: applied ? String(count) : null,
+      at: applied ? recording.steps[count - 1].receipt.finished_at : null,
+      file_count: applied ? review!.files.length : 0,
+      write_id: applied ? 'demo-write' : null,
+    },
+    writes: applied
+      ? [{ id: 'demo-write', step_id: String(count), partial: false }]
+      : [],
+    last_attempt: failed
+      ? {
+          verdict_id: review!.receipt.verdict_id,
+          ask: HERO.goal,
+          run_id: review!.receipt.run_id,
+          reason: review!.receipt.reason,
+        }
+      : null,
+  };
   const patch: Partial<AppModel> = {
     rootPath: DEMO_ROOT,
     projectRoot: DEMO_ROOT,
@@ -436,7 +535,19 @@ export function createDemoWorkspacePatch(
     selectedFilePaths: [],
     skeletonFilePaths: [],
     context: [],
-    instructions: HERO.goal,
+    instructions:
+      state === 'draft' || state === 'no_change' || state === 'refused'
+        ? HERO.goal
+        : state === 'draft_pending'
+          ? 'Add a test for a mixed cart.'
+          : '',
+    task,
+    recordings,
+    viewing,
+    storedReview: viewing ? recordings[2] : null,
+    marks: Object.fromEntries(
+      recordings.map((s, i) => [String(i + 1), s.receipt.verdict_sentence])
+    ),
     composerMode: 'edit',
     taskMode: 'single',
     autoVerify: true,
@@ -444,9 +555,9 @@ export function createDemoWorkspacePatch(
     maxTurns: run.max_turns,
     detected: { command: run.check.command, class: 'tests' },
     review,
-    ...(state === 'running'
+    ...(running
       ? {
-          runs: [frozenRun()],
+          runs: [{ ...frozenRun(), prompt: recording.steps[count].ask }],
           harness: {
             steps: [
               'Preparing a private copy.',

@@ -27,9 +27,8 @@ export type SheetState =
 
 export function sheetState(m: AppModel): SheetState {
   if (m.runs.length || m.preparing === 'single') return 'Running';
-  if (m.pendingProbe && m.trustPrompt === m.rootPath) return 'Trust';
-  if (m.review) return 'Result';
   if (m.trustPrompt && m.trustPrompt === m.rootPath) return 'Trust';
+  if (m.review) return 'Result';
   if (m.reviewError) return 'Failed';
   if (siblingWorktreeContention(m, m.rootPath)) return 'Held';
   return 'Draft';

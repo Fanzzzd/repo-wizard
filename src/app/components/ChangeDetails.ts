@@ -21,12 +21,11 @@ function fileDetails(h: H, m: AppModel) {
     file =
       review?.files.find(f => f.path === review.activeId) ?? review?.files[0];
   if (!review || !file) return h.p('No file is open in the diff.');
-  const index = review.files.indexOf(file),
-    // Receipt and diff list the files in the same order.
-    op =
-      review.receipt.operations.find(
-        o => inertLine(o.path) === inertLine(file.path)
-      ) ?? review.receipt.operations[index],
+  const op =
+      file.operation ??
+      (review.scope !== 'step'
+        ? review.receipt.operations.find(o => o.path === file.path)
+        : undefined),
     stat = fileStat(file);
   const fact = (label: string, value: string) =>
     h.div.children(h.dt(label), h.dd.children(inertLine(value)));

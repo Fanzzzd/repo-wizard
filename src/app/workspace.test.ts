@@ -1,7 +1,7 @@
 import { readFileSync, existsSync } from 'node:fs';
 import { Effect, Schema } from 'effect';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { DEMO_ROOT, DEMO_FILES, SAMPLE_TASKS } from '#lib/demo_workspace';
+import { DEMO_ROOT, DEMO_FILES } from '#lib/demo_workspace';
 import { paletteItems } from './components/CommandPalette';
 import { iconName } from './components/FileIcon';
 import { projectData, transition } from './state/AppStore';
@@ -69,6 +69,17 @@ describe('Workspace', () => {
         )
       )
     );
+    for (const name of [
+      'task_run_step',
+      'task_retry_step',
+      'task_replay_step',
+      'task_recheck_step',
+    ]) {
+      expect(readFileSync('src/services/tauriApi.ts', 'utf8')).toContain(
+        "'" + name + "'"
+      );
+      expect(registered).toContain(name);
+    }
     expect(declared.sort()).toEqual(registered);
     expect([...invoked].filter(name => !registered.includes(name))).toEqual([]);
     for (const name of [
@@ -76,17 +87,18 @@ describe('Workspace', () => {
       'get_folder_trust',
       'acknowledge_folder_trust',
       'trial_trust_notice',
-      'run_trial',
-      'refine_trial',
+      'open_or_create_task',
+      'task_accept',
+      'task_undo_write',
+      'task_delete',
+      'task_clear_pending',
+      'view_step',
+      'step_files',
+      'task_result',
+      'task_amend_step',
+      'use_step',
       'cancel_trial',
       'answer_trial_permission',
-      'accept_trial',
-      'undo_trial',
-      'finish_trial',
-      'discard_trial',
-      'reclaim_trial_state',
-      'get_trial',
-      'trial_files',
     ])
       expect(invoked, name).toContain(name);
     // The app writes to the folder through Accept and Undo, nothing else.
@@ -179,7 +191,7 @@ describe('Workspace', () => {
       patch: {
         view: 'workspace',
         taskMode: 'single',
-        instructions: SAMPLE_TASKS[0].goal,
+        instructions: '',
         selectedFilePaths: [],
       },
     });

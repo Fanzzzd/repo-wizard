@@ -73,17 +73,23 @@ describe('Task sheet state', () => {
       ['running', 'Running'],
       ...verdictIds.map(id => [id, 'Result'] as const),
       ['diff', 'Result'],
+      ['steps3', 'Result'],
+      ['followup_running', 'Running'],
+      ['viewing_earlier', 'Result'],
+      ['set_aside', 'Result'],
+      ['applied_continue', 'Result'],
+      ['draft_pending', 'Result'],
     ]);
   });
 
-  it('orders the states: a run hides a result, a result hides the trust notice and an error', () => {
+  it('orders the states: a run hides a result, trust precedes a result and a result hides an error', () => {
     const run = sampleModel({ state: 'running' }).runs;
     const cases: [SheetState, Partial<AppModel>][] = [
       ['Draft', {}],
       ['Running', { runs: run }],
       ['Running', { preparing: 'single' }],
       ['Running', { runs: run, review, reviewError: 'old' }],
-      ['Result', { review, trustPrompt: '/repo', reviewError: 'old' }],
+      ['Trust', { review, trustPrompt: '/repo', reviewError: 'old' }],
       ['Trust', { trustPrompt: '/repo', reviewError: 'old' }],
       // A notice for another folder is not this task's.
       ['Draft', { trustPrompt: '/elsewhere' }],
@@ -181,12 +187,15 @@ describe('Task sheet state', () => {
       applied: 'success',
     });
     // Applied is green only through the pass behind it.
-    const forced = transition(shown('check_failed'), M.AcceptTrial()).model;
+    const forced = transition(
+      transition(shown('check_failed'), M.AcceptTrial()).model,
+      M.Confirm()
+    ).model;
     expect(forced.review?.receipt.verdict_id).toBe('applied');
     expect(sheetTone(forced)).toBe('warning');
     const part = transition(
-      shown('passed'),
-      M.AcceptFile({ path: 'src/cart.js' })
+      transition(shown('passed'), M.AcceptFile({ path: 'src/cart.js' })).model,
+      M.Confirm()
     ).model;
     expect(part.review?.receipt).toMatchObject({
       verdict_id: 'applied',
@@ -461,12 +470,8 @@ describe('Saved compare tasks', () => {
     const current = JSON.parse(JSON.stringify(projectData(desktop(ready))));
     const loaded = Option.getOrThrow(decode(migrateProject(current)));
     expect(loaded).toEqual(Option.getOrThrow(decode(current)));
-    // A saved result is a pointer to the engine's receipt, without file text.
-    expect(loaded.threads![0].review).toMatchObject({
-      receipt: { run_id: review.receipt.run_id, verdict_id: 'passed' },
-      files: [],
-    });
-    expect(current.threads[0].review.files).toEqual([]);
+    expect(loaded.threads![0].review).toBeNull();
+    expect(current.threads[0].id).toBe(ready.activeThreadId);
     for (const raw of [null, 'text', 3, []])
       expect(migrateProject(raw)).toBe(raw);
     expect(migrateProject({ threads: 'broken' })).toEqual({

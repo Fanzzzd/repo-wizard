@@ -10,6 +10,9 @@ import type {
   MetaPromptDefinition,
   SummonedFile,
   TrialFile,
+  TrialTask,
+  ActiveStep,
+  WriteTarget,
   TrialReceipt,
   WorktreeInfo,
   GitStatus,
@@ -73,7 +76,7 @@ const Fields = S.Literals([
   'paletteQuery',
   'customName',
   'customCommand',
-  'refine',
+
   'setupCommand',
   'ignoreDraft',
   'systemDraft',
@@ -213,8 +216,11 @@ export const Run = S.Struct({
   agentTimeoutSecs: num,
   checkTimeoutSecs: num,
   promptPermissions: bool,
-  /** The unaccepted trial this run continues from. */
-  refineOf: maybe,
+
+  taskId: S.optionalKey(str),
+  generation: S.optionalKey(num),
+  source: S.optionalKey(maybe),
+  operation: S.optionalKey(str),
 });
 export type Run = typeof Run.Type;
 const Frame = S.Struct({
@@ -225,12 +231,26 @@ const Frame = S.Struct({
 });
 export const Confirmation = UiSchema.TaggedEnum({
   Discard: {},
+  Write: {
+    target: dto<WriteTarget>(
+      'taskId',
+      'expectedGeneration',
+      'stepId',
+      'diffSha256',
+      'subsetPaths'
+    ),
+  },
+  Undo: { taskId: str, generation: num },
 });
 /** One trial result. The receipt is the engine's; the UI never rewrites it. */
 export const ReviewSession = S.Struct({
   receipt: Receipt,
   /** Before and after text per changed file. Reloaded from the engine, never saved. */
   files: S.Array(ChangedFile),
+  whole: S.optionalKey(S.Array(ChangedFile)),
+  delta: S.optionalKey(S.Array(ChangedFile)),
+  scope: S.optionalKey(S.Literals(['step', 'whole'])),
+  usable: S.optionalKey(bool),
   /** Path of the file shown in the diff. */
   activeId: str,
   sideBySide: bool,
@@ -239,6 +259,7 @@ export const ReviewSession = S.Struct({
   answer: str,
   /** A recorded sample. Its buttons act in memory and write nothing. */
   sample: S.optionalKey(bool),
+  ask: S.optionalKey(str),
 });
 export type ReviewSessionState = typeof ReviewSession.Type;
 export type { WorktreeInfo } from '../types';
@@ -292,7 +313,7 @@ export const ThreadDraft = S.Struct({
   autoVerify: bool,
   maxTurns: num,
   promptPermissions: S.optionalKey(bool),
-  refine: S.optionalKey(str),
+
   filter: str,
   selectedOnly: bool,
   tokenSort: bool,
@@ -317,8 +338,26 @@ const SavedThread = S.Struct({
   activeRoundId: str,
 });
 // Native runs, context buffers and progress never resume from disk.
+export const TaskIndex = dto<TrialTask>(
+  'id',
+  'generation',
+  'pointer',
+  'steps',
+  'folder_line'
+);
+const stepFields = {
+  task: S.optionalKey(S.NullOr(TaskIndex)),
+  viewing: S.optionalKey(maybe),
+  activeStep: S.optionalKey(
+    S.NullOr(dto<ActiveStep>('run_id', 'generation', 'step_id'))
+  ),
+  storedReview: S.optionalKey(S.NullOr(ReviewSession)),
+  recordings: S.optionalKey(S.Array(ReviewSession)),
+  marks: S.optionalKey(S.Record(str, str)),
+};
 export const ThreadSession = S.Struct({
   ...SavedThread.fields,
+  ...stepFields,
   preparing: S.NullOr(Action),
   runs: S.Array(Run),
   harness: S.NullOr(TrialProgress),
@@ -338,6 +377,7 @@ export type Project = typeof Project.Type;
 const Rail = S.Literals(['left', 'right']);
 export const AppModel = S.Struct({
   ...Preferences.fields,
+  ...stepFields,
   ...Draft.fields,
   threads: S.Array(ThreadSession),
   activeThreadId: maybe,
@@ -431,7 +471,7 @@ export const AppModel = S.Struct({
   maxTurns: S.optionalKey(num),
   promptPermissions: S.optionalKey(bool),
   /** The follow-up typed under a result. */
-  refine: S.optionalKey(str),
+
   harness: S.optionalKey(S.NullOr(TrialProgress)),
   /** The check the engine would pin for this folder. */
   detected: S.optionalKey(S.NullOr(Detected)),
@@ -600,10 +640,42 @@ export const AppMessage = UiSchema.TaggedEnum({
   TrustChecked: { rootPath: str, trusted: bool, notice: str, run: bool },
   TrustFolder: {},
   DeclineTrust: {},
+  TaskLoaded: {
+    owner: str,
+    task: TaskIndex,
+    review: S.NullOr(ReviewSession),
+    viewing: maybe,
+    marks: S.Record(str, str),
+    error: S.optionalKey(str),
+    refresh: S.optionalKey(bool),
+  },
+  TaskStarted: {
+    ...id,
+    active: dto<ActiveStep>('run_id', 'generation', 'step_id'),
+  },
+  AmendmentSent: { ...id, text: str },
+  ShowStep: { ...id },
+  ReturnStep: {},
+  UseStep: { target: maybe },
+  BackOne: {},
+  RedoStep: {},
+  RunStep: { operation: str, source: maybe },
+  ShowDiff: { step: bool, path: S.optionalKey(str) },
+  WriteStep: {
+    target: dto<WriteTarget>(
+      'taskId',
+      'expectedGeneration',
+      'stepId',
+      'diffSha256',
+      'subsetPaths'
+    ),
+  },
   TrialProgressed: { ...id, progress: TrialProgress },
   PermissionAsked: { ...id, requestId: str, title: str },
   AnswerPermission: { allow: bool },
   TrialDone: {
+    task: S.optionalKey(TaskIndex),
+    delta: S.optionalKey(S.Array(ChangedFile)),
     ...id,
     frame: Frame,
     receipt: S.NullOr(Receipt),
@@ -619,33 +691,8 @@ export const AppMessage = UiSchema.TaggedEnum({
   AcceptFile: file,
   UndoTrial: {},
   DiscardTrial: {},
-  RefineTrial: {},
-  FinishReview: {},
-  /** The engine answered with a new receipt for the open result. */
-  TrialUpdated: {
-    owner: str,
-    receipt: Receipt,
-    files: S.optionalKey(S.Array(ChangedFile)),
-    /** Why the request that led here failed, in the engine's words. */
-    error: S.optionalKey(str),
-  },
-  TrialUndone: { owner: str, restored: num },
-  ReviewFinished: { owner: S.optionalKey(str), rerun: S.optionalKey(bool) },
-  ReviewReady: { review: ReviewSession, owner: S.optionalKey(str) },
-  /** Ask the engine whether the open result still matches the folder. */
   RecheckTrial: {},
-  /** Results found on disk when a folder opens. */
-  TrialsReclaimed: {
-    found: S.Array(
-      S.Struct({
-        rootPath: str,
-        receipt: Receipt,
-        files: S.Array(ChangedFile),
-      })
-    ),
-    /** Saved results the engine no longer holds. */
-    gone: paths,
-  },
+  TaskDeleted: { ...id, removeWorktree: bool, force: bool },
   LoadDemoWorkspace: {},
   DemoWorkspaceLoaded: {
     patch: dto<Partial<AppModel>>(),

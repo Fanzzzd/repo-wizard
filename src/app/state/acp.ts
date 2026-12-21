@@ -3,7 +3,15 @@ import { Effect, Queue, Schema as S, Stream } from 'effect';
 import { Command, Component, Subscription } from 'effect/ui';
 import { errorText } from '#lib/errorHandler';
 import * as api from '../../services/tauriApi';
-import type { TrialEvent, TrialFile, TrialReceipt } from '../../types';
+import { deltaFiles } from './results';
+import { targetOf } from './steps';
+import type {
+  TaskEvent,
+  TrialTask,
+  TrialEvent,
+  TrialFile,
+  TrialReceipt,
+} from '../../types';
 import {
   Agent,
   M,
@@ -55,6 +63,7 @@ export const ProbeAcp = Command.make(
 const STOP_RETRY_MS = 250;
 const STOP_RETRIES = 40;
 /** Runs whose receipt or error already arrived. A stop for them is a no-op. */
+const nativeIds = new Map<string, string>();
 const settled = new Set<string>();
 // Explicit cancellation and unmount may close the same turn in the same flush.
 const cancellations = new Map<string, Promise<boolean>>();
@@ -68,7 +77,8 @@ function cancelOnce(id: string) {
   if (existing) return existing;
   const request = (async () => {
     for (let i = 0; i < STOP_RETRIES && !settled.has(id); i++) {
-      if (await api.cancelTrial(id).catch(() => false)) return true;
+      if (await api.cancelTrial(nativeIds.get(id) ?? id).catch(() => false))
+        return true;
       await new Promise(resolve => setTimeout(resolve, STOP_RETRY_MS));
     }
     return false;
@@ -126,7 +136,7 @@ export const liveTurn = (run: Run) =>
     Stream.callback<AppMessage>(
       Effect.fnUntraced(function* (queue) {
         // A channel needs the desktop bridge. Without it nothing can run.
-        const channel = api.hasTauriIpc() ? new Channel<TrialEvent>() : null;
+        const channel = api.hasTauriIpc() ? new Channel<TaskEvent>() : null;
         const start = performance.now();
         let rawMarkdown = '',
           thought = '',
@@ -149,17 +159,28 @@ export const liveTurn = (run: Run) =>
         const finish = (
           error: string | null,
           receipt: TrialReceipt | null,
-          files: TrialFile[] = []
+          files: TrialFile[] = [],
+          task?: TrialTask,
+          delta?: TrialFile[]
         ) => {
           if (finished) return;
           clearInterval(tick);
           finished = true;
           settled.add(id);
+          nativeIds.delete(id);
           if (receipt && transcript) check.end(id, receipt.exit_code);
           streamStatus = error ?? receipt?.verdict_sentence ?? 'Complete';
           Queue.offerUnsafe(
             queue,
-            M.TrialDone({ id, error, receipt, files, frame: frame() })
+            M.TrialDone({
+              id,
+              error,
+              receipt,
+              files,
+              frame: frame(),
+              ...(task ? { task } : {}),
+              ...(delta ? { delta } : {}),
+            })
           );
           Queue.endUnsafe(queue);
         };
@@ -225,9 +246,8 @@ export const liveTurn = (run: Run) =>
               const agent = event.data;
               if (agent.type === 'textDelta') rawMarkdown += agent.data;
               else if (agent.type === 'thoughtDelta') thought += agent.data;
-              else if (agent.type === 'status') streamStatus = agent.data;
-              else if (agent.type === 'error')
-                streamStatus = agent.data || 'The agent reported an error.';
+              else if (agent.type === 'status' || agent.type === 'error')
+                thought += '\n' + agent.data;
               else if (typeof agent.data?.fullText === 'string')
                 rawMarkdown = agent.data.fullText || rawMarkdown;
               break;
@@ -244,24 +264,82 @@ export const liveTurn = (run: Run) =>
         );
         if (!channel)
           return finish('Open Repo Wizard on desktop to run an agent.', null);
-        channel.onmessage = receive;
+        let generation = -1;
+        channel.onmessage = message => {
+          if (finished) return;
+          if (message.type === 'started') {
+            const active = message.data;
+            if (active.generation <= generation) return;
+            generation = active.generation;
+            nativeIds.set(id, active.run_id);
+            progress = trialIdle();
+            rawMarkdown = '';
+            thought = '';
+            streamStatus = 'Preparing a private copy.';
+            transcript = false;
+            Queue.offerUnsafe(queue, M.TaskStarted({ id, active }));
+          } else if (message.data.run_id === nativeIds.get(id))
+            receive(message.data.event);
+        };
         settled.delete(id);
-        const req = trialRequest(run);
-        void (
-          run.refineOf
-            ? api.refineTrial(req, run.refineOf, channel)
-            : api.runTrial(req, channel)
-        )
-          .then(async receipt => {
-            // The diff text comes from the engine's own copy of the change.
-            const files = receipt.operations.length
-              ? await api.trialFiles(run.rootPath, receipt.run_id)
-              : [];
-            finish(null, receipt, files);
-          })
-          .catch(error =>
-            finish(engineError(error) || 'The run failed.', null)
+        void (async () => {
+          const taskId = run.taskId ?? id;
+          const target =
+            run.generation !== undefined
+              ? {
+                  rootPath: run.rootPath,
+                  taskId,
+                  expectedGeneration: run.generation,
+                }
+              : targetOf(await api.openOrCreateTask(run.rootPath, taskId));
+          const { task, receipt } = await api.taskRunStep(
+            target,
+            trialRequest(run),
+            channel,
+            run.operation,
+            run.source
           );
+          if (nativeIds.has(id) && receipt.run_id !== nativeIds.get(id))
+            throw Error('The running step changed.');
+          const result = await api.taskResult(targetOf(task));
+          finish(
+            null,
+            result?.receipt ?? receipt,
+            result?.files ?? [],
+            task,
+            task.last_attempt ? [] : await deltaFiles(task)
+          );
+        })().catch(error =>
+          finish(engineError(error) || 'The run failed.', null)
+        );
       })
     )
   );
+
+export const Amend = Command.make(
+  'AmendStep',
+  {
+    args: {
+      id: S.String,
+      rootPath: S.String,
+      taskId: S.String,
+      expectedGeneration: S.Number,
+      stepId: S.String,
+      text: S.String,
+    },
+  },
+  ({ id, stepId, text, ...target }) =>
+    Effect.tryPromise({
+      try: async () => {
+        await api.taskAmendStep(target, stepId, text);
+        return M.AmendmentSent({ id, text });
+      },
+      catch: engineError,
+    }).pipe(
+      Effect.catch(error =>
+        Effect.succeed(
+          M.Failed({ owner: target.taskId, scope: 'amend', error })
+        )
+      )
+    )
+);

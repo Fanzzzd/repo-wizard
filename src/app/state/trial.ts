@@ -203,7 +203,7 @@ export type Tone = 'good' | 'warn' | 'bad';
 
 /** Green needs the engine's own `green` flag. Nothing else earns it. */
 export const toneOf = (r: TrialReceipt): Tone =>
-  r.green
+  r.green && checkVerdict(r) === 'passed' && !r.partial
     ? 'good'
     : r.verdict_id === 'check_failed' ||
         r.verdict_id === 'run_stopped' ||
@@ -225,130 +225,6 @@ export const verdictTitles: Record<VerdictId, string> = {
   refused: 'Change refused',
   applied: 'Applied',
 };
-
-export type TrialActionId =
-  | 'accept'
-  | 'view'
-  | 'refine'
-  | 'discard'
-  | 'undo'
-  | 'done'
-  | 'again'
-  | 'goal';
-
-export interface TrialAction {
-  readonly id: TrialActionId;
-  readonly label: string;
-  readonly primary: boolean;
-  /** Why the control is off. Shown next to it. */
-  readonly disabled: string | null;
-}
-
-const act = (
-  id: TrialActionId,
-  label: string,
-  primary = false,
-  disabled: string | null = null
-): TrialAction => ({ id, label, primary, disabled });
-
-export const sampleRefineReason = 'The sample has no agent.';
-
-/**
- * The buttons of a result card, in order. Exactly one is primary.
- * `sample` marks the recorded sample, where no agent can continue the change.
- */
-export const cardActions = (
-  r: TrialReceipt,
-  sample = false
-): readonly TrialAction[] => {
-  const diff = r.operations.length > 0;
-  const view = (primary = false) =>
-    diff ? [act('view', 'View diff', primary)] : [];
-  const refine = act(
-    'refine',
-    'Refine',
-    false,
-    sample ? sampleRefineReason : null
-  );
-  if (r.verdict_id === 'applied')
-    return [act('done', 'Done', true), act('undo', 'Undo'), ...view()];
-  if (isApplied(r))
-    return [
-      act('done', 'Done', true),
-      act(
-        'undo',
-        'Undo',
-        false,
-        'The folder changed since Accept. Undo is refused.'
-      ),
-      ...view(),
-    ];
-  if (r.verdict_id === 'stale')
-    return [
-      act('again', 'Run again', true),
-      act(
-        'accept',
-        'Accept',
-        false,
-        'The folder changed after this result. Run again to check the current files.'
-      ),
-      ...view(),
-      act('discard', 'Discard'),
-    ];
-  if (r.verdict_id === 'refused')
-    return [
-      act('goal', 'Edit goal', true),
-      act(
-        'accept',
-        'Accept',
-        false,
-        r.refused_reason ?? r.reason ?? 'This change cannot be imported.'
-      ),
-      act('discard', 'Discard'),
-    ];
-  if (r.verdict_id === 'run_stopped')
-    return [
-      act('again', 'Run again', true),
-      ...view(),
-      act('goal', 'Edit goal'),
-      act('discard', 'Discard'),
-    ];
-  if (r.verdict_id === 'no_change')
-    return [act('goal', 'Edit goal', true), act('again', 'Run again')];
-  if (r.green)
-    return [
-      act('accept', 'Accept', true),
-      ...view(),
-      refine,
-      act('discard', 'Discard'),
-    ];
-  return [
-    ...view(true),
-    act('accept', 'Accept anyway'),
-    refine,
-    act('discard', 'Discard'),
-  ];
-};
-
-/**
- * The one filled button of the diff view. Only a green result offers Accept
- * there. Anything else leads back to the result card.
- */
-export const diffAction = (r: TrialReceipt): TrialAction =>
-  canAccept(r) && r.green
-    ? act('accept', 'Accept', true)
-    : act('view', 'Back to result', true);
-
-/** Why one file cannot be applied by itself, or null when it can. */
-export const fileAcceptBlock = (r: TrialReceipt): string | null =>
-  isApplied(r)
-    ? 'This change is already in your folder.'
-    : !canAccept(r)
-      ? (cardActions(r).find(a => a.id === 'accept')?.disabled ??
-        'This result cannot be accepted.')
-      : r.operations.length < 2
-        ? 'This is the only changed file. Use Accept.'
-        : null;
 
 const lines = (text: string | null) =>
   text === null || text === '' ? [] : text.replace(/\n$/, '').split('\n');
@@ -384,6 +260,13 @@ export interface DiffStat {
 const stats = new WeakMap<TrialFile, DiffStat>();
 /** Added and removed line counts of one file. */
 export const fileStat = (file: TrialFile): DiffStat => {
+  if (
+    'added' in file &&
+    'removed' in file &&
+    typeof file.added === 'number' &&
+    typeof file.removed === 'number'
+  )
+    return { added: file.added, removed: file.removed };
   const known = stats.get(file);
   if (known) return known;
   const a = lines(file.before),
@@ -414,8 +297,11 @@ export const fileKind = (file: TrialFile) =>
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
 
 /** `Changed 2 files +6 -1`, the first row of the result card. */
-export const changedLine = (r: TrialReceipt, files: readonly TrialFile[]) => {
-  const n = r.operations.length;
+export const changedLine = (
+  r: TrialReceipt,
+  files: readonly TrialFile[],
+  n = r.operations.length
+) => {
   if (files.length === 0) return `Changed ${plural(n, 'file')}`;
   const s = totalStat(files);
   return `Changed ${plural(n, 'file')} +${s.added} -${s.removed}`;
@@ -454,7 +340,7 @@ export function outcomeNote(r: TrialReceipt, sample: boolean) {
   if (sample)
     return 'Sample: the buttons act in memory. Your disk is untouched.';
   if (isApplied(r))
-    return 'These files are in your folder. Undo puts them back exactly as they were. Done keeps them.';
+    return 'These files are in your folder. Undo write restores their previous bytes and modes.';
   return r.operations.length
     ? 'Your folder is unchanged. Accept writes the change.'
     : 'Your folder is unchanged.';

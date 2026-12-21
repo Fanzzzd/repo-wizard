@@ -604,10 +604,33 @@ const dialogModals = [
 function confirmationDialog(h: H, m: AppModel) {
   const intent = m.confirmation,
     sample = isDemoPath(m.rootPath) || !!m.review?.sample;
-  const title = intent && 'Discard this change?';
-  const details = sample
-    ? 'The recorded sample result closes. Nothing was written.'
-    : 'The change is deleted from the trial. Your folder stays as it is.';
+  const writing = intent?._tag === 'Write',
+    undo = intent?._tag === 'Undo';
+  const path = writing && intent.target.subsetPaths?.[0];
+  const action = undo
+    ? 'Undo write'
+    : writing
+      ? path
+        ? 'Accept only this file'
+        : 'Accept anyway'
+      : 'Discard pending';
+  const title = action + '?';
+  const details =
+    (sample ? 'This affects only the in-memory sample. ' : '') +
+    (undo
+      ? 'Restore the previous bytes and modes of the last write. Earlier steps stay read-only.'
+      : writing
+        ? (path
+            ? 'Write only ' +
+              path +
+              ' without checking this subset. The rest of the proposal stays read-only.'
+            : 'Write all files despite this result? ' +
+              m.review?.receipt.verdict_sentence) +
+          ' Folder: ' +
+          intent.target.rootPath +
+          ' · ' +
+          intent.target.diffSha256.slice(0, 12)
+        : 'Delete all unwritten steps, including set-aside branches. Your folder stays as it is.');
   return Dialog(h, {
     key: 'confirmation',
     props: { open: !!intent },
@@ -631,10 +654,8 @@ function confirmationDialog(h: H, m: AppModel) {
               h.div
                 .class('rw-line p-4')
                 .children(
-                  d.initialFocus(
-                    button(h, 'Keep the change', M.CancelConfirmation())
-                  ),
-                  button(h, 'Discard', M.Confirm(), undefined, 'brand')
+                  d.initialFocus(button(h, 'Cancel', M.CancelConfirmation())),
+                  button(h, action, M.Confirm(), undefined, 'brand')
                 )
             )
           )

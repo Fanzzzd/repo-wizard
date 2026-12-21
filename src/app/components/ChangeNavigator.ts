@@ -35,7 +35,6 @@ export const FocusCurrent = Mount.make('FocusCurrent', {}, (el: HTMLElement) =>
       typeof document !== 'undefined' &&
       !document.querySelector('[aria-modal=true]')
     ) {
-      if (el.id === 'instructions' && window.innerWidth < 700) return;
       el.focus({ preventScroll: true });
       el.scrollIntoView({ block: 'nearest' });
     }
@@ -49,7 +48,7 @@ export function ReviewNavigator(h: H, m: AppModel) {
     .class('rw-change-nav')
     .attr('aria-label', 'Changed files')
     .children(
-      h.h2(changedLine(s.receipt, s.files)),
+      h.h2(changedLine(s.receipt, s.files, s.files.length)),
       h.div.class('rw-change-list').children(
         s.files.map(file => {
           const path = inertLine(file.path),

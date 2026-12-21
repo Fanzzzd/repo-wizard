@@ -150,7 +150,7 @@ describe('State gallery', () => {
   const rows: [Gallery, string, string | RegExp][] = [
     ['draft', 'Draft', /^Run/],
     ['running', 'Running', 'Stop'],
-    ['passed', 'Result', 'Accept'],
+    ['passed', 'Result', 'Accept 2 files'],
     ['passed_protected', 'Result', 'View diff'],
     ['no_tests_ran', 'Result', 'View diff'],
     ['non_test_check', 'Result', 'View diff'],
@@ -158,11 +158,17 @@ describe('State gallery', () => {
     ['check_failed', 'Result', 'View diff'],
     ['check_not_run', 'Result', 'View diff'],
     ['stale', 'Result', 'Run again'],
-    ['no_change', 'Result', 'Edit goal'],
+    ['no_change', 'Result', 'Run'],
     ['run_stopped', 'Result', 'Run again'],
-    ['refused', 'Result', 'Edit goal'],
-    ['applied', 'Result', 'Done'],
-    ['diff', 'Result', 'Accept'],
+    ['refused', 'Result', 'Run'],
+    ['applied', 'Result', 'View written files'],
+    ['diff', 'Result', 'Accept 4 files'],
+    ['steps3', 'Result', 'Accept 4 files'],
+    ['followup_running', 'Running', 'Stop'],
+    ['viewing_earlier', 'Result', 'Back to step 3'],
+    ['set_aside', 'Result', 'Accept 3 files'],
+    ['applied_continue', 'Result', 'View written files'],
+    ['draft_pending', 'Result', 'Run'],
   ];
   const live = Locator.attr('id', 'verdict-live');
   const off = (scene: ReturnType<typeof show>, locator: Locator.Locator) =>
@@ -253,7 +259,8 @@ describe('State gallery', () => {
     // One file of two was never checked by itself: applied, without green.
     const partial = step(
       gallery('diff'),
-      M.AcceptFile({ path: 'src/cart.js' })
+      M.AcceptFile({ path: 'src/cart.js' }),
+      M.Confirm()
     );
     const scene = show(partial);
     scene.expect(card).toHaveAttributes({
@@ -267,7 +274,7 @@ describe('State gallery', () => {
       );
     scene.expect(card).toHaveText(/Before Accept: No check ran\./);
     // A change accepted although its check failed keeps saying so.
-    const forced = step(gallery('check_failed'), M.AcceptTrial());
+    const forced = step(gallery('check_failed'), M.AcceptTrial(), M.Confirm());
     const kept = show(forced);
     kept.expect(card).toHaveAttribute('data-tone', 'warning');
     kept.expect(card).toHaveText(/Before Accept: The check failed\./);
@@ -284,37 +291,22 @@ describe('State gallery', () => {
     const protectedEdit = show(gallery('passed_protected'));
     protectedEdit
       .expect(Locator.className('rw-paths'))
-      .toHaveText('Protected paths this change edits:package.json');
+      .toHaveText('Protected pathspackage.json');
     const stale = show(gallery('stale'));
     stale
       .expect(Locator.className('rw-paths'))
-      .toHaveText('Changed in your folder since the run:src/cart.js');
+      .toHaveText('Changed in your foldersrc/cart.js');
     expect(textOf(stale.get(card) as Shown)).not.toContain('unchanged');
-    stale.expect(action('accept')).toBeDisabled();
-    stale
-      .expect(action('accept'))
-      .toHaveAttribute('aria-describedby', 'why-accept');
-    stale
-      .expect(Locator.attr('id', 'why-accept'))
-      .toHaveText(
-        'Accept is off. The folder changed after this result. Run again to check the current files.'
-      );
-    stale.expect(action('again')).toHaveText('Run again');
-    show(gallery('non_test_check'))
-      .expect(Locator.className('rw-card'))
-      .toHaveText(
-        /Evidence: type check\. It exited 0, which does not show that tests ran\./
-      );
+    stale.expect(primary).toHaveText('Run again');
+    expect(screenText(stale)).toContain('Accept is disabled');
+    expect(screenText(show(gallery('non_test_check')))).toContain('type check');
     const refused = show(gallery('refused'));
     refused
       .expect(Locator.className('rw-card'))
       .toHaveText(
         /Accept is disabled. It replaces src\/cart\.js with a symlink\./
       );
-    refused.expect(action('accept')).toBeDisabled();
-    refused
-      .expect(Locator.attr('id', 'why-accept'))
-      .toHaveText('Accept is off. It replaces src/cart.js with a symlink.');
+    refused.expect(primary).toHaveText('Run');
     // A failed check shows its first lines and keeps the full output one click away.
     const failed = show(gallery('check_failed'));
     failed
@@ -352,18 +344,9 @@ describe('State gallery', () => {
   });
 
   it('labels the recorded run and the example states apart, and never as a real run', () => {
-    const sub = Locator.className('rw-card-sub');
-    show(gallery('passed'))
-      .expect(sub)
-      .toHaveText(
-        'Sample · recorded run of the bundled shop-app. Nothing ran here and nothing is written.'
-      );
+    expect(screenText(show(gallery('steps3')))).toContain('in-memory replay');
     for (const id of verdictIds.filter(v => v !== 'passed' && v !== 'applied'))
-      show(gallery(id))
-        .expect(Locator.className('rw-card'))
-        .toHaveText(
-          /Sample · example of this state, not a recorded run\. Nothing ran here and nothing is written\./
-        );
+      expect(screenText(show(gallery(id)))).toContain('Example state');
     for (const state of galleryStates) {
       const scene = show(gallery(state));
       scene
@@ -372,24 +355,7 @@ describe('State gallery', () => {
       // No control pretends: the labels are the real ones.
       expect(screenText(scene), state).not.toContain('Simulate');
     }
-    // The recorded facts are the ones in the bundled run file.
-    show(gallery('passed'))
-      .expect(card)
-      .toHaveText(
-        new RegExp(
-          'Changed' +
-            SAMPLE_RUN.files_changed +
-            ' files \\+' +
-            SAMPLE_RUN.added +
-            ' -' +
-            SAMPLE_RUN.removed +
-            'Check' +
-            SAMPLE_RUN.check.command +
-            ' · ' +
-            SAMPLE_RUN.tests_run +
-            ' tests · exit 0'
-        )
-      );
+    expect(screenText(show(gallery('steps3')))).toContain('9 tests · exit 0');
     show(gallery('diff'))
       .expect(Locator.className('rw-check-line'))
       .toHaveText('Sample · recorded: The check passed in a fresh copy.');
@@ -428,25 +394,17 @@ describe('State gallery', () => {
     const draft = show(gallery('draft'));
     draft
       .expect(Locator.className('rw-pinned'))
-      .toHaveText(/Checknpm testtests, in a second fresh copyTriesup to 2/);
+      .toHaveText(/Checknpm testtests, in a second fresh copy.*Triesup to 2/);
     draft
       .expect(Locator.className('rw-plan'))
       .toHaveText(
         /works in a private copy of this folder\. Then npm test runs in a second fresh copy\./
       );
-    draft
-      .expect(Locator.className('rw-steps'))
-      .toHaveText(/Copy.*Agent.*Check.*Result/);
+    draft.expect(Locator.className('rw-steps')).toHaveCount(0);
     const busy = show(gallery('running'));
     busy
       .expect(Locator.className('rw-working'))
-      .toHaveAttribute('role', 'status');
-    busy
-      .expect(Locator.className('rw-working'))
       .toHaveText('Check in a fresh copy.');
-    busy
-      .expect(Locator.attr('data-state', 'active'))
-      .toHaveText(/Check, in progressnpm test/);
     // No result is announced before there is one.
     busy.expect(live).toHaveText('');
     draft.expect(live).toHaveText('');
@@ -455,7 +413,6 @@ describe('State gallery', () => {
 
 describe('Trial run on the desktop', () => {
   afterEach(reset);
-  const sub = Locator.className('rw-card-sub');
 
   it('asks for the folder before its first agent run and says what a trial copy is not', () => {
     const untrusted = { ...armed(), trusted: [], setupCommand: 'pnpm install' };
@@ -530,7 +487,7 @@ describe('Trial run on the desktop', () => {
     });
     scene.expect(Locator.className('rw-pinned')).toHaveText(
       // A typed command passes or fails by its exit code, and the plan says so.
-      'Checkpnpm testexit code only, in a second fresh copySetuppnpm installbefore the checkTriesup to 2'
+      'Checkpnpm testexit code only, in a second fresh copySetuppnpm installbefore the checkTimeoutsAgent 900 s · Setup and check 600 s eachTriesup to 2'
     );
     // With the check off the plan says so and nothing is pinned.
     const offScene = show(step(armed(), M.ToggleAutoVerify()));
@@ -576,9 +533,8 @@ describe('Trial run on the desktop', () => {
       .expect(Locator.className('rw-working'))
       .toHaveText('Agent attempt 1.');
     scene
-      .expect(Locator.attr('data-state', 'active'))
-      .toHaveText(/^Agent, in progress/);
-    scene.expect(Locator.text('Agent output', { exact: true })).toHaveCount(1);
+      .expect(Locator.className('rw-agent-says'))
+      .toHaveText(/Agent says.*Reading cart.js/);
     scene.expect(primary).toHaveCount(1);
     scene.expect(primary).toHaveText('Stop');
     scene.expect(Locator.className('rw-permission')).toHaveCount(0);
@@ -649,66 +605,36 @@ describe('Trial run on the desktop', () => {
     const done = show(stopped);
     done.expect(title).toHaveText('Run stopped. You stopped the run.');
     done.expect(primary).toHaveText('Run again');
-    done
-      .expect(Locator.className('rw-note'))
-      .toHaveText('Your folder is unchanged.');
+    expect(screenText(done)).toContain('Run again');
   });
-
-  it('shows a real result with real controls and a refine field', () => {
-    const model = withVerdict('check_failed');
-    const scene = show(model);
-    scene.expect(title).toHaveText('The check failed.');
-    scene.expect(card).toHaveAttribute('data-tone', 'danger');
-    expect(screenText(scene)).not.toContain('Sample');
-    scene
-      .expect(Locator.className('rw-note'))
-      .toHaveText('Your folder is unchanged. Accept writes the change.');
-    scene.expect(primary).toHaveCount(1);
-    scene.expect(primary).toHaveText('View diff');
-    scene.expect(action('accept')).toHaveText('Accept anyway');
-    // Refine is a field under the buttons, not a dead button.
-    const form = Locator.className('rw-refine');
-    scene.expect(form).toHaveCount(1);
-    scene.expect(HtmlLocator.label('Refine')).toHaveCount(1);
-    scene
-      .expect(Locator.attr('id', 'refine-note'))
-      .toHaveText(
-        'The agent continues from this change in a new copy. The check runs again and this result is replaced.'
-      );
-    const send = Locator.inside(form, button('Send follow-up'));
-    scene.expect(send).toBeDisabled();
-    scene.expect(send).toHaveAttribute('title', 'Write a follow-up first.');
-    const typed = step(
+  it('keeps agent text inside Agent says throughout a run and on its receipt', () => {
+    const nonce = 'stubNonce_3a7b4';
+    const { model, run } = running();
+    const live = step(
       model,
-      M.SetField({ field: 'refine', value: 'Keep the old rate under $100.' })
+      M.AcpChunk({ id: run.id, frame: { ...idle, rawMarkdown: nonce } })
     );
-    expect('disabled' in (show(typed).get(send).attrs ?? {})).toBe(false);
-    const refining = step(typed, M.RefineTrial());
-    assert.strictEqual(refining.runs[0].refineOf, 'trial-1');
-    const busy = show(refining);
-    busy.expect(sheet).toHaveAttribute('data-state', 'Running');
-    busy.expect(primary).toHaveText('Stop');
-    // The new verdict replaces the old one.
-    const replaced = step(
-      refining,
+    const finished = step(
+      live,
       M.TrialDone({
-        id: refining.runs[0].id,
-        frame: idle,
-        receipt: receipt('passed', { run_id: 'trial-2' }),
+        id: run.id,
+        frame: { ...idle, rawMarkdown: nonce },
+        receipt: receipt('passed'),
         files: files('passed'),
         error: null,
       })
     );
-    const green = show(replaced);
-    green.expect(title).toHaveText('The check passed in a fresh copy.');
-    green.expect(card).toHaveAttribute('data-tone', 'success');
-    green.expect(primary).toHaveText('Accept');
-    green.expect(Locator.attr('id', 'refine')).toHaveValue('');
-    // An applied change is settled with Undo or Done. It cannot be refined.
-    show(withVerdict('applied')).expect(form).toHaveCount(0);
-    show(withVerdict('stale')).expect(form).toHaveCount(0);
+    for (const m of [live, finished]) {
+      const scene = show(m);
+      const output = scene.get(Locator.className('rw-agent-says')) as Shown;
+      expect(textOf(output)).toContain(nonce);
+      expect(screenText(scene).split(nonce)).toHaveLength(2);
+      expect(output.attrs?.['aria-label']).toBe('Agent says');
+      expect(screenText(scene)).toContain('unverified agent output');
+      scene.expect(Locator.attr('id', 'instructions')).toHaveCount(1);
+    }
+    show(finished).expect(title).toHaveText(verdictSentence('passed'));
   });
-
   it('tells the user what to run after Accept when a setup command was pinned', () => {
     const before = show(
       withVerdict('passed', { setup_command: 'pnpm install' })
@@ -726,96 +652,25 @@ describe('Trial run on the desktop', () => {
       .toHaveText(
         'Now run pnpm install in your folder. Repo Wizard ran it only in the copy.'
       );
-    after
-      .expect(Locator.className('rw-note'))
-      .toHaveText(
-        'These files are in your folder. Undo puts them back exactly as they were. Done keeps them.'
-      );
+    after.expect(primary).toHaveText('View written files');
     show(withVerdict('passed'))
       .expect(Locator.className('rw-setup'))
       .toHaveCount(0);
   });
 
-  it('says why a write was refused and leaves the result as the engine reports it', () => {
-    const asking = step(withVerdict('passed'), M.AcceptTrial());
-    // While the engine writes, no second decision can be sent.
-    const writing = show(asking);
-    for (const id of ['accept', 'view', 'discard'])
-      writing.expect(action(id)).toBeDisabled();
-    const error = 'src/cart.js is read-only. Nothing was written.';
-    const refused = step(
-      asking,
-      M.TrialUpdated({ owner: '', receipt: receipt('passed'), error })
-    );
-    const scene = show(refused);
-    scene.expect(Locator.attr('role', 'alert')).toHaveText(error);
-    scene.expect(title).toHaveText('The check passed in a fresh copy.');
-    scene
-      .expect(Locator.className('rw-note'))
-      .toHaveText('Your folder is unchanged. Accept writes the change.');
-    scene.expect(primary).toHaveText('Accept');
-    // The folder moved on while the card was open.
-    const stale = show(
-      step(
-        refused,
-        M.TrialUpdated({
-          owner: '',
-          receipt: receipt('stale', {
-            stale_paths: ['src/cart.js', 'README.md'],
-          }),
-        })
-      )
-    );
-    stale.expect(Locator.attr('role', 'alert')).toHaveCount(0);
-    stale
-      .expect(Locator.className('rw-paths'))
-      .toHaveText('Changed in your folder since the run:src/cart.jsREADME.md');
-    expect(textOf(stale.get(card) as Shown)).not.toContain('unchanged');
-    stale.expect(action('accept')).toBeDisabled();
-    stale.expect(primary).toHaveText('Run again');
-    // An applied change whose folder moved on can no longer be undone.
-    const moved = show(
-      withVerdict('stale', {
-        prior_verdict: 'applied',
-        stale_paths: ['src/cart.js'],
-      })
-    );
-    moved.expect(primary).toHaveText('Done');
-    moved.expect(action('undo')).toBeDisabled();
-    moved
-      .expect(Locator.attr('id', 'why-undo'))
-      .toHaveText(
-        'Undo is off. The folder changed since Accept. Undo is refused.'
-      );
-  });
-
-  it('ends a run that could not start with the engine sentence, Run again and no spinner', () => {
+  it('reports failed starts and keeps the instruction editable', () => {
     const { model, run } = running();
-    const error =
-      'Another session holds this folder: rw tui (pid 4242).\nClose it and run again.';
+    const error = 'Another session holds this folder: rw tui (pid 4242).';
     const failed = step(
       model,
       M.TrialDone({ id: run.id, frame: idle, receipt: null, files: [], error })
     );
     const scene = show(failed);
     scene.expect(sheet).toHaveAttribute('data-state', 'Failed');
-    scene
-      .expect(title)
-      .toHaveText('Another session holds this folder: rw tui (pid 4242).');
-    scene
-      .expect(sub)
-      .toHaveText('Nothing was written. Your folder is unchanged.');
-    scene.expect(Locator.text('Details', { exact: true })).toHaveCount(1);
-    scene.expect(primary).toHaveCount(1);
-    scene.expect(primary).toHaveText('Run again');
-    scene.expect(button('Edit goal')).toHaveCount(1);
-    scene.expect(Locator.className('rw-working')).toHaveCount(0);
-    scene.expect(Locator.attr('data-state', 'active')).toHaveCount(0);
-    show(step(failed, M.EditGoal()))
-      .expect(sheet)
-      .toHaveAttribute('data-state', 'Draft');
+    scene.expect(Locator.attr('role', 'alert')).toHaveText(error);
+    scene.expect(Locator.attr('id', 'instructions')).toHaveValue(run.prompt);
+    scene.expect(primary).toHaveText('Run');
   });
-
   it('points a held folder at the task that holds it', () => {
     const opened = transition(
       initialModel(),
@@ -944,7 +799,7 @@ describe('Hostile text', () => {
   const dirty = (base: AppModel): AppModel => ({
     ...base,
     instructions: 'Goal ' + hostile,
-    refine: hostile,
+
     review: base.review && {
       ...base.review,
       answer: 'Answer ' + hostile,
@@ -1092,22 +947,14 @@ describe('Hostile text', () => {
       })
     );
     const refusedWrite = transition(
-      step(withVerdict('passed'), M.AcceptTrial()),
-      M.TrialUpdated({
-        owner: '',
-        receipt: receipt('passed'),
-        error: 'Refused ' + hostile,
-      })
-    );
-    const staleNow = transition(
       withVerdict('passed'),
-      M.TrialUpdated({ owner: '', receipt: receipt('stale', facts) })
+      M.Failed({ scope: 'trial', error: 'Refused ' + hostile })
     );
     const blocked = transition(
       withVerdict('refused', facts, changed),
       M.AcceptTrial()
     );
-    for (const t of [failed, verdictRun, refusedWrite, staleNow, blocked]) {
+    for (const t of [failed, verdictRun, refusedWrite, blocked]) {
       expect(t.toasts.length).toBeGreaterThan(0);
       for (const toast of t.toasts)
         expect(control.test(toast.title), JSON.stringify(toast.title)).toBe(
@@ -1144,136 +991,45 @@ describe('Hostile text', () => {
 
 describe('Sample honesty', () => {
   afterEach(reset);
-
-  it.effect(
-    'accepts, undoes, applies one file and discards in memory, without one native call',
-    () =>
-      Effect.gen(function* () {
-        const ipc = vi.spyOn(api, 'hasTauriIpc');
-        const accept = vi.spyOn(api, 'acceptTrial');
-        const run = vi.spyOn(api, 'runTrial');
-        const play = yield* HtmlPlay.make(App, {});
-        yield* play.click(button('Try the sample project'));
-        yield* tick();
-        ipc.mockClear();
-        yield* play
-          .expect(title)
-          .toHaveText('The check passed in a fresh copy.');
-        yield* play.click(button('Accept'));
-        yield* tick();
-        yield* play
-          .expect(title)
-          .toHaveText('Applied 2 files. Undo is available.');
-        yield* play
-          .expect(
-            Locator.text('Sample: applied in memory. Your disk is untouched.')
-          )
-          .toExist();
-        yield* play.expect(button('Done')).toExist();
-        yield* play.click(button('Undo'));
-        yield* tick();
-        // Undo closes the result. Run shows the recording again.
-        yield* play.expect(HtmlLocator.label('Goal')).toExist();
-        yield* play.click(HtmlLocator.role('button', { name: /^Run/ }));
-        yield* tick();
-        yield* play
-          .expect(title)
-          .toHaveText('The check passed in a fresh copy.');
-        yield* play.expect(Locator.attr('data-state', 'active')).toBeAbsent();
-        // The diff is one click away and applies one file at a time.
-        yield* play.click(button('View diff'));
-        yield* play.click(button('Accept only this file'));
-        yield* tick();
-        yield* play
-          .expect(title)
-          .toHaveText(
-            'Applied 1 files without checking this subset. Undo is available.'
-          );
-        yield* play
-          .expect(Locator.and(card, Locator.attr('data-tone', 'success')))
-          .toBeAbsent();
-        yield* play.click(button('Undo'));
-        yield* tick();
-        yield* play.click(HtmlLocator.role('button', { name: /^Run/ }));
-        yield* tick();
-        // Discarding a change that was never written asks first.
-        yield* play.click(button('Discard'));
-        yield* play.expect(Locator.text('Discard this change?')).toExist();
-        yield* play
-          .expect(
-            Locator.text(
-              'The recorded sample result closes. Nothing was written.'
-            )
-          )
-          .toExist();
-        yield* play.click(button('Keep the change'));
-        yield* play.expect(button('Accept')).toExist();
-        expect(ipc).not.toHaveBeenCalled();
-        expect(accept).not.toHaveBeenCalled();
-        expect(run).not.toHaveBeenCalled();
-      }).pipe(Effect.provide(TestHost.layer()))
-  );
-
-  it('runs nothing: Run shows the recording and every engine action stays local', () => {
-    const draft = sampleModel();
-    assert.strictEqual(draft.instructions, HERO.goal);
-    const run = transition(draft, M.RunAcpSingle());
-    // No run, no agent, no step in progress: the sheet stays as it is until
-    // the recording is on screen.
-    assert.isEmpty(run.model.runs);
-    assert.isNull(run.model.preparing);
-    assert.strictEqual(sheetState(run.model), 'Draft');
-    assert.deepEqual(
-      run.jobs.map(job => job.name),
-      ['SampleRun']
+  it('replays only recorded instructions, including exact deltas and receipts', () => {
+    const run = vi.spyOn(api, 'taskRunStep'),
+      write = vi.spyOn(api, 'taskAccept');
+    let m = gallery('draft');
+    for (const [i, r] of m.recordings!.entries()) {
+      m = step({ ...m, instructions: r.ask! }, M.RunAcpSingle());
+      expect(m.review?.receipt).toEqual(r.receipt);
+      expect(m.review?.receipt.tests_run).toBe(5 + i * 2);
+      expect(m.instructions).toBe('');
+    }
+    const scene = show(m);
+    expect(screenText(scene)).toContain(
+      '4 files · +34 -1this step 2 files · +18 -1'
     );
-    const recorded = gallery('passed');
-    const shown = transition(
-      run.model,
-      M.ReviewReady({ review: recorded.review! })
+    for (const text of ['steps 1 3', 'steps 1 2', 'step 2', 'step 3'])
+      expect(screenText(scene)).toContain(text);
+    const other = transition(
+      { ...m, instructions: 'invent' },
+      M.RunAcpSingle()
     );
-    assert.deepEqual(
-      shown.toasts.map(t => [t.title, t.type]),
-      [['Sample: recorded result. Nothing ran here.', 'info']]
-    );
-    assert.strictEqual(sheetState(shown.model), 'Result');
-    // A second Run, a recheck and a refine never reach the engine.
-    for (const message of [
-      M.RunAcpSingle(),
-      M.RecheckTrial(),
-      M.RefineTrial(),
-      M.AcceptTrial(),
-      M.AcceptFile({ path: 'src/cart.js' }),
-      M.DiscardTrial(),
-    ])
-      assert.isEmpty(transition(recorded, message).jobs, message._tag);
-    assert.isEmpty(transition(gallery('applied'), M.UndoTrial()).jobs);
-    assert.isEmpty(transition(gallery('applied'), M.FinishReview()).jobs);
-    // The sample never asks for trust: no agent can start there.
-    show(draft).expect(Locator.className('rw-trust')).toHaveCount(0);
-    show(draft)
-      .expect(Locator.className('rw-disclosure'))
-      .toHaveText(
-        'Sample: Run shows one recorded run of the bundled shop-app. No agent starts, no check runs and nothing is written.'
-      );
+    expect(other.toasts[0].title).toContain('desktop app');
+    expect(other.model.instructions).toBe('invent');
+    const written = step(m, M.AcceptTrial());
+    expect(written.task?.folder_line.file_count).toBe(4);
+    expect(step(written, M.UndoTrial()).review).toBeNull();
+    expect(run).not.toHaveBeenCalled();
+    expect(write).not.toHaveBeenCalled();
   });
-
-  it('offers only what the sample can do, and says why Refine is off', () => {
-    const scene = show(gallery('check_failed'));
-    scene.expect(action('refine')).toBeDisabled();
-    scene
-      .expect(Locator.attr('id', 'why-refine'))
-      .toHaveText('Refine is off. The sample has no agent.');
-    scene.expect(Locator.className('rw-refine')).toHaveCount(0);
-    scene
-      .expect(Locator.className('rw-note'))
-      .toHaveText('Sample: the buttons act in memory. Your disk is untouched.');
-    // The tasks of the sample keep their own titles in the rail.
-    for (const task of [HERO, SHIPPING, DECIMALS, EMPTY_CART])
-      expect(gallery('draft').threads.map(s => s.title)).toContain(task.title);
+  it('keeps one focusable prompt through history, draft and diff states', () => {
+    for (const state of galleryStates) {
+      const scene = show(gallery(state));
+      const prompt = Locator.attr('id', 'instructions');
+      scene.expect(prompt).toHaveCount(1);
+      expect(scene.get(prompt).attrs?.disabled).toBeUndefined();
+      for (const forbidden of ['Done', 'Discard', 'Refine', 'Send follow-up'])
+        scene.expect(button(forbidden)).toHaveCount(0);
+    }
   });
 });
-
 describe('Diff keys', () => {
   afterEach(reset);
 
@@ -1342,45 +1098,25 @@ describe('Diff keys', () => {
     expect(reviewShortcut(model, press, null)).toBeUndefined();
   });
 
-  it('gives the diff one primary button: Accept only for a green result', () => {
-    const footer = Locator.className('rw-decision');
-    const green = show(gallery('diff'));
-    green.expect(primary).toHaveCount(1);
-    green.expect(primary).toHaveText('Accept');
-    green
-      .expect(Locator.inside(footer, button('Accept only this file')))
-      .toHaveAttribute(
-        'title',
-        'Writes this one file. The check never ran on a subset, so the result is recorded as not checked.'
+  it('allows writing only on the current whole change with an empty draft', () => {
+    const m = gallery('diff'),
+      latest = step(m, M.ShowDiff({ step: true }));
+    expect(latest.review!.files).toHaveLength(2);
+    const whole = step(latest, M.ShowDiff({ step: false }));
+    expect(whole.review!.files).toHaveLength(4);
+    show(whole).expect(primary).toHaveText('Accept 4 files');
+    for (const model of [
+      latest,
+      { ...whole, instructions: 'Continue' },
+      step(gallery('viewing_earlier'), M.ShowDiff({ step: false })),
+    ]) {
+      const scene = show(model);
+      scene.expect(primary).toHaveText('Back to task');
+      scene.expect(button('Accept only this file')).toBeDisabled();
+      expect(step(model, M.AcceptTrial()).review?.receipt.verdict_id).toBe(
+        'passed'
       );
-    for (const id of [
-      'check_failed',
-      'not_checked',
-      'passed_protected',
-    ] as const) {
-      const scene = show({ ...gallery(id), view: 'review' });
-      scene.expect(primary).toHaveCount(1);
-      scene.expect(primary).toHaveText('Back to result');
-      scene
-        .expect(Locator.inside(footer, button('Accept anyway')))
-        .toHaveCount(1);
-      scene.expect(Locator.inside(footer, button('Accept'))).toHaveCount(0);
     }
-    // Nothing can be written from the diff of a stale, refused or applied result.
-    for (const id of ['stale', 'refused', 'applied'] as const) {
-      const scene = show({ ...gallery(id), view: 'review' });
-      scene.expect(primary).toHaveCount(1);
-      scene.expect(primary).toHaveText('Back to result');
-      for (const label of ['Accept', 'Accept anyway', 'Accept only this file'])
-        scene.expect(Locator.inside(footer, button(label))).toHaveCount(0);
-    }
-    // A result without files has no diff to show, and says so.
-    const empty = show({ ...gallery('no_change'), view: 'review' });
-    empty
-      .expect(Locator.className('rw-empty'))
-      .toHaveText(/This result changed no files\./);
-    empty.expect(primary).toHaveCount(1);
-    empty.expect(primary).toHaveText('Back to task');
   });
 });
 
@@ -1658,7 +1394,7 @@ describe('Workbench', () => {
         yield* play.focus(closeBtn);
         yield* play.press('Escape');
         yield* play.expect(closeBtn).toBeAbsent();
-        yield* play.expect(button('Accept')).toExist();
+        yield* play.expect(button('Accept 2 files')).toExist();
       }).pipe(Effect.provide(TestHost.layer()))
   );
 
@@ -1801,7 +1537,7 @@ describe('Task interactions', () => {
         yield* play.click(button('Try the sample project'));
         yield* tick(30);
         // The sample opens on the task with its outcome. Files stay closed.
-        yield* play.expect(button('Accept')).toExist();
+        yield* play.expect(button('Accept 2 files')).toExist();
         yield* play.expect(HtmlLocator.label('Filter files…')).toBeAbsent();
         yield* play.click(button('Files'));
         yield* play.expect(HtmlLocator.label('Filter files…')).toExist();
@@ -1811,11 +1547,11 @@ describe('Task interactions', () => {
         // A draft task shows the goal field and no outcome.
         yield* play.click(button(SHIPPING.title));
         yield* play.expect(HtmlLocator.label('Goal')).toExist();
-        yield* play.expect(button('Accept')).toBeAbsent();
+        yield* play.expect(button('Accept 2 files')).toBeAbsent();
         yield* play.click(button('New task'));
         yield* play.expect(HtmlLocator.label('Goal')).toExist();
         yield* play.click(button(HERO.title));
-        yield* play.expect(button('Accept')).toExist();
+        yield* play.expect(button('Accept 2 files')).toExist();
         yield* play.click(button('Tasks'));
         yield* play.expect(button(SHIPPING.title)).toBeAbsent();
       }).pipe(Effect.provide(TestHost.layer()))
@@ -2088,7 +1824,7 @@ describe('Task interactions', () => {
     connected.expect(primary).toBeDisabled();
     connected
       .expect(Locator.className('rw-run-hint'))
-      .toHaveText(/Write a goal to run\./);
+      .toHaveText(/Describe the change\./);
 
     const none = show(
       transition(

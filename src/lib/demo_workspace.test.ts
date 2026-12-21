@@ -130,7 +130,7 @@ describe('shop-app', () => {
       rootPath: DEMO_ROOT,
       view: 'workspace',
       taskMode: 'single',
-      instructions: SAMPLE_TASKS[0].goal,
+      instructions: '',
       selectedFilePaths: [],
     });
     expect(patch.activeFilePath).toBeUndefined();
@@ -147,7 +147,18 @@ describe('shop-app', () => {
   });
 
   it('gives every sheet state its own URL', () => {
-    expect(galleryStates).toEqual(['draft', 'running', ...verdictIds, 'diff']);
+    expect(galleryStates).toEqual([
+      'draft',
+      'running',
+      ...verdictIds,
+      'diff',
+      'steps3',
+      'followup_running',
+      'viewing_earlier',
+      'set_aside',
+      'applied_continue',
+      'draft_pending',
+    ]);
     for (const state of galleryStates) {
       const options = parseDemoUrlParams('?demo=1&state=' + state);
       expect(options).toEqual({ demo: true, state });
@@ -164,7 +175,11 @@ describe('shop-app', () => {
         });
       } else
         expect(patch.review?.receipt.verdict_id).toBe(
-          state === 'diff' ? 'passed' : state
+          state === 'applied_continue'
+            ? 'applied'
+            : verdictIds.some(id => id === state)
+              ? state
+              : 'passed'
         );
     }
     // The old name of the passed result still opens it.

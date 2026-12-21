@@ -157,6 +157,7 @@ export interface TrialReceipt {
 
 /** `TrialFile` in `trial_engine.rs`. Text arrives sanitized by the engine. */
 export interface TrialFile {
+  operation?: TrialOperation;
   path: string;
   before: string | null;
   after: string | null;
@@ -270,4 +271,78 @@ export interface CliStatusResult {
 
 export interface CliInstallResult {
   message: string;
+}
+
+export interface TaskStep {
+  checks?: string[];
+  id: string;
+  ordinal: number;
+  parent: string | null;
+  epoch: number;
+  ask: string;
+  amendments: string[];
+  bundle_id: string;
+  diff_sha256: string;
+  verdict_at_publish: VerdictId;
+  touched: { path: string; kind: string; added: number; removed: number }[];
+  state: 'published' | 'running' | 'failed';
+  omitted: number;
+  replayed: string[];
+}
+export interface TrialTask {
+  id: string;
+  root: string;
+  generation: number;
+  pointer: string | null;
+  next_ordinal: number;
+  folder_line: {
+    epoch: number;
+    context_head: string | null;
+    write_id: string | null;
+    at: number | null;
+    file_count: number;
+  };
+  steps: TaskStep[];
+  redo: string[];
+  last_attempt: {
+    ask: string;
+    reason: string | null;
+    verdict_id: VerdictId;
+    run_id: string;
+  } | null;
+  writes: { id: string; step_id: string; partial: boolean }[];
+}
+export interface ActiveStep {
+  step_id: string;
+  run_id: string;
+  generation: number;
+  checking: boolean;
+}
+export type TaskEvent =
+  | { type: 'started'; data: ActiveStep }
+  | { type: 'progress'; data: { run_id: string; event: TrialEvent } };
+export interface StepFile extends TrialFile {
+  added: number;
+  removed: number;
+  kind: string;
+  operation: TrialOperation;
+}
+export interface TaskOutcome {
+  task: TrialTask;
+  receipt: TrialReceipt;
+}
+export interface TaskResult {
+  receipt: TrialReceipt;
+  files: StepFile[];
+}
+export interface TaskTarget {
+  rootPath: string;
+  taskId: string;
+  expectedGeneration: number;
+}
+export interface WriteTarget extends TaskTarget {
+  stepId: string;
+  diffSha256: string;
+  allowNonGreen: boolean;
+  subsetPaths: readonly string[] | null;
 }

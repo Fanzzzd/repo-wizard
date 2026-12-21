@@ -1,3 +1,4 @@
+import { OpenTask } from './results';
 import { isDemoPath } from '#lib/demo_sentinel';
 import {
   M,
@@ -62,18 +63,26 @@ export function localTree(
 const fields = Object.keys(
   ThreadDraft.fields
 ) as (keyof typeof ThreadDraft.Type)[];
+const emptyRecordings = [] as const,
+  emptyMarks = {};
 function workingState(m: AppModel | ThreadSession) {
   const draft = Object.fromEntries(
     fields.map(k => [k, m[k]])
   ) as typeof ThreadDraft.Type;
   return {
     ...draft,
+    task: m.task ?? null,
+    viewing: m.viewing ?? null,
+    activeStep: m.activeStep ?? null,
+    storedReview: m.storedReview ?? null,
+    recordings: m.recordings ?? emptyRecordings,
+    marks: m.marks ?? emptyMarks,
     ...taskTimeouts(m),
     verifyCmd: m.verifyCmd ?? '',
     // An optional key must be absent or a value. Undefined fails the save.
     setupCommand: m.setupCommand ?? '',
     promptPermissions: m.promptPermissions ?? true,
-    refine: m.refine ?? '',
+
     maxTurns: m.maxTurns ?? 2,
     autoVerify: m.autoVerify ?? true,
     preparing: m.preparing,
@@ -168,7 +177,7 @@ export function threadBadge(s: ThreadSession) {
     case 'failed':
       return 'Failed';
     case 'done':
-      return 'Done';
+      return 'Completed';
     case 'idle':
       return 'Draft';
   }
@@ -283,7 +292,9 @@ export function snapshot(
   const keys = Object.keys(state) as (keyof typeof state)[];
   const before = activeRound(s);
   if (
-    !completed &&
+    (!completed ||
+      (completed.receipt === s.review?.receipt &&
+        before.status === 'applied')) &&
     !result &&
     keys.every(k => state[k] === s[k]) &&
     (['applied', 'done', 'failed'].includes(before.status) ||
@@ -308,16 +319,17 @@ export function syncThread(t: Transition, previous: AppModel, msg: AppMessage) {
     s = activeThread(m);
   if (s) {
     const result = runResult(s, m, msg);
-    // The sample closes its result in the same step as Done.
-    const closing =
-      msg._tag === 'ReviewFinished' || msg._tag === 'FinishReview';
-    let next = snapshot(m, s, closing && !m.review ? s.review : null, result);
+    const applied =
+      !m.runs.length && m.review && isApplied(m.review.receipt)
+        ? m.review
+        : null;
+    let next = snapshot(m, s, applied, result);
     if (next !== s) {
       const background = s.id !== previous.activeThreadId;
       const finished =
         (!!result && result !== 'draft') ||
         msg._tag === 'TrialDone' ||
-        msg._tag === 'ReviewReady';
+        (msg._tag === 'TaskLoaded' && !!msg.review && !msg.refresh);
       const resume =
         working(next) ||
         (!s.reviewBusy && m.reviewBusy) ||
@@ -365,6 +377,12 @@ export function restoreThreads(
     const w = worktrees.find(w => w.path === s.worktreePath);
     const session: ThreadSession = {
       ...s,
+      task: null,
+      viewing: null,
+      activeStep: null,
+      storedReview: null,
+      recordings: emptyRecordings,
+      marks: emptyMarks,
       ...taskTimeouts(s),
       branch: w?.branch ?? s.branch,
       isManagedWorktree: !!w?.isManaged && !w.isMain,
@@ -454,7 +472,11 @@ function activate(t: Transition, s: ThreadSession) {
   t.patch({ ...hydrate(m, s), activeThreadId: s.id, threadFilter: '' });
   // Only the active folder is watched, so a result that was in the
   // background asks the engine whether its folder moved on.
-  if (s.review && !s.review.sample) t.send(M.RecheckTrial());
+  if (!isDemoPath(s.projectRoot) && !s.runs.length && !s.viewing) {
+    if (!s.task)
+      t.issue(OpenTask.make({ rootPath: s.worktreePath, owner: s.id }));
+    else t.send(M.RecheckTrial());
+  }
   if (changed) {
     t.patch({
       fileTree: null,
@@ -556,6 +578,21 @@ export function updateThreads(t: Transition, msg: AppMessage) {
     activate(t, s);
   }
   if (!active) return;
+  if (msg._tag === 'TaskDeleted' && msg.id === m.threadTarget) {
+    const s = m.threads.find(s => s.id === msg.id);
+    if (!s) return;
+    if (!msg.removeWorktree) return removeSession(t, s, false);
+    patch({
+      threads: m.threads.map(item =>
+        item === s ? { ...item, task: null } : item
+      ),
+      ...(m.activeThreadId === s.id ? { task: null } : {}),
+      worktreeBusy: false,
+    });
+    return t.send(
+      M.DeleteThread({ id: s.id, removeWorktree: true, force: msg.force })
+    );
+  }
   if (msg._tag === 'WorktreeCreated' && m.worktreeBusy) {
     patch({ worktreeBusy: false, worktrees: [...m.worktrees, msg.worktree] });
     if (!switching(msg.worktree.path)) return patch({ modal: null });
@@ -581,7 +618,9 @@ export function updateThreads(t: Transition, msg: AppMessage) {
       if (
         msg._tag === 'ArchiveThread' &&
         msg.archived &&
-        (state.review || state.reviewBusy || working(state))
+        ((state.review && !isApplied(state.review.receipt)) ||
+          state.reviewBusy ||
+          working(state))
       )
         return warn('Finish the run or settle the change before archiving.');
       if (msg._tag === 'SettleThread' && msg.settled && working(state))
@@ -678,7 +717,11 @@ export function updateThreads(t: Transition, msg: AppMessage) {
           });
         break;
       }
-      if (s.review || s.reviewBusy || s.runs.length)
+      if (
+        (s.review && !isApplied(s.review.receipt)) ||
+        s.reviewBusy ||
+        s.runs.length
+      )
         return warn(
           'Finish the run or settle the change before deleting this task.'
         );
@@ -695,6 +738,28 @@ export function updateThreads(t: Transition, msg: AppMessage) {
           forceRequired: false,
           worktreeError: '',
         });
+      if (!sample && s.task) {
+        if (
+          msg.force &&
+          !(
+            m.threadTarget === s.id &&
+            m.forceRequired &&
+            m.modal === 'deleteThread'
+          )
+        )
+          return warn('Try normal removal first.');
+        patch({ worktreeBusy: true, threadTarget: s.id });
+        issue(
+          cmd.DeleteTask.make({
+            rootPath: s.worktreePath,
+            id: s.id,
+            generation: s.task.generation,
+            removeWorktree: !!msg.removeWorktree,
+            force: !!msg.force,
+          })
+        );
+        break;
+      }
       if (msg.removeWorktree && !sample) {
         if (
           msg.force &&
@@ -729,15 +794,14 @@ export function updateThreads(t: Transition, msg: AppMessage) {
 // Staging a background result also carries its owner.
 export function eventOwner(m: AppModel, msg: AppMessage) {
   switch (msg._tag) {
+    case 'TaskStarted':
+    case 'AmendmentSent':
     case 'AcpChunk':
     case 'TrialProgressed':
     case 'PermissionAsked':
     case 'TrialDone':
       return m.threads.find(s => s.runs.some(r => r.id === msg.id))?.id;
-    case 'ReviewReady':
-    case 'TrialUpdated':
-    case 'TrialUndone':
-    case 'ReviewFinished':
+    case 'TaskLoaded':
     case 'Failed':
       return msg.owner;
   }

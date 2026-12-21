@@ -86,7 +86,7 @@ export function initialModel(): AppModel {
     leftRailOpen: true,
     rightRailOpen: false,
     workbenchFilesOpen: false,
-    leftRailWidth: 228,
+    leftRailWidth: 232,
     rightRailWidth: 268,
     threadFilter: '',
     threadFilterMode: 'active',

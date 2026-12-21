@@ -20,11 +20,14 @@ import type {
   AcpDiscoveredAgent,
   AcpProbeResult,
   DetectedCheck,
-  TrialEvent,
-  TrialFile,
-  TrialReceipt,
+  TaskEvent,
+  TrialTask,
+  TaskTarget,
+  WriteTarget,
+  TaskOutcome,
+  TaskResult,
+  StepFile,
   TrialRequest,
-  UndoResult,
 } from '../types';
 import { AppError } from '../lib/error';
 
@@ -290,22 +293,78 @@ function inFolder<T>(rootPath: string, call: () => Promise<T>): Promise<T> {
   return result;
 }
 
-/** Runs the agent in a private copy and the check in a second fresh copy. */
-export const runTrial = (
-  req: TrialRequest,
-  onEvent: Channel<TrialEvent>
-): Promise<TrialReceipt> =>
-  inFolder(req.rootPath, () => invoke('run_trial', { req, onEvent }));
-
-/** Continues from an unaccepted trial. The new receipt replaces its verdict. */
-export const refineTrial = (
-  req: TrialRequest,
-  trialId: string,
-  onEvent: Channel<TrialEvent>
-): Promise<TrialReceipt> =>
-  inFolder(req.rootPath, () =>
-    invoke('refine_trial', { req, trialId, onEvent })
+export const openOrCreateTask = (
+  rootPath: string,
+  taskId: string
+): Promise<TrialTask> =>
+  inFolder(rootPath, () =>
+    invoke('open_or_create_task', { rootPath, taskId, forceNew: false })
   );
+export const viewStep = (rootPath: string, taskId: string, stepId: string) =>
+  invoke<TaskResult & { usable: boolean; stale_paths: string[] }>('view_step', {
+    rootPath,
+    taskId,
+    stepId,
+  });
+export const stepFiles = (
+  rootPath: string,
+  taskId: string,
+  fromStep: string | null,
+  toStep: string
+) => invoke<StepFile[]>('step_files', { rootPath, taskId, fromStep, toStep });
+export const taskResult = (target: TaskTarget) =>
+  invoke<TaskResult | null>('task_result', { ...target });
+export const useStep = (target: TaskTarget, targetStepId: string | null) =>
+  inFolder(target.rootPath, () =>
+    invoke<TrialTask>('use_step', { ...target, targetStepId })
+  );
+export const taskAccept = (target: WriteTarget) =>
+  writing(
+    inFolder(target.rootPath, () =>
+      invoke<TaskOutcome>('task_accept', { ...target })
+    )
+  );
+export const taskUndoWrite = (target: TaskTarget) =>
+  writing(
+    inFolder(target.rootPath, () =>
+      invoke<TrialTask>('task_undo_write', { ...target })
+    )
+  );
+export const taskClearPending = (target: TaskTarget) =>
+  inFolder(target.rootPath, () =>
+    invoke<TrialTask>('task_clear_pending', { ...target })
+  );
+export const taskDelete = (target: TaskTarget) =>
+  inFolder(target.rootPath, () => invoke<void>('task_delete', { ...target }));
+export const taskAmendStep = (
+  target: TaskTarget,
+  stepId: string,
+  amendment: string
+) => invoke<void>('task_amend_step', { ...target, stepId, amendment });
+export const taskRunStep = (
+  target: TaskTarget,
+  req: TrialRequest,
+  onEvent: Channel<TaskEvent>,
+  mode = 'run',
+  source: string | null = null
+) => {
+  const cmd =
+    mode === 'retry'
+      ? 'task_retry_step'
+      : mode === 'replay'
+        ? 'task_replay_step'
+        : mode === 'check'
+          ? 'task_recheck_step'
+          : 'task_run_step';
+  return inFolder(target.rootPath, () =>
+    invoke<TaskOutcome>(cmd, {
+      ...target,
+      req,
+      onEvent,
+      ...(mode === 'check' ? { stepId: source } : { sourceStepId: source }),
+    })
+  );
+};
 
 export const answerTrialPermission = (
   requestId: string,
@@ -328,52 +387,3 @@ export const settleWrites = async () => {
   await Promise.all([...writes]);
   return true;
 };
-
-/** `subsetPaths` applies only those files and records the result as partial. */
-export const acceptTrial = (
-  rootPath: string,
-  trialId: string,
-  allowNonGreen: boolean,
-  subsetPaths: string[] | null
-): Promise<TrialReceipt> =>
-  writing(
-    inFolder(rootPath, () =>
-      invoke('accept_trial', { trialId, allowNonGreen, subsetPaths })
-    )
-  );
-
-export const undoTrial = (
-  rootPath: string,
-  trialId: string
-): Promise<UndoResult> =>
-  writing(inFolder(rootPath, () => invoke('undo_trial', { trialId })));
-
-/** Dismisses an applied trial and keeps its undo journal. */
-export const finishTrial = (rootPath: string, trialId: string): Promise<void> =>
-  inFolder(rootPath, () => invoke('finish_trial', { rootPath, trialId }));
-
-/** Deletes a change that was never written to the folder. */
-export const discardTrial = (
-  rootPath: string,
-  trialId: string
-): Promise<void> =>
-  inFolder(rootPath, () => invoke('discard_trial', { rootPath, trialId }));
-
-/** Recovers an interrupted session and returns the folder's last open trial. */
-export const reclaimTrialState = (
-  rootPath: string
-): Promise<TrialReceipt | null> =>
-  inFolder(rootPath, () => invoke('reclaim_trial_state', { rootPath }));
-
-/** Re-fingerprints the folder, so a changed folder comes back as `stale`. */
-export const getTrial = (
-  rootPath: string,
-  trialId: string
-): Promise<TrialReceipt> =>
-  inFolder(rootPath, () => invoke('get_trial', { rootPath, trialId }));
-
-export const trialFiles = (
-  rootPath: string,
-  trialId: string
-): Promise<TrialFile[]> =>
-  inFolder(rootPath, () => invoke('trial_files', { rootPath, trialId }));
