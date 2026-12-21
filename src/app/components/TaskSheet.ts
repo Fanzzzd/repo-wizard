@@ -1452,35 +1452,42 @@ export function PromptDock(h: H, m: AppModel) {
     .attr('data-held', held ? 'draft' : undefined)
     .onMount(TrackReview({}))
     .children(
-      h.div.class('rw-dock-line').children(
-        h.span
-          .class('rw-run-hint')
-          .id('prompt-status')
-          .attr('role', 'status')
-          .children(
-            held &&
-              h.span
-                .class('rw-held-mark')
-                .attr('aria-hidden', 'true')
-                .children(icon(h, Lock, 13)),
-            status
-          ),
-        showTools &&
-          task?.pointer &&
-          !draft &&
-          isIdle(m) &&
-          button(h, 'Back one', M.BackOne()).attr('title', modKey('[')),
-        showTools &&
-          !!task?.redo.length &&
-          !draft &&
-          button(h, 'Redo', M.RedoStep()),
-        showTools && settings,
-        showTools && more,
-        !legacyMode && secondary
+      // One composer: the prompt on top, then a single toolbar. Status and
+      // tools sit on the left; the secondary and primary actions on the right.
+      h.div.class('rw-composer').children(
+        goalField(h, m, send),
+        h.div.class('rw-composer-bar').children(
+          h.span
+            .class('rw-run-hint')
+            .id('prompt-status')
+            .attr('role', 'status')
+            .children(
+              held &&
+                h.span
+                  .class('rw-held-mark')
+                  .attr('aria-hidden', 'true')
+                  .children(icon(h, Lock, 13)),
+              status
+            ),
+          h.div
+            .class('rw-composer-tools')
+            .children(
+              showTools &&
+                task?.pointer &&
+                !draft &&
+                isIdle(m) &&
+                button(h, 'Back one', M.BackOne()).attr('title', modKey('[')),
+              showTools &&
+                !!task?.redo.length &&
+                !draft &&
+                button(h, 'Redo', M.RedoStep()),
+              showTools && settings,
+              showTools && more
+            ),
+          !legacyMode &&
+            h.div.class('rw-composer-actions').children(secondary, action)
+        )
       ),
-      h.div
-        .class('rw-prompt-row')
-        .children(goalField(h, m, send), !legacyMode && action),
       ...(legacyMode ? legacy(h, m) : [])
     );
 }

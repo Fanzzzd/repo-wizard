@@ -994,6 +994,7 @@
   max-width: none;
   padding: 0;
   gap: 0;
+  flex: 1 1 0%;
   min-height: 0;
   overflow: hidden;
   --inset: 32px;
@@ -1011,8 +1012,6 @@
 }
 .rw-step-row,
 .rw-folder,
-.rw-dock-line,
-.rw-prompt-row,
 .rw-stats,
 .rw-evidence-links,
 .rw-ladder-small summary {
@@ -1090,8 +1089,7 @@
 .rw-stat,
 .rw-credit,
 .rw-caption,
-.rw-evidence-line,
-.rw-dock-line {
+.rw-evidence-line {
   color: var(--text-secondary);
   font-size: 13px;
 }
@@ -1304,37 +1302,131 @@
     opacity: 0.35;
   }
 }
+/* The prompt dock: one composer card. The prompt on top, one toolbar below.
+   The textarea owns the upper part of the card outline and the toolbar the
+   lower part, so the field keeps its own 3:1 boundary and focus ring. */
 .rw-prompt-dock {
   flex: none;
-  min-height: 132px;
-  padding: 12px 32px 16px;
+  padding: 10px 32px 14px;
   border-top: 1px solid var(--border);
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
   background: var(--background);
 }
-.rw-dock-line {
-  min-height: 32px;
-  gap: 4px;
-  flex-wrap: wrap;
+.rw-composer {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  border-radius: 12px;
 }
-.rw-dock-line #prompt-status {
-  flex: 1;
-  min-width: 100px;
+.rw-composer > .rw-goal {
+  display: block;
+  width: 100%;
+  height: 52px;
+  min-height: 44px;
+  resize: none;
+  field-sizing: fixed;
+  margin: 0;
+  padding: 11px 14px 2px;
+  border: 1px solid var(--input);
+  border-bottom-width: 0;
+  border-radius: 12px 12px 0 0;
+  background: var(--card);
+  font-size: 15px;
+  line-height: 22px;
+}
+/* The ring runs round the whole card: the textarea draws the top and sides,
+   the toolbar continues it below. */
+.rw-composer > .rw-goal:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 0;
+  clip-path: inset(-4px -4px 0 -4px);
+}
+.rw-composer:has(> .rw-goal:focus-visible) > .rw-composer-bar::after {
+  content: '';
+  position: absolute;
+  inset: 0 -3px -3px;
+  border: 2px solid var(--ring);
+  border-top: 0;
+  border-radius: 0 0 15px 15px;
+  pointer-events: none;
+}
+.rw-composer-bar {
+  position: relative;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 6px;
+  min-width: 0;
+  min-height: 46px;
+  padding: 6px 8px 8px 14px;
+  border: 1px solid var(--input);
+  border-top: 0;
+  border-radius: 0 0 12px 12px;
+  background: var(--card);
+}
+.rw-composer-bar #prompt-status {
+  flex: 0 1 auto;
+  min-width: 0;
+  font-size: 13px;
+  line-height: 18px;
   overflow-wrap: anywhere;
 }
-/* Tools in the dock share one weight and one ink. */
-.rw-dock-line > button:not([data-primary]),
-.rw-dock-line .rw-menu-trigger {
+.rw-composer-tools,
+.rw-composer-actions {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+.rw-composer-tools {
+  gap: 2px;
+  padding-left: 8px;
+  border-left: 1px solid var(--border);
+}
+.rw-composer-tools:empty {
+  display: none;
+}
+.rw-composer-actions {
+  gap: 8px;
+  margin-left: auto;
+}
+/* Utilities: quiet text that gains a pill on hover. */
+.rw-composer-tools > button,
+.rw-composer-tools .rw-menu-trigger {
+  height: 30px;
+  min-height: 30px;
+  min-width: 30px;
+  padding-inline: 8px;
+  border-radius: 6px;
   font-size: 13px;
   font-weight: 500;
-  color: var(--foreground);
-}
-.rw-dock-line > button:not([data-primary]):disabled {
   color: var(--muted-foreground);
 }
-.rw-dock-line > button svg {
+.rw-composer-tools > button:hover:not(:disabled),
+.rw-composer-tools .rw-menu-trigger:hover {
+  background: var(--accent);
+  color: var(--foreground);
+}
+/* Secondary and primary share one height, radius and type. */
+.rw-composer-actions > button {
+  height: 32px;
+  min-height: 32px;
+  padding-inline: 12px;
+  border-radius: 8px;
+  font-size: 13px;
+  font-weight: 600;
+}
+.rw-composer-actions > button:not([data-primary]) {
+  border-color: color-mix(in srgb, var(--input) 55%, var(--card));
+  background: var(--card);
+  color: var(--foreground);
+}
+.rw-composer-actions > button:not([data-primary]):hover:not(:disabled) {
+  border-color: var(--input);
+  background: var(--accent);
+}
+.rw-composer-actions > button:not([data-primary]):disabled {
+  color: var(--muted-foreground);
+}
+.rw-composer-actions > button svg {
   flex: none;
 }
 /* An unsent draft holds every Accept path. The status says so with a lock. */
@@ -1346,35 +1438,6 @@
   display: inline-flex;
   margin-right: 6px;
   vertical-align: -2px;
-}
-.rw-prompt-row {
-  align-items: flex-end;
-}
-.rw-prompt-row .rw-goal {
-  height: 60px;
-  min-height: 44px;
-  flex: 1;
-  min-width: 0;
-  resize: none;
-  field-sizing: fixed;
-  font-size: 16px;
-  line-height: 22px;
-  padding: 9px 12px;
-  border-radius: 10px;
-  background: var(--card);
-}
-.rw-prompt-row .rw-goal:focus-visible {
-  border-color: var(--brand);
-  outline: 2px solid var(--ring);
-  outline-offset: 1px;
-}
-.rw-prompt-row [data-primary] {
-  height: 42px;
-  padding-inline: 20px;
-  border-radius: 8px;
-}
-.rw-dock-line .rw-menu-trigger {
-  min-width: 32px;
 }
 .rw-review .rw-change-footer {
   display: flex;
@@ -1420,7 +1483,7 @@
   .rw-current-sheet .rw-more summary,
   .rw-file-row,
   .rw-current-sheet .rw-link,
-  .rw-dock-line .rw-menu-trigger,
+  .rw-composer-tools .rw-menu-trigger,
   .rw-prompt-dock button,
   .rw-diff-head button {
     min-height: 44px;
@@ -1471,38 +1534,41 @@
     font-size: 12px;
   }
   .rw-prompt-dock {
-    padding: 6px 12px max(10px, env(safe-area-inset-bottom));
-    min-height: 110px;
-    gap: 6px;
+    padding: 8px 12px max(8px, env(safe-area-inset-bottom));
   }
-  .rw-dock-line {
+  /* Two lines of a draft fit exactly. */
+  .rw-composer > .rw-goal {
+    height: 48px;
+    padding: 8px 12px 0;
+    font-size: 16px;
+    line-height: 20px;
+  }
+  /* Status and tools share the first row; the actions wrap to a right-aligned
+     row only when they do not fit beside them. */
+  .rw-composer-bar {
+    gap: 0 4px;
+    padding: 2px 6px 4px 12px;
+  }
+  .rw-composer-bar #prompt-status {
+    flex: 1 1 120px;
     font-size: 12px;
     line-height: 16px;
-    gap: 0 4px;
-    justify-content: flex-end;
   }
-  /* The status takes its own line, so tools line up beside the primary action. */
-  .rw-dock-line #prompt-status {
-    flex: 1 0 100%;
-    padding-top: 4px;
+  .rw-composer-tools {
+    padding-left: 0;
+    border-left: 0;
   }
-  .rw-prompt-row {
-    gap: 8px;
+  .rw-composer-actions {
+    gap: 6px;
   }
-  .rw-prompt-row .rw-goal {
-    height: 48px;
-  }
-  .rw-prompt-row [data-primary] {
-    padding-inline: 10px;
-    min-width: 72px;
-    max-width: 52%;
-    white-space: normal;
+  .rw-composer-tools > button,
+  .rw-composer-tools .rw-menu-trigger,
+  .rw-composer-actions > button {
     height: auto;
+    padding-inline: 8px;
   }
-  .rw-dock-line button,
-  .rw-dock-line .rw-menu-trigger {
-    padding-inline: 6px;
-    font-size: 13px;
+  .rw-composer-actions > button {
+    padding-inline: 12px;
   }
   .rw-diff-head {
     height: auto;
