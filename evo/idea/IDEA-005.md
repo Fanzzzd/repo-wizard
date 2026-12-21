@@ -4,12 +4,13 @@ kind: idea
 status: READY
 hypothesis: "Sorting Review ChangeList by Risk-First (fuzzy penalty + churn + local 3-gram cross-entropy surprisal) and surfacing zero-LLM Entropy Curse badges catches alien/hallucinated AI edits before reviewer fatigue sets in (Fregnan 2022, Ray 2016)."
 red_team: "Brand-new files naturally have higher n-gram surprisal on first introduction. Counter-measure: damp z-score by 0.6x for CREATE files, expose raw bits + baseline bits, and keep A-Z sort toggle."
+dedup: [none]
 falsify_s0: cargo test --manifest-path src-tauri/Cargo.toml entropy_meter
 pass_rule: Alien hallucinated lines score strictly higher bits than idiomatic lines and compute in <50ms
 kill_rule: Entropy scoring crashes on empty/UTF-8 files or slows review start >250ms
 est_min: 15
 created_at: "2026-12-16T04:18:29Z"
-updated_at: "2026-12-16T04:20:24Z"
+updated_at: "2026-12-21T17:27:23Z"
 ---
 # Anti-Fatigue Risk-First Review Queue & Local Entropy Curse Meter
 

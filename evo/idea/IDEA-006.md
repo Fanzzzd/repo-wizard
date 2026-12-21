@@ -4,12 +4,13 @@ kind: idea
 status: READY
 hypothesis: "Canonical comment/whitespace-normalized hashing (Agentless L-006) collapses equivalent multi-model patches into Consensus clusters in the Arena, and an Adaptive Edit-Format Advisor (AdaEdit L-005) recommends diff/unified for >120 LOC files."
 red_team: "Naive whitespace stripping alters indentation-sensitive languages like Python/YAML. Counter-measure: preserve leading indentation for py/yaml and never alter applied bytes on disk."
+dedup: [none]
 falsify_s0: cargo test --manifest-path src-tauri/Cargo.toml canonical_hash
 pass_rule: Identical TS/Rust patches with different comments produce equal canonicalHash while Python indent changes produce distinct hashes
 kill_rule: Canonicalization alters applied disk content or collapses semantically different Python blocks
 est_min: 15
 created_at: "2026-12-16T04:18:30Z"
-updated_at: "2026-12-16T04:20:24Z"
+updated_at: "2026-12-21T17:27:23Z"
 ---
 # Canonical Patch Consensus Diffing & Adaptive Edit-Format Advisor
 
