@@ -370,7 +370,7 @@ it('explains changed paths and disabled Accept for stale results and names refus
   for (const sample of [false, true]) {
     const note = outcomeNote(receipt('stale'), sample);
     expect(note).not.toContain('unchanged');
-    expect(note).toContain('src/cart.js');
+    expect(note).toContain('folder changed');
     expect(note).toContain('Accept is disabled');
     expect(
       outcomeNote(receipt('refused', { refused_reason: 'Unsafe link' }), sample)

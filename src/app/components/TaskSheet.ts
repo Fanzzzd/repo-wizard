@@ -987,6 +987,7 @@ function result(h: H, m: AppModel) {
                 '. It exited 0, which does not show that tests ran.'
             ),
         pathList(h, 'Protected paths this change edits:', r.protected_edits),
+        pathList(h, 'Changed in your folder since the run:', r.stale_paths),
 
         failed &&
           !!output &&

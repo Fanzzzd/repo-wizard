@@ -289,6 +289,7 @@ describe('State gallery', () => {
     stale
       .expect(Locator.className('rw-paths'))
       .toHaveText('Changed in your folder since the run:src/cart.js');
+    expect(textOf(stale.get(card) as Shown)).not.toContain('unchanged');
     stale.expect(action('accept')).toBeDisabled();
     stale
       .expect(action('accept'))
@@ -307,7 +308,9 @@ describe('State gallery', () => {
     const refused = show(gallery('refused'));
     refused
       .expect(Locator.className('rw-card'))
-      .toHaveText(/Reason: It replaces src\/cart\.js with a symlink\./);
+      .toHaveText(
+        /Accept is disabled. It replaces src\/cart\.js with a symlink\./
+      );
     refused.expect(action('accept')).toBeDisabled();
     refused
       .expect(Locator.attr('id', 'why-accept'))
@@ -749,6 +752,7 @@ describe('Trial run on the desktop', () => {
     stale
       .expect(Locator.className('rw-paths'))
       .toHaveText('Changed in your folder since the run:src/cart.jsREADME.md');
+    expect(textOf(stale.get(card) as Shown)).not.toContain('unchanged');
     stale.expect(action('accept')).toBeDisabled();
     stale.expect(primary).toHaveText('Run again');
     // An applied change whose folder moved on can no longer be undone.
@@ -2029,7 +2033,32 @@ describe('Task interactions', () => {
       .expect(Locator.className('rw-run-hint'))
       .toHaveText(/Starts Claude Code locally to list models\./);
 
-    const pressed = transition(cold, M.ConnectAgents()).model;
+    const asked = step(
+      cold,
+      M.ConnectAgents(),
+      M.TrustChecked({
+        rootPath: '/repo',
+        trusted: false,
+        notice: TRUST_NOTICE,
+        run: true,
+      })
+    );
+    const trust = show(asked);
+    trust.expect(Locator.attr('id', 'trust-notice')).toHaveText(TRUST_NOTICE);
+    trust.expect(primary).toHaveText('Trust this folder and connect');
+    trust
+      .expect(Locator.className('rw-trust'))
+      .toHaveText(/Claude Code in an empty private folder to list models/);
+    const pressed = step(
+      asked,
+      M.TrustFolder(),
+      M.TrustChecked({
+        rootPath: '/repo',
+        trusted: true,
+        notice: '',
+        run: true,
+      })
+    );
     const bound = transition(
       pressed,
       M.Probed({ id: 'claude', version: pressed.workspaceVersion, probe })

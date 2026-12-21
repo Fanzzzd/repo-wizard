@@ -163,7 +163,7 @@ describe('Workspace', () => {
     expect(discovery.jobs).toHaveLength(0);
     expect(
       transition(discovery.model, M.ProbeAcp({ id: 'local' })).jobs[0]?.name
-    ).toBe('ProbeAcp');
+    ).toBe('CheckTrust');
   });
   it('opens the browser demo directly on a populated workspace', async () => {
     vi.stubGlobal('window', {

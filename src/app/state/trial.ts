@@ -443,8 +443,9 @@ export const trialId = () =>
 
 export function outcomeNote(r: TrialReceipt, sample: boolean) {
   if (r.verdict_id === 'stale') {
-    const paths = r.stale_paths.map(inertLine).join(', ');
-    return `The folder changed${paths ? ' (' + paths + ')' : ''}. Accept is disabled until you run again.`;
+    return isApplied(r)
+      ? 'The folder changed after Accept. Undo is disabled.'
+      : 'The folder changed. Accept is disabled until you run again.';
   }
   if (r.verdict_id === 'refused') {
     const reason = r.refused_reason || r.reason || r.verdict_sentence;
