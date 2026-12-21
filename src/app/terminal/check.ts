@@ -1,17 +1,18 @@
-import { Channel } from '@tauri-apps/api/core';
-import * as api from '../../services/tauriApi';
-import type { CheckEvent, CheckOutcome } from '../../types';
+import { inertSgr } from '../state/trial';
 
 /**
- * Output of the non-TTY check runner. Bytes are kept outside the model and
- * pass through untouched to a read-only terminal. The verdict never comes
- * from this text: it is the typed `CheckOutcome`.
+ * Output of the check of the run in progress, kept outside the model and
+ * shown in a read-only terminal. The engine strips everything except numeric
+ * colour codes before the text leaves it, and `inertSgr` repeats that here.
+ * The verdict never comes from this text: it is the engine's receipt. Once
+ * the run ends the Check tab shows the output the receipt recorded instead.
  */
 const MAX_BUFFER = 512 * 1024;
 type Listener = (bytes: Uint8Array | null) => void;
 
 let chunks: Uint8Array[] = [];
 let size = 0;
+let current = '';
 const listeners = new Set<Listener>();
 const encoder = new TextEncoder();
 
@@ -22,8 +23,9 @@ function push(bytes: Uint8Array) {
   while (size > MAX_BUFFER && chunks.length > 1) size -= chunks.shift()!.length;
   for (const listener of listeners) listener(bytes);
 }
+const terminal = (text: string) => inertSgr(text).replaceAll('\n', '\r\n');
 const line = (text: string) =>
-  push(encoder.encode('\x1b[2m' + text + '\x1b[0m\r\n'));
+  push(encoder.encode('\x1b[2m' + terminal(text) + '\x1b[0m\r\n'));
 
 /** Drops the kept output. Listeners get `null` and clear their screen. */
 export function clear() {
@@ -31,7 +33,8 @@ export function clear() {
   size = 0;
   for (const listener of listeners) listener(null);
 }
-export const hasOutput = () => size > 0;
+/** The run whose check is on screen. Output of any other run is dropped. */
+export const owner = () => current;
 
 /** Replays the kept output, then follows the live stream. */
 export function subscribe(listener: Listener) {
@@ -42,48 +45,21 @@ export function subscribe(listener: Listener) {
   };
 }
 
-export const seconds = (ms: number) =>
-  (ms / 1000).toFixed(ms < 10_000 ? 1 : 0) + ' s';
-
-/**
- * Runs one check with no TTY and stdin closed, the contract the harness uses,
- * so "passed" means the same thing in both places.
- */
-export async function runCheck(
-  runId: string,
-  rootPath: string,
-  command: string,
-  timeoutSecs: number | null = null
-): Promise<CheckOutcome> {
+/** Starts a fresh transcript for `run`, under the command that produces it. */
+export function begin(run: string, command: string) {
+  current = run;
   clear();
   line('$ ' + command);
-  const channel = new Channel<CheckEvent>();
-  channel.onmessage = event => {
-    if (event.type === 'output') push(Uint8Array.from(event.data));
-  };
-  try {
-    const outcome = await api.runCheck(
-      { runId, rootPath, command, timeoutSecs },
-      channel
-    );
-    push(encoder.encode('\r\n'));
-    line(
-      outcome.cancelled
-        ? 'stopped · no result'
-        : outcome.timedOut
-          ? 'timed out · no result'
-          : 'exit ' +
-            (outcome.exitCode ?? 'unknown') +
-            ' · ' +
-            seconds(outcome.elapsedMs)
-    );
-    return outcome;
-  } catch (error) {
-    line('the check could not run');
-    throw error;
-  } finally {
-    channel.onmessage = () => {};
-  }
 }
 
-export const cancelCheck = (runId: string) => api.cancelCheck(runId);
+/** Appends check output as the engine streams it. */
+export function write(run: string, text: string) {
+  if (run === current) push(encoder.encode(terminal(text)));
+}
+
+/** Closes the transcript with the exit code, when the check produced one. */
+export function end(run: string, exitCode: number | null) {
+  if (run !== current) return;
+  push(encoder.encode('\r\n'));
+  line(exitCode === null ? 'no exit code' : 'exit ' + exitCode);
+}

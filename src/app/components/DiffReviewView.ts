@@ -1,203 +1,99 @@
 import { fileIcon } from './FileIcon';
-import {
-  ArrowLeft,
-  Check,
-  CircleStop,
-  Undo2,
-  Columns2,
-  Info,
-  Ellipsis,
-  TriangleAlert,
-  Play,
-  SquareTerminal,
-} from 'lucide';
-import { isDemoPath } from '#lib/demo_sentinel';
+import { ArrowLeft, Columns2, Ellipsis, Info } from 'lucide';
+import { SAMPLE_RUN_ID } from '#lib/demo_sentinel';
 import { AttachMonacoDiff } from '#lib/monaco_mount';
 import { getLanguageForFilePath } from '#lib/language_service';
-import { M, type H, type AppModel } from '../types';
+import { Confirmation, M, type H, type AppModel } from '../types';
+import { sheetTone } from '../state/sheet';
 import {
-  checkBusy,
-  checkVerdict,
-  getOperationTargetPath,
-  lineCounts,
-  telemetry,
-  reviewCounts,
-  reviewCheckStatus,
-  reviewDelta,
-} from '../state/domain';
-import { sheetState } from '../state/sheet';
+  canAccept,
+  changedLine,
+  diffAction,
+  fileAcceptBlock,
+  fileKind,
+  fileStat,
+  inertLine,
+  isApplied,
+} from '../state/trial';
 import {
   ReviewNavigator,
   compactCode,
   deltaMark,
-  fileCountLabel,
   filesButton,
+  kindWords,
   railHidden,
 } from './ChangeNavigator';
-import { button, icon, popover } from './controls';
+import { button, popover } from './controls';
+
+const back = (h: H, label: string, variant: 'ghost' | 'brand') =>
+  button(h, label, M.SetView({ view: 'workspace' }), ArrowLeft, variant);
 
 /**
- * States a check exactly as it ran: the command, the typed exit code, and how
- * many files were applied. Green is reserved for exit code 0 on the current
- * applied set.
+ * The diff of the open result, one file at a time. The text is the engine's
+ * own copy of the change. The verdict line repeats the receipt's sentence.
  */
-function checkStatus(
-  h: H,
-  check: NonNullable<ReturnType<typeof reviewCheckStatus>>
-) {
-  const scope =
-    ' · ' + check.applied + ' of ' + fileCountLabel(check.total) + ' applied';
-  if (check.state === 'running')
-    return h.span
-      .class('rw-checks')
-      .attr('role', 'status')
-      .children('Running ' + check.command + '…');
-  if (check.state === 'unknown')
-    return h.span
-      .class('rw-checks')
-      .attr('data-state', 'unknown')
-      .children('Check ended without an exit code · ' + check.command);
-  const passed = check.state === 'passed';
-  if (check.stale)
-    return h.span
-      .class('rw-checks')
-      .attr('data-state', 'stale')
-      .children(
-        'Files changed since the check ' +
-          (passed ? 'passed' : 'failed') +
-          ' · Run it again'
-      );
-  const text =
-    checkVerdict(check.exitCode, check.applied) + ' · ' + check.command + scope;
-  // Nothing applied: the command ran on the unpatched files. That result is
-  // a baseline and never earns the green state.
-  if (!check.applied)
-    return h.span
-      .class('rw-checks')
-      .attrs({
-        'data-state': 'baseline',
-        title: 'No file was applied when this ran. Apply, then run it again.',
-      })
-      .children(text);
-  return h.span
-    .class('rw-verified')
-    .attr('data-state', passed ? 'verified' : 'failed')
-    .children(text);
-}
 export function DiffReviewView(h: H, m: AppModel) {
   const s = m.review,
-    change = s?.changes.find(c => c.id === s.activeId),
-    original = s && change ? new Map(s.originals).get(change.id) : undefined;
-  if (!s || !change || original === undefined)
-    return h.div.class('rw-empty').children('Preparing the diff…');
-  const op = change.operation,
-    path = getOperationTargetPath(op),
-    info = telemetry(op),
-    counts = reviewCounts(s),
-    delta = reviewDelta(s),
-    v = s.harnessVerification,
-    running = checkBusy(m),
-    check = reviewCheckStatus(s, running),
-    command = (m.verifyCmd ?? '').trim(),
-    state = sheetState(m);
-  const modified =
-    op.type === 'move' ? original : op.type === 'delete' ? '' : op.content;
-  const applied = change.status === 'applied',
-    identical = change.status === 'identical',
-    sample = isDemoPath(m.rootPath),
+    file = s?.files.find(f => f.path === s.activeId) ?? s?.files[0];
+  if (!s || !file)
+    return h.section
+      .key('review')
+      .class('rw-changes rw-review rw-review-empty')
+      .children(
+        h.div
+          .class('rw-empty')
+          .children(
+            h.p(
+              !s
+                ? 'No result is open.'
+                : s.receipt.operations.length
+                  ? 'The diff of this result could not be loaded. The result itself is unchanged.'
+                  : 'This result changed no files.'
+            ),
+            back(h, 'Back to task', 'brand').attr('data-primary', 'true')
+          )
+      );
+  const r = s.receipt,
+    sample = !!s.sample,
+    path = inertLine(file.path),
+    stat = fileStat(file),
+    kind = kindWords[fileKind(file)],
+    applied = isApplied(r),
+    accept = canAccept(r),
+    busy = m.reviewBusy || m.runs.length > 0,
+    oneFile = fileAcceptBlock(r),
+    // While the engine writes or a run is in flight nothing else can be sent.
+    wait = m.reviewBusy
+      ? 'The engine is working on this change.'
+      : busy
+        ? 'A run is in flight for this task.'
+        : undefined,
+    tone = sheetTone(m, 'Result'),
     hidden = railHidden(m),
     compact = compactCode(m);
-  const status = applied ? 'Written' : 'Change',
-    source = change.sourceModel;
-  const operation =
-    op.type === 'move'
-      ? 'Move → ' + op.toPath
-      : op.type === 'delete'
-        ? 'Deleted file'
-        : op.isNewFile
-          ? 'New file'
-          : op.type === 'rewrite'
-            ? 'Rewrite'
-            : 'Modify';
-  const warnings = [
-    ...(info?.warnings ?? []),
-    info?.strategy === 'fuzzy'
-      ? 'Fuzzy match'
-      : info?.strategy === 'indent_normalized'
-        ? 'Indentation adjusted'
-        : '',
-    info?.entropy?.suspiciousLines.length ? 'Unusual lines' : '',
-  ].filter(Boolean);
-  const busy = m.reviewBusy || running;
   const more = popover(h, m, 'actions', 'More actions', Ellipsis, () =>
     h.div(
-      button(
-        h,
-        'Apply remaining',
-        M.ApplyAllChanges(),
-        undefined,
-        'ghost',
-        busy || !(counts.pending + counts.error)
-      ),
-      button(
-        h,
-        'Revert applied files',
-        M.ResetAllChanges(),
-        undefined,
-        'ghost',
-        busy || !counts.applied
-      ),
-      button(
-        h,
-        counts.applied ? 'Done' : 'Discard…',
-        M.FinishReview(),
-        undefined,
-        'ghost',
-        busy
-      ),
+      !applied &&
+        button(
+          h,
+          'Discard…',
+          M.RequestConfirmation({ intent: Confirmation.Discard() }),
+          undefined,
+          'ghost',
+          busy
+        ).attr('title', wait),
       h.details
         .attr('open', '')
         .children(
           h.summary('Keyboard controls'),
           h.p(
             m.letterShortcutsEnabled
-              ? 'j / k · Next / previous file. a · Apply. r · Revert. d · Toggle diff layout. Esc · Back to task.'
+              ? 'j / k · Next / previous file. d · Toggle diff layout. Esc · Back to task. Writing to your folder always takes a button.'
               : 'Letter shortcuts are off in Settings. Esc · Back to task.'
           )
         )
     )
   );
-  // What the loop's own check said about the whole change, before any
-  // manual check. The sample only replays a recording, so it stays neutral.
-  const verdict = !v?.checked
-    ? h.span
-        .class('rw-checks')
-        .children(
-          sample
-            ? 'Checks run in the desktop app. Nothing ran here.'
-            : 'No check has run'
-        )
-    : v.stale
-      ? h.span
-          .class('rw-checks')
-          .attr('data-state', 'stale')
-          .children('Files changed since the check · Run it again')
-      : h.span
-          .class(sample ? 'rw-checks' : 'rw-verified')
-          .attr(
-            'data-state',
-            sample ? 'recorded' : v.verified ? 'verified' : 'failure-summary'
-          )
-          .children(
-            (sample ? 'Recorded: the change ' : 'The change ') +
-              (v.verified ? 'passed ' : 'failed ') +
-              v.verifyCmd,
-            sample
-              ? ' · Checks run in the desktop app. Nothing ran here.'
-              : counts.applied && counts.applied < s.changes.length
-                ? ' · The check covered the whole change. Current files may differ.'
-                : ''
-          );
   return h.section
     .key('review')
     .class('rw-changes rw-review')
@@ -205,39 +101,22 @@ export function DiffReviewView(h: H, m: AppModel) {
       h.div
         .class('rw-diff-head')
         .children(
-          button(
-            h,
-            'Back to task',
-            M.SetView({ view: 'workspace' }),
-            ArrowLeft,
-            'ghost'
-          ).attr('title', 'Esc'),
-          h.h1(
-            'Diff · ' +
-              fileCountLabel(s.changes.length) +
-              ' · +' +
-              delta.addedLines +
-              ' -' +
-              delta.removedLines
-          ),
+          back(h, 'Back to task', 'ghost').attr('title', 'Esc'),
+          h.h1('Diff · ' + changedLine(r, s.files).replace(/^Changed /, '')),
           h.span
             .class('rw-diff-goal truncate')
-            .attr('title', m.instructions)
-            .children(m.instructions)
+            .attr('title', inertLine(m.instructions))
+            .children(inertLine(m.instructions))
         ),
       !hidden && ReviewNavigator(h, m),
       h.div.class('rw-sheet').children(
         h.div
           .class('rw-path')
           .children(
-            (hidden || s.changes.length > 4) &&
-              filesButton(h, s.changes.length),
+            (hidden || s.files.length > 4) && filesButton(h, s.files.length),
             !compact && fileIcon(h, path),
             h.strong.class('truncate grow').attr('title', path).children(path),
-            h.span
-              .class('truncate')
-              .attr('title', operation)
-              .children(operation),
+            h.span.class('truncate').attr('title', kind).children(kind),
             !compact &&
               button(
                 h,
@@ -247,49 +126,23 @@ export function DiffReviewView(h: H, m: AppModel) {
               ),
             button(h, 'Details', M.SetDrawer({ drawer: 'file' }), Info)
           ),
-        m.reviewError &&
+        !!s.error &&
           h.div
             .class('rw-warning')
             .attr('role', 'alert')
-            .children(m.reviewError, button(h, 'Retry', M.FinishReview())),
-        s.error &&
-          s.errorChangeId === change.id &&
-          h.div.class('rw-warning').attr('role', 'alert').children(s.error),
-        !!warnings.length &&
-          h.div
-            .class('rw-warning')
-            .children(icon(h, TriangleAlert), warnings.join(' · ')),
-        v?.checked &&
-          !v.verified &&
-          h.details
-            .class('rw-verified rw-warning')
-            .attrs({ 'data-state': 'failed', open: '' })
-            .children(
-              h.summary(
-                'Check failed · ' +
-                  v.turns +
-                  (v.turns === 1 ? ' try' : ' tries') +
-                  ' · ' +
-                  v.verifyCmd
-              ),
-              h.pre
-                .class('rw-pre')
-                .children(v.compactOutput || 'The check printed nothing.')
-            ),
+            .children(inertLine(s.error)),
         h.div.class('rw-sources').children(
-          h.div.class('rw-source').children(h.strong('Your file')),
+          h.div
+            .class('rw-source')
+            .children(h.strong(applied ? 'Before Accept' : 'Your file')),
           h.div.class('rw-source').children(
             h.strong
               .class('truncate')
-              .attr('title', source)
-              .children(status, source ? ' · ' + source : ''),
-            deltaMark(
-              h,
-              info ??
-                (op.type === 'move'
-                  ? undefined
-                  : lineCounts(original, modified))
-            )
+              .children(applied ? 'In your folder now' : 'Change'),
+            deltaMark(h, {
+              addedLines: stat.added,
+              removedLines: stat.removed,
+            })
           )
         ),
         h.div
@@ -298,106 +151,71 @@ export function DiffReviewView(h: H, m: AppModel) {
           .onMount(
             AttachMonacoDiff({
               purpose: 'review',
-              documentKey: JSON.stringify([s.backupId, change.id]),
-              originalAriaLabel: 'Your file · ' + path,
+              documentKey: JSON.stringify([r.run_id, file.path]),
+              originalAriaLabel:
+                (applied ? 'Before Accept' : 'Your file') + ' · ' + path,
               modifiedAriaLabel:
-                status + (source ? ' · ' + source : '') + ' · ' + path,
-              original,
-              modified,
+                (applied ? 'In your folder now' : 'Change') + ' · ' + path,
+              original: file.before ?? '',
+              modified: file.after ?? '',
               language: getLanguageForFilePath(path) ?? 'plaintext',
               renderSideBySide: s.sideBySide && !compact,
               dark: m.dark,
             })
           )
       ),
-      h.footer
-        .class('rw-change-footer')
-        .children(
-          h.div.class('rw-rail-actions').children(more),
-          h.div
-            .class('rw-decision')
-            .children(
-              h.div
-                .class('rw-check-line')
-                .children(
-                  check ? checkStatus(h, check) : verdict,
-                  check &&
-                    !sample &&
-                    button(
-                      h,
-                      'Output',
-                      M.SetTerminalTab({ tab: 'check' }),
-                      SquareTerminal,
-                      'ghost'
-                    ).attr(
-                      'title',
-                      'Show the check output in the terminal panel'
-                    ),
-                  !sample &&
-                    (running
-                      ? button(h, 'Stop', M.StopCheck(), CircleStop, 'outline')
-                      : command
-                        ? button(
-                            h,
-                            check ? 'Run again' : 'Run check',
-                            M.RunReviewCheck(),
-                            Play,
-                            'outline',
-                            m.reviewBusy
-                          ).attr(
-                            'title',
-                            'Runs ' +
-                              command +
-                              ' against your files as they are now: ' +
-                              counts.applied +
-                              ' of ' +
-                              s.changes.length +
-                              ' applied.'
-                          )
-                        : button(
-                            h,
-                            'Open Terminal',
-                            M.ToggleTerminal(),
-                            SquareTerminal,
-                            'outline'
-                          ).attr(
-                            'title',
-                            'No check command is set. Run your own in the terminal.'
-                          ))
-                ),
-              (state === 'Unchecked' || state === 'CheckFailed') &&
-                button(
-                  h,
-                  sample ? 'Simulate accept' : 'Accept anyway',
-                  M.ApplyAllChanges(),
-                  undefined,
-                  'outline',
-                  busy
-                ).attr(
-                  'title',
-                  state === 'Unchecked'
-                    ? 'Writes every file. No check has run.'
-                    : 'Writes every file although the check failed.'
-                ),
-              button(
-                h,
-                identical
-                  ? 'Already matches'
-                  : applied
-                    ? sample
-                      ? 'Simulate revert file'
-                      : 'Revert file'
-                    : sample
-                      ? 'Simulate apply file'
-                      : 'Apply file',
-                applied
-                  ? M.RevertChange({ id: change.id })
-                  : M.ApplyChange({ id: change.id }),
-                applied ? Undo2 : Check,
-                'brand',
-                identical || busy
+      h.footer.class('rw-change-footer').children(
+        h.div.class('rw-rail-actions').children(more),
+        h.div.class('rw-decision').children(
+          h.div.class('rw-check-line').children(
+            h.span
+              .class(tone === 'success' ? 'rw-verified' : 'rw-checks')
+              .attr('data-state', tone)
+              .children(
+                (!sample
+                  ? ''
+                  : r.run_id === SAMPLE_RUN_ID
+                    ? 'Sample · recorded: '
+                    : 'Sample · example: ') + inertLine(r.verdict_sentence)
               )
-            )
+          ),
+          !oneFile &&
+            button(
+              h,
+              'Accept only this file',
+              M.AcceptFile({ path: file.path }),
+              undefined,
+              'outline',
+              busy
+            ).attr(
+              'title',
+              wait ??
+                'Writes this one file. The check never ran on a subset, so the result is recorded as not checked.'
+            ),
+          accept &&
+            !r.green &&
+            button(
+              h,
+              'Accept anyway',
+              M.AcceptTrial(),
+              undefined,
+              'outline',
+              busy
+            ).attr(
+              'title',
+              wait ?? 'Writes every file although nothing confirmed it.'
+            ),
+          diffAction(r).id === 'accept'
+            ? button(
+                h,
+                'Accept',
+                M.AcceptTrial(),
+                undefined,
+                'brand',
+                busy
+              ).attrs({ 'data-primary': 'true', title: wait })
+            : back(h, 'Back to result', 'brand').attr('data-primary', 'true')
         )
+      )
     );
 }

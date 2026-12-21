@@ -1,17 +1,8 @@
 import { isDemoPath } from '#lib/demo_sentinel';
-import type { HarnessRunResult } from '../../types';
-import {
-  M,
-  type AppMessage,
-  type AppModel,
-  type HarnessProgress,
-  type HarnessVerification,
-  type Run,
-} from '../types';
+import { M, type AppMessage, type AppModel, type Run } from '../types';
 import {
   agentConfig,
   allAgents,
-  checkBusy,
   closedLoop,
   defaultAgentId,
   isIdle,
@@ -19,63 +10,109 @@ import {
   idle,
   isNativeFastAgent,
   pickDefaultModelId,
-  reviewCounts,
+  unique,
 } from './domain';
 import * as acp from './acp';
 import * as cmd from './commands';
-import * as review from './review';
+import * as results from './results';
 import { nextRound, siblingWorktreeContention } from './threads';
 import type { Transition } from './AppStore';
+import {
+  canAccept,
+  isApplied,
+  sampleRefineReason,
+  toneOf,
+  trialId,
+} from './trial';
 
-const DEFAULT_MAX_TURNS = 2;
+const DEFAULT_MAX_TRIES = 2;
+const STOPPING = 'Stopping…';
 const verifyCommand = (m: AppModel) => (m.verifyCmd ?? '').trim();
 export const autoVerifyOn = (m: AppModel) => m.autoVerify ?? true;
-export const maxTurnsOf = (m: AppModel) => m.maxTurns ?? DEFAULT_MAX_TURNS;
-
-const COMPACT_LINES = 40,
-  COMPACT_CHARS = 2400;
-/** Keep the tail of the check log, where test runners print failures. */
-export function compactVerifyOutput(raw: string | null | undefined) {
-  const text = (raw ?? '').replace(/\x1b\[[0-9;]*m/g, '').trimEnd();
-  const tail = text.split('\n').slice(-COMPACT_LINES).join('\n');
-  return tail.length > COMPACT_CHARS ? '…' + tail.slice(-COMPACT_CHARS) : tail;
-}
-/**
- * The run's facts as the card states them. `checked` is true only when the
- * loop executed a check, so a run without a command stays unchecked.
- */
-function verification(
-  r: HarnessRunResult,
-  progress: HarnessProgress
-): HarnessVerification {
-  const checked = r.verifyOutput !== null && r.verifyOutput !== undefined;
-  return {
-    verified: checked && r.verified,
-    // The result wins over the command shown before the run.
-    verifyCmd: r.verifyCmd ?? '',
-    verifyMs: r.verifyMs,
-    turns: r.turns,
-    promptTokens: r.promptTokens,
-    skeletonTokensSaved: r.skeletonTokensSaved,
-    compactOutput:
-      checked && !r.verified
-        ? compactVerifyOutput(r.verifyOutput) ||
-          progress.diagnostic ||
-          r.error ||
-          ''
-        : '',
-    checked,
-    packed: progress.packed,
-    maxTurns: progress.maxTurns,
-  };
-}
-/** The frozen loop reports a reply without edits as a failed apply. */
-const NO_EDIT = /No edits parsed|No operations in proposal/;
+export const maxTurnsOf = (m: AppModel) => m.maxTurns ?? DEFAULT_MAX_TRIES;
+/** Permission prompts are on unless the user turned them off. */
+export const promptsOn = (m: AppModel) => m.promptPermissions ?? true;
 const firstLine = (text: string) =>
   text
     .split('\n')
     .map(line => line.trim())
     .find(Boolean) ?? '';
+
+/** The unaccepted result a typed follow-up would continue from. */
+const refineTarget = (m: AppModel) =>
+  m.review &&
+  !m.review.sample &&
+  canAccept(m.review.receipt) &&
+  (m.refine ?? '').trim()
+    ? m.review.receipt.run_id
+    : null;
+
+/** Starts the trial. Every guard has passed and the folder is trusted. */
+function start(t: Transition, refineOf: string | null) {
+  const m = t.model,
+    edit = closedLoop(m) || !!refineOf;
+  const probe = getProbe(m);
+  const label =
+    probe?.models.find(x => x.id === m.selectedModelId)?.name ||
+    probe?.agentName ||
+    'ACP';
+  const time = Date.now();
+  const run: Run = {
+    id: trialId(),
+    rootPath: m.rootPath,
+    target: 'single',
+    label,
+    config: agentConfig(m, m.selectedAgentId)!,
+    modelId: m.selectedModelId,
+    prompt: (refineOf ? (m.refine ?? '') : m.instructions).trim(),
+    mode: edit ? 'edit' : 'qa',
+    // A question changes nothing, so it has nothing to check.
+    verifyCmd: edit ? verifyCommand(m) : '',
+    setupCommand: edit ? (m.setupCommand ?? '').trim() : '',
+    autoVerify: edit && autoVerifyOn(m),
+    maxTries: edit ? maxTurnsOf(m) : 1,
+    promptPermissions: promptsOn(m),
+    refineOf,
+  };
+  if (!refineOf)
+    t.patch({
+      promptHistory: [
+        {
+          timestamp: time,
+          mode: m.composerMode,
+          format: m.editFormat,
+          id: String(time),
+          instructions: m.instructions,
+        },
+        ...m.promptHistory.filter(h => h.instructions !== m.instructions),
+      ].slice(0, m.promptHistoryLimit),
+      ...nextRound(m),
+    });
+  t.sound('cast');
+  t.patch({
+    runs: [run],
+    preparing: null,
+    trustPrompt: null,
+    harness: acp.trialIdle(),
+    view: 'workspace',
+    panel: 'compose',
+    modal: null,
+    reviewError: '',
+    singleLabel: label,
+    single: { ...idle, streamStatus: 'Preparing a private copy.' },
+  });
+}
+
+/**
+ * The first agent run in a folder waits for the trust notice. The engine
+ * keeps the record, so it is asked before anything starts.
+ */
+function begin(t: Transition, refineOf: string | null) {
+  const m = t.model;
+  if ((m.trusted ?? []).includes(m.rootPath)) return start(t, refineOf);
+  t.patch({ preparing: 'single', reviewError: '' });
+  t.issue(results.CheckTrust.make({ rootPath: m.rootPath, run: true }));
+}
 
 export function updateTurn(t: Transition, msg: AppMessage) {
   const { model: m, patch, send, issue, notice, sound } = t;
@@ -193,31 +230,61 @@ export function updateTurn(t: Transition, msg: AppMessage) {
       send(M.RunAcpSingle());
       break;
     case 'EditGoal':
-      // Back to the draft after a run that made no change or stopped.
-      if (busy || m.review) break;
+      if (busy) break;
+      if (m.review) {
+        // Back to the draft: the result is closed and the goal stays. An
+        // applied change is settled with Done or Undo instead.
+        if (!isApplied(m.review.receipt)) send(M.DiscardTrial());
+        break;
+      }
       patch({
         harness: null,
         single: idle,
         reviewError: '',
+        trustPrompt: null,
       });
       break;
     case 'RunAgain': {
       if (busy) return fail('A run is already in progress.');
       const session = m.review;
       if (!session) {
-        patch({ harness: null, single: idle });
+        patch({ harness: null, single: idle, reviewError: '' });
         send(M.RunAcpSingle());
         break;
       }
-      // A staged change is replaced, never stacked. Written files stay: the
-      // user settles those with Undo or Done first.
-      if (reviewCounts(session).applied)
+      // A result is replaced, never stacked. Written files stay: the user
+      // settles those with Undo or Done first.
+      if (isApplied(session.receipt))
         return fail('Undo or finish the applied change first.');
-      if (checkBusy(m)) return fail('Wait for the check to finish.');
-      if (isDemoPath(rootPath))
-        return fail('Sample: recorded result. Nothing ran here.');
-      patch({ reviewBusy: true, reviewError: '', rerunAfterDiscard: true });
-      issue(review.FinishReview.make({ backupId: session.backupId }));
+      if (session.sample) {
+        patch({ review: null, harness: null, single: idle });
+        send(M.RunAcpSingle());
+        break;
+      }
+      patch({ reviewBusy: true, reviewError: '' });
+      issue(
+        results.Dismiss.make({
+          owner: m.activeThreadId ?? '',
+          rootPath,
+          trialId: session.receipt.run_id,
+          applied: false,
+          rerun: true,
+        })
+      );
+      break;
+    }
+    case 'RefineTrial': {
+      const session = m.review;
+      if (!session || busy) break;
+      if (session.sample) return fail(sampleRefineReason);
+      if (!canAccept(session.receipt))
+        return fail('Only a change that is not yet accepted can be refined.');
+      if (!(m.refine ?? '').trim()) return fail('Write a follow-up first.');
+      if (siblingWorktreeContention(m, rootPath))
+        return fail('Another task is working in this folder.');
+      if (!agentConfig(m, m.selectedAgentId) || !getProbe(m)?.ok)
+        return send(M.OpenModal({ modal: 'acp' }));
+      begin(t, session.receipt.run_id);
       break;
     }
     case 'RunAcpSingle':
@@ -243,37 +310,27 @@ export function updateTurn(t: Transition, msg: AppMessage) {
       }
       if (busy) return fail('A run is already in progress.');
       if (m.loading) return fail('The repository is loading.');
-      const loop = live && closedLoop(m);
       if (!rootPath) return send(M.OpenFolder());
-      if (live && (m.reviewBusy || m.review)) {
+      if (live && m.review) {
         patch({ view: 'workspace' });
         return fail('Accept or discard the current change first.');
       }
       if (live && siblingWorktreeContention(m, rootPath))
         return fail('Another task is working in this folder.');
-      if (live && checkBusy(m)) return fail('Wait for the check to finish.');
       if (live && !m.instructions.trim()) {
         patch({ view: 'workspace', panel: 'compose' });
         return fail('Write a goal first.');
       }
-      // The closed loop packs its own context, so selection state is irrelevant.
-      if (!loop && (m.contextPending || m.contextBusy))
-        return fail('Wait for the file selection to finish loading.');
-      if (live && (!agentConfig(m, m.selectedAgentId) || !getProbe(m)?.ok))
-        return send(M.OpenModal({ modal: 'acp' }));
-      if (live)
-        patch({
-          pendingVerification: null,
-          harness: null,
-          single: idle,
-          reviewError: '',
-          ...nextRound(m),
-        });
-      if (loop) {
-        patch({ preparing: 'harness' });
-        issue(cmd.RunHarness.make({ prompt: m.instructions }));
+      if (live) {
+        if (!agentConfig(m, m.selectedAgentId) || !getProbe(m)?.ok)
+          return send(M.OpenModal({ modal: 'acp' }));
+        patch({ harness: null, single: idle, reviewError: '' });
+        begin(t, null);
         break;
       }
+      // Copy and Preview build the legacy prompt from the selected files.
+      if (m.contextPending || m.contextBusy)
+        return fail('Wait for the file selection to finish loading.');
       const input = {
         rootPath,
         fileTree: m.fileTree,
@@ -286,18 +343,10 @@ export function updateTurn(t: Transition, msg: AppMessage) {
         metaPrompts: m.metaPrompts,
         enabledMetaPromptIds: m.enabledMetaPromptIds,
       };
-      const action = live
-        ? 'single'
-        : msg._tag === 'CopyPrompt'
-          ? 'copy'
-          : 'preview';
+      const action = msg._tag === 'CopyPrompt' ? 'copy' : 'preview';
       patch({ preparing: action });
       issue(
-        {
-          single: cmd.RunAcpSingle,
-          copy: cmd.CopyPrompt,
-          preview: cmd.PreviewPrompt,
-        }[action].make({ input })
+        (action === 'copy' ? cmd.CopyPrompt : cmd.PreviewPrompt).make({ input })
       );
       break;
     }
@@ -309,7 +358,7 @@ export function updateTurn(t: Transition, msg: AppMessage) {
         patch({ preview: msg.prompt, modal: 'preview' });
         break;
       }
-      if (m.instructions.trim())
+      if (msg.action === 'copy') {
         patch({
           promptHistory: [
             {
@@ -322,172 +371,190 @@ export function updateTurn(t: Transition, msg: AppMessage) {
             ...m.promptHistory.filter(h => h.instructions !== m.instructions),
           ].slice(0, m.promptHistoryLimit),
         });
-      if (msg.action === 'copy') return send(M.CopyText({ text: msg.prompt }));
-      if (siblingWorktreeContention(m, rootPath))
-        return fail('Another task is working in this folder.');
-      sound('cast');
-      const loop = msg.action === 'harness';
-      const label =
-        getProbe(m)?.models.find(x => x.id === m.selectedModelId)?.name ||
-        getProbe(m)?.agentName ||
-        'ACP';
-      const run: Run = {
-        id: 'rw-' + msg.time + '-' + serial + '-single',
-        rootPath,
-        target: 'single',
-        label,
-        config: agentConfig(m, m.selectedAgentId)!,
-        modelId: m.selectedModelId,
-        prompt: msg.prompt,
-        mode: loop ? 'edit' : m.composerMode,
-        ...(loop
-          ? {
-              harness: {
-                verifyCmd: verifyCommand(m),
-                autoVerify: autoVerifyOn(m),
-                maxTurns: maxTurnsOf(m),
-                settings: {
-                  respectGitignore: m.respectGitignore,
-                  customIgnorePatterns: m.customIgnorePatterns,
-                },
-              },
-            }
-          : {}),
-      };
+        send(M.CopyText({ text: msg.prompt }));
+      }
+      break;
+    }
+    case 'TrustChecked': {
+      const known = m.trusted ?? [];
       patch({
-        runs: [run],
-        harness: loop ? acp.harnessIdle(maxTurnsOf(m)) : null,
-        pendingVerification: null,
-        view: 'workspace',
-        panel: 'compose',
-        modal: null,
-        singleLabel: label,
-        single: { ...idle, streamStatus: 'Connecting…' },
+        trusted: msg.trusted
+          ? unique([...known, msg.rootPath])
+          : known.filter(path => path !== msg.rootPath),
+        ...(msg.notice ? { trustNotice: msg.notice } : {}),
+      });
+      if (!msg.run || msg.rootPath !== rootPath || m.preparing !== 'single')
+        break;
+      patch({ preparing: null });
+      // No agent starts until the engine holds the acknowledgment.
+      if (msg.trusted) start(t, refineTarget(t.model));
+      else patch({ trustPrompt: rootPath });
+      break;
+    }
+    case 'TrustFolder':
+      if (busy || m.trustPrompt !== rootPath) break;
+      patch({ preparing: 'single' });
+      issue(results.AcknowledgeTrust.make({ rootPath }));
+      break;
+    case 'DeclineTrust':
+      if (!busy) patch({ trustPrompt: null });
+      break;
+    case 'AcpChunk': {
+      if (!runs.some(r => r.id === msg.id)) break;
+      // Stop was pressed: the status says so until the engine answers.
+      patch({
+        single:
+          m.single.streamStatus === STOPPING
+            ? { ...msg.frame, streamStatus: STOPPING }
+            : msg.frame,
       });
       break;
     }
-    case 'AcpChunk':
-    case 'AcpDone':
     case 'CancelAcpRun': {
       const run = runs.find(r => r.id === msg.id);
       if (!run) break;
-      const cancel = msg._tag === 'CancelAcpRun',
-        done = msg._tag !== 'AcpChunk';
-      if (cancel) issue(acp.CancelAcpRun.make({ id: run.id }));
-      if (cancel) patch({ pendingVerification: null });
-      if (cancel && run.harness && m.harness)
-        patch({ harness: { ...m.harness, stage: 'canceled' } });
-      if (done) patch({ runs: runs.filter(r => r.id !== run.id) });
-      patch({
-        single: cancel ? { ...idle, streamStatus: 'Canceled' } : msg.frame,
-      });
-      if (msg._tag === 'AcpDone') {
-        if (msg.error) {
-          // A stopped question shows the same Failed card as a stopped edit.
-          patch({
-            harness: {
-              ...acp.harnessIdle(1),
-              stage: 'failed',
-              diagnostic: msg.error,
-            },
-          });
-          return notice(firstLine(msg.error), 'error');
-        }
-        if (run.mode === 'edit') send(M.ReviewAgentResponse());
-        else notice('Answer ready');
+      if (isDemoPath(run.rootPath)) {
+        // The sample shows a frozen frame. Stop closes it.
+        patch({ runs: [], harness: null, single: idle });
+        return notice('Sample: the frame is closed. Nothing ran here.', 'info');
       }
+      // The run stays on screen until the engine answers with its receipt.
+      for (const asked of m.harness?.permissions ?? [])
+        issue(
+          acp.AnswerPermission.make({
+            requestId: asked.requestId,
+            allow: false,
+          })
+        );
+      issue(acp.CancelAcpRun.make({ id: run.id }));
+      patch({
+        single: { ...m.single, streamStatus: STOPPING },
+        ...(m.harness ? { harness: { ...m.harness, permissions: [] } } : {}),
+      });
+      break;
+    }
+    case 'TrialProgressed':
+      if (runs.some(r => r.id === msg.id))
+        patch({
+          harness: {
+            ...msg.progress,
+            // The model owns the queue: answered prompts must not come back.
+            permissions: m.harness?.permissions ?? [],
+          },
+        });
+      break;
+    case 'PermissionAsked': {
+      if (!runs.some(r => r.id === msg.id)) break;
+      const progress = m.harness ?? acp.trialIdle();
+      patch({
+        harness: {
+          ...progress,
+          permissions: [
+            ...progress.permissions,
+            { requestId: msg.requestId, title: msg.title },
+          ],
+        },
+      });
+      notice('The agent is asking for permission.', 'info');
+      break;
+    }
+    case 'AnswerPermission': {
+      const asked = m.harness?.permissions[0];
+      if (!asked || !m.harness) break;
+      issue(
+        acp.AnswerPermission.make({
+          requestId: asked.requestId,
+          allow: msg.allow,
+        })
+      );
+      patch({
+        harness: {
+          ...m.harness,
+          permissions: m.harness.permissions.slice(1),
+        },
+      });
+      break;
+    }
+    case 'TrialDone': {
+      const run = runs.find(r => r.id === msg.id);
+      if (!run) break;
+      const prior = m.review,
+        receipt = msg.receipt;
+      patch({
+        runs: runs.filter(x => x.id !== run.id),
+        single: msg.frame,
+        harness: null,
+      });
+      if (!receipt) {
+        // The engine could not start or finish. Its sentence says why.
+        const error = msg.error || 'The run failed.';
+        if (prior) {
+          patch({ review: { ...prior, error } });
+          send(M.RecheckTrial());
+        } else patch({ reviewError: error });
+        return notice(firstLine(error), 'error');
+      }
+      if (prior && run.refineOf && receipt.verdict_id === 'run_stopped') {
+        // A stopped follow-up changes nothing: the earlier result stands.
+        issue(
+          results.Forget.make({
+            rootPath: run.rootPath,
+            trialId: receipt.run_id,
+          })
+        );
+        patch({
+          review: {
+            ...prior,
+            error:
+              receipt.verdict_sentence + ' The earlier result is unchanged.',
+          },
+        });
+        return fail('Refine stopped. The earlier result is unchanged.');
+      }
+      if (prior && run.refineOf)
+        issue(
+          results.Forget.make({
+            rootPath: run.rootPath,
+            trialId: prior.receipt.run_id,
+          })
+        );
+      patch({
+        review: results.freshReview(
+          receipt,
+          msg.files,
+          msg.frame.rawMarkdown.trim()
+        ),
+        refine: '',
+        reviewError: '',
+        view: 'workspace',
+        modal: null,
+        drawer: null,
+      });
+      const tone = toneOf(receipt);
+      notice(
+        receipt.verdict_sentence,
+        tone === 'good' ? 'success' : tone === 'bad' ? 'error' : 'warning'
+      );
+      if (receipt.green) sound('victory');
       break;
     }
     case 'SetVerifyCmd':
       if (!busy) patch({ verifyCmd: msg.value });
       break;
     case 'ResetVerifyCmd':
-      // Back to what detection finds for this folder.
+      // Back to what the engine detects for this folder.
       if (busy || !rootPath || isDemoPath(rootPath)) break;
-      patch({ verifyCmd: '', workspaceVersion: serial });
-      issue(cmd.DetectVerify.make({ rootPath, version: serial }));
+      patch({ verifyCmd: '' });
+      issue(cmd.DetectCheck.make({ rootPath }));
       break;
     case 'ToggleAutoVerify':
       if (!busy) patch({ autoVerify: !autoVerifyOn(m) });
       break;
     case 'SetMaxTurns':
-      if (!busy) patch({ maxTurns: msg.value === 1 ? 1 : DEFAULT_MAX_TURNS });
+      if (!busy) patch({ maxTurns: msg.value === 1 ? 1 : DEFAULT_MAX_TRIES });
       break;
-    case 'HarnessProgressed':
-      if (runs.some(r => r.id === msg.id && r.harness))
-        patch({ harness: msg.progress });
+    case 'TogglePermissionPrompts':
+      if (!busy) patch({ promptPermissions: !promptsOn(m) });
       break;
-    case 'HarnessDone': {
-      const run = runs.find(r => r.id === msg.id && r.harness);
-      if (!run) break;
-      const r = msg.result,
-        progress = m.harness ?? acp.harnessIdle(run.harness!.maxTurns);
-      patch({ runs: runs.filter(x => x.id !== run.id), single: msg.frame });
-      // A failed run is restored natively. Only a change that can be staged
-      // survives: operations, or a finished reply that still needs parsing.
-      const candidate =
-        !!r &&
-        (r.operations.length > 0 || (r.success && !!r.finalMarkdown.trim()));
-      if (!r || !candidate) {
-        const error = msg.error || r?.error || '';
-        const empty = !!r && (!error || NO_EDIT.test(error));
-        patch({
-          harness: {
-            ...progress,
-            stage: empty ? 'empty' : 'failed',
-            diagnostic: empty ? '' : error || 'The run failed.',
-          },
-          pendingVerification: null,
-        });
-        return empty
-          ? notice('No change was made.', 'info')
-          : notice(firstLine(error) || 'The run failed.', 'error');
-      }
-      const summary = verification(r, progress);
-      patch({
-        harness: {
-          ...progress,
-          stage: 'done',
-          turn: r.turns,
-          verified: summary.verified,
-          command: summary.verifyCmd,
-        },
-        pendingVerification: summary,
-      });
-      // Another task took the folder during the run. The change cannot be
-      // staged there, so the run is reported as stopped, never as ready.
-      if (
-        siblingWorktreeContention(t.model, run.rootPath, t.model.activeThreadId)
-      ) {
-        patch({
-          harness: {
-            ...progress,
-            stage: 'failed',
-            diagnostic:
-              'Another task is working in this folder. The change was not kept.',
-          },
-          pendingVerification: null,
-        });
-        return fail('Another task is working in this folder.');
-      }
-      patch({ reviewBusy: true });
-      if (summary.verified) sound('victory');
-      issue(
-        r.operations.length
-          ? review.StartReviewFromOps.make({
-              rootPath: run.rootPath,
-              items: r.operations.map(operation => ({
-                operation,
-                sourceModel: run.label,
-              })),
-            })
-          : review.StartReviewFromMarkdown.make({
-              rootPath: run.rootPath,
-              markdown: r.finalMarkdown,
-              sourceModel: run.label,
-            })
-      );
-      break;
-    }
   }
 }

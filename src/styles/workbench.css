@@ -1,7 +1,6 @@
 .rw-top .rw-files-toggle,
 .rw-thread-heading,
-.rw-thread-meta,
-.rw-branch {
+.rw-thread-meta {
   display: flex;
   align-items: center;
   min-width: 0;
@@ -45,8 +44,18 @@
   background: var(--background);
   border-right: 1px solid var(--border);
 }
+/* Each rail keeps the half of its resize lane that lies inside it free of rows. */
+.rw-threads {
+  padding-right: 6px;
+}
+.rw-explorer {
+  padding-left: 12px;
+}
 .rw-explorer > .rw-splitter {
   inset: 0 auto 0 -4px;
+}
+.rw-files-drawer :is(.rw-threads, .rw-explorer) {
+  padding-inline: 0;
 }
 .rw-files-drawer :is(.rw-threads, .rw-explorer) {
   width: 100%;
@@ -76,10 +85,10 @@
    controls take the icon-button box. */
 .rw-threads .rw-side-head > button,
 .rw-threads .rw-side-head > div > .rw-menu-trigger {
-  width: 26px;
-  min-width: 26px;
-  height: 26px;
-  min-height: 26px;
+  width: max(26px, var(--control-floor));
+  min-width: max(26px, var(--control-floor));
+  height: max(26px, var(--control-floor));
+  min-height: max(26px, var(--control-floor));
   margin: 0;
   padding: 0;
   justify-content: center;
@@ -340,15 +349,7 @@
 .rw-thread-options button {
   justify-content: start;
 }
-.rw-branch {
-  font: 400 11px/18px var(--font-mono);
-  gap: 3px;
-  color: var(--text-secondary);
-  white-space: nowrap;
-}
-.rw-branch svg {
-  flex: none;
-}
+
 .rw-round {
   flex: none;
   border-radius: 5px;
@@ -404,9 +405,7 @@
   border-bottom: 1px solid var(--border);
   background: var(--background);
 }
-.rw-changes > .rw-change-nav :is(h2, .rw-batch, .rw-filename small) {
-  display: none;
-}
+
 .rw-changes .rw-change-list {
   display: flex;
   align-items: center;
@@ -441,7 +440,7 @@
   flex: 1;
 }
 .rw-changes .rw-change-footer .rw-rail-actions {
-  padding-inline: 8px;
+  padding-inline: 12px 8px;
 }
 .rw-changes .rw-change-footer .rw-decision {
   flex: 1;
@@ -544,13 +543,6 @@
   .rw-thread-heading small {
     display: none;
   }
-}
-.rw-threads > .rw-splitter {
-  right: 0;
-}
-.rw-threads > .rw-splitter:after {
-  inset: 0 0 0 auto;
-  width: 2px;
 }
 .rw-files-drawer .rw-side-head {
   height: 42px;
@@ -661,43 +653,7 @@ body:has(.rw-dialog) [data-side='bottom'][class*='group/toasts'] {
 .rw-source .rw-delta {
   margin-right: 2px;
 }
-.rw-neighbors-head {
-  display: flex;
-  align-items: center;
-  min-height: 26px;
-  font-size: 12px;
-  color: var(--text-secondary);
-}
-.rw-neighbors-head button {
-  --control-size: 24px;
-  font-size: 12px;
-  color: var(--brand);
-}
-.rw-neighbors .rw-line button:not(.rw-file) {
-  flex: none;
-  --control-size: 24px;
-  gap: 4px;
-  padding-inline: 6px;
-  font-size: 12px;
-  color: var(--text-secondary);
-}
-.rw-option.rw-tool {
-  align-items: start;
-  padding: 8px;
-}
-.rw-tool > svg {
-  margin-top: 2px;
-  color: var(--brand);
-}
-.rw-tool strong {
-  font-size: 13px;
-  font-weight: 550;
-}
-.rw-tool small {
-  font-size: 12px;
-  line-height: 17px;
-  color: var(--text-secondary);
-}
+
 .rw-meta-kind {
   flex: none;
   font-size: 11px;

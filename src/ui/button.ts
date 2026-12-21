@@ -6,7 +6,7 @@ import {
 import { cn } from '#lib/cn';
 
 const base =
-  'inline-flex h-[var(--control-size)] min-h-[var(--control-size)] shrink-0 items-center justify-center gap-2 rounded-md border border-transparent px-3 ' +
+  'inline-flex h-[max(var(--control-size),var(--control-floor))] min-h-[max(var(--control-size),var(--control-floor))] shrink-0 items-center justify-center gap-2 rounded-md border border-transparent px-3 ' +
   'text-sm leading-5 font-semibold whitespace-nowrap no-underline select-none ' +
   'transition-colors duration-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring ' +
   'data-[disabled]:cursor-not-allowed data-[disabled]:bg-muted data-[disabled]:text-disabled [&_svg]:size-4 [&_svg]:shrink-0 ' +
@@ -31,8 +31,8 @@ const sizes = {
   default: '',
   sm: 'px-2',
   lg: 'h-11 px-5',
-  icon: 'w-[var(--control-size)] px-0',
-  'icon-sm': 'w-[var(--control-size)] px-0',
+  icon: 'w-[max(var(--control-size),var(--control-floor))] px-0',
+  'icon-sm': 'w-[max(var(--control-size),var(--control-floor))] px-0',
 } as const;
 
 export type ButtonVariant = keyof typeof variants;

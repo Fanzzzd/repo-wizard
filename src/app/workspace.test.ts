@@ -1,12 +1,7 @@
 import { readFileSync, existsSync } from 'node:fs';
 import { Effect, Schema } from 'effect';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import {
-  DEMO_ROOT,
-  DEMO_FILES,
-  SAMPLE_TASKS,
-  sampleResponse,
-} from '#lib/demo_workspace';
+import { DEMO_ROOT, DEMO_FILES, SAMPLE_TASKS } from '#lib/demo_workspace';
 import { paletteItems } from './components/CommandPalette';
 import { iconName } from './components/FileIcon';
 import { projectData, transition } from './state/AppStore';
@@ -48,7 +43,7 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 describe('Workspace', () => {
-  it('keeps all 52 desktop commands in sync with their IPC calls', () => {
+  it('invokes only registered desktop commands, and reaches the folder through the trial engine alone', () => {
     const handlers = readFileSync('src-tauri/src/lib.rs', 'utf8');
     const registered = Array.from(
       handlers.matchAll(/commands::(\w+)/g),
@@ -74,9 +69,41 @@ describe('Workspace', () => {
         )
       )
     );
-    expect(registered).toHaveLength(52);
     expect(declared.sort()).toEqual(registered);
-    expect([...invoked].sort()).toEqual(registered);
+    expect([...invoked].filter(name => !registered.includes(name))).toEqual([]);
+    for (const name of [
+      'detect_trial_check',
+      'get_folder_trust',
+      'acknowledge_folder_trust',
+      'trial_trust_notice',
+      'run_trial',
+      'refine_trial',
+      'cancel_trial',
+      'answer_trial_permission',
+      'accept_trial',
+      'undo_trial',
+      'finish_trial',
+      'discard_trial',
+      'reclaim_trial_state',
+      'get_trial',
+      'trial_files',
+    ])
+      expect(invoked, name).toContain(name);
+    // The app writes to the folder through Accept and Undo, nothing else.
+    for (const name of [
+      'run_acp_prompt',
+      'cancel_acp_run',
+      'write_file_content',
+      'create_file_exclusive',
+      'delete_file',
+      'delete_file_if_matches',
+      'move_file',
+      'backup_files',
+      'revert_file_from_backup',
+      'parse_changes_from_markdown',
+      'detect_verify_command',
+    ])
+      expect(invoked, name).not.toContain(name);
   });
 
   it('passes worktree paths, optional bases and explicit force choices through IPC', async () => {
@@ -243,35 +270,14 @@ describe('Workspace', () => {
       '```';
     const draft = next(m, M.SetField({ field: 'legacy', value: reply }));
     const back = next(
-      next(draft, M.SetView({ view: 'constellation' })),
+      next(draft, M.SetView({ view: 'review' })),
       M.SetView({ view: 'workspace' })
     );
     expect(back.activeFilePath).toBe(m.activeFilePath);
     expect(back.legacy).toBe(draft.legacy);
-    const ipc = vi.spyOn(api, 'parseChangesFromMarkdown');
-    const { model } = await complete(
-      back,
-      M.StartReviewFromMarkdown({
-        markdown: back.legacy,
-        sourceModel: 'Clipboard',
-      })
-    );
-    expect(model.review).toMatchObject({
-      backupId: 'demo-backup',
-      origin: 'task',
-    });
-    expect(model.review?.changes).toHaveLength(1);
-    expect(model.review?.harnessVerification ?? null).toBeNull();
-    expect(ipc).not.toHaveBeenCalled();
+    // A pasted reply is never parsed or written: no message turns it into a change.
+    expect(back.review).toBeNull();
   });
-  it.each(['../src/cart.js', 'missing.js', '/src/cart.js', '__proto__'])(
-    'rejects an unknown sample path %s',
-    path => {
-      expect(() =>
-        sampleResponse('REWRITE ' + path + '\n```js\ntext\n```', 'Clipboard')
-      ).toThrow();
-    }
-  );
   it('runs the closed loop for an edit, with or without the check', () => {
     const agent = {
       id: 'one',
@@ -301,23 +307,34 @@ describe('Workspace', () => {
     expect(paletteItems(m).map(i => i.action._tag)).not.toContain(
       'PreviewPrompt'
     );
-    expect(transition(m, M.RunAcpSingle()).jobs[0].name).toBe('RunHarness');
-    // Turning the check off drops the check. The loop itself always runs.
-    const unchecked = next(m, M.ToggleAutoVerify());
+    // The first run in a folder asks the engine for its trust record.
+    expect(transition(m, M.RunAcpSingle()).jobs.map(j => j.name)).toEqual([
+      'CheckTrust',
+    ]);
+    const trusted = { ...m, trusted: ['/repo'] };
+    const started = next(trusted, M.RunAcpSingle());
+    expect(started.runs).toMatchObject([
+      { mode: 'edit', verifyCmd: 'pnpm test', autoVerify: true, maxTries: 2 },
+    ]);
+    // Turning the check off drops the check. The trial itself always runs.
+    const unchecked = next(trusted, M.ToggleAutoVerify());
     expect(closedLoop(unchecked)).toBe(true);
     expect(taskAction(unchecked).label).toBe('Run');
-    expect(transition(unchecked, M.RunAcpSingle()).jobs[0].name).toBe(
-      'RunHarness'
-    );
+    expect(next(unchecked, M.RunAcpSingle()).runs).toMatchObject([
+      { mode: 'edit', autoVerify: false },
+    ]);
     // An edit needs no picked files: the harness reads the repo itself.
     const bare = { ...m, selectedFilePaths: [], context: [] };
     expect(canRunTask(bare)).toBe(true);
     const ask = next(m, M.SetTaskMode({ mode: 'ask' }));
     expect(closedLoop(ask)).toBe(false);
     expect(taskAction(ask).label).toBe('Ask');
-    expect(transition(ask, M.RunAcpSingle()).jobs[0].name).not.toBe(
-      'RunHarness'
-    );
+    // A question runs in a trial copy too, with nothing to check.
+    expect(
+      next({ ...ask, trusted: ['/repo'] }, M.RunAcpSingle()).runs
+    ).toMatchObject([
+      { mode: 'qa', verifyCmd: '', autoVerify: false, maxTries: 1 },
+    ]);
   });
   it('merges disk matches with instant file results without duplicates or stale navigation', async () => {
     const m = next(
@@ -359,16 +376,7 @@ describe('Workspace', () => {
       sample(),
       { ...desktop, reviewBusy: true },
       { ...desktop, loading: true },
-      {
-        ...desktop,
-        checkRun: {
-          runId: 'check-1',
-          rootPath: '/repo',
-          command: 'pnpm test',
-          kind: 'review' as const,
-          owner: 'thread-1',
-        },
-      },
+      { ...desktop, preparing: 'single' as const },
     ]) {
       expect(transition(m, M.CloseWindow()).jobs).toHaveLength(0);
     }
@@ -414,10 +422,6 @@ describe('Workspace', () => {
       M.SetField({ field: 'legacy', value: 'reply' }),
       M.CopyPrompt(),
       M.CopyText({ text: 'hidden' }),
-      M.StartReviewFromMarkdown({
-        markdown: 'reply',
-        sourceModel: 'Clipboard',
-      }),
     ]) {
       const { model, jobs } = transition(m, event);
       expect(model).toMatchObject({

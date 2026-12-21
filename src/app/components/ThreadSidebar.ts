@@ -38,15 +38,6 @@ import {
 import { icon, iconButton, input } from './controls';
 import { splitter } from './Splitter';
 
-export const branchBadge = (h: H, branch: string) =>
-  h.span
-    .class('rw-branch')
-    .attr('title', branch)
-    .children(
-      icon(h, GitBranch, 12),
-      h.span.class('truncate').children(branch)
-    );
-
 export function threadActions(s: ThreadSession) {
   const { id, pinned, settled, archived } = s;
   return [
@@ -269,7 +260,9 @@ export function ThreadSidebar(h: H, m: AppModel) {
             .class('truncate grow')
             .attr(
               'title',
-              sample ? SAMPLE_NAME + ' · Sample · recorded' : projectPath(m)
+              sample
+                ? SAMPLE_NAME + ' · Sample · nothing runs here'
+                : projectPath(m)
             )
             .children(sample ? SAMPLE_NAME : basename(projectPath(m))),
           filterMenu(h, m, lists),

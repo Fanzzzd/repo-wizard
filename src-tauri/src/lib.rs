@@ -116,6 +116,8 @@ pub fn run() {
             commands::answer_trial_permission,
             commands::accept_trial,
             commands::undo_trial,
+            commands::finish_trial,
+            commands::discard_trial,
             commands::reclaim_trial_state,
             commands::get_trial,
             commands::trial_files,

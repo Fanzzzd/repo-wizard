@@ -18,7 +18,7 @@ export function Launchpad(h: H, m: AppModel) {
         h.h1('Repo Wizard'),
         h.p.class('rw-start-kind').children('A new kind of coding harness.'),
         h.p(
-          'Describe the change. It reads your code, makes the edit and runs your check. You accept or undo.'
+          'Your agent works in a private copy of your folder. Your check runs in a second, fresh copy. Your folder changes only when you accept, and the verdict comes only from what the check did.'
         ),
         h.div
           .class('rw-actions')
@@ -106,38 +106,22 @@ export function Launchpad(h: H, m: AppModel) {
         .attr('aria-label', 'How a task runs')
         .children(
           h.li(
-            h.strong('Read'),
-            h.span('The harness picks the files your goal needs.')
+            h.strong('Copy'),
+            h.span('The harness makes a private copy of your folder.')
           ),
-          h.li(h.strong('Edit'), h.span('Your agent writes the change.')),
+          h.li(
+            h.strong('Agent'),
+            h.span('Your agent edits that copy with its own tools.')
+          ),
           h.li(
             h.strong('Check'),
-            h.span('Your own test or build command runs on this machine.')
+            h.span('Your test or build command runs in a second, fresh copy.')
           ),
           h.li(
             h.strong('Result'),
-            h.span('You accept or undo. The diff is one key away.')
+            h.span('You accept or discard. Accept can be undone.')
           )
         )
     )
   );
 }
-export const EmptyWorkspace = (h: H, m: AppModel, label: string) =>
-  h.div
-    .class('rw-empty')
-    .children(
-      h.h2(label),
-      h.p(
-        m.loading || m.graphLoading
-          ? 'Loading files…'
-          : m.graphError || 'No files to show.'
-      ),
-      button(
-        h,
-        'Retry',
-        M.LoadConstellation(),
-        undefined,
-        'outline',
-        m.loading || m.graphLoading
-      )
-    );

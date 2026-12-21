@@ -1,13 +1,20 @@
 import { Effect, Schema } from 'effect';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { DEMO_ROOT, SAMPLE_RUN, SAMPLE_TASKS } from '#lib/demo_workspace';
-import { M, Project, type AppMessage, type AppModel } from '../types';
+import {
+  DEMO_ROOT,
+  SAMPLE_RUN,
+  SAMPLE_TASKS,
+  verdictFixture,
+} from '#lib/demo_workspace';
+import type { TrialReceipt, VerdictId } from '../../types';
+import { M, Project, type AppMessage, type AppModel, type Run } from '../types';
 import { paletteItems } from '../components/CommandPalette';
 import { sampleModel } from '../testing';
 import { projectData, transition } from './AppStore';
 import { type Job, SaveProject } from './commands';
-import { idle, initialModel, project, reviewDelta } from './domain';
-import { holdingThread, sheetFacts, sheetState, sheetTitle } from './sheet';
+import { idle, initialModel, project } from './domain';
+import { holdingThread, sheetState, sheetTitle } from './sheet';
+import { fileStat } from './trial';
 import {
   activeRound,
   activeThread,
@@ -20,7 +27,7 @@ import {
 
 const step = (state: AppModel, ...messages: AppMessage[]) =>
   messages.reduce((m, msg) => transition(m, msg).model, state);
-const demo = (state: 'draft' | 'ready' | 'applied' | 'diff' = 'ready') =>
+const demo = (state: 'draft' | 'passed' | 'applied' | 'diff' = 'passed') =>
   sampleModel({ state });
 const root = '/project';
 const main = localTree(root),
@@ -48,6 +55,86 @@ const instructions = (value: string) =>
   M.SetField({ field: 'instructions', value });
 const select = (id: string) => M.SelectThread({ id });
 const round = (m: AppModel) => activeRound(activeThread(m)!);
+const argsOf = (jobs: readonly Job[], name: string) =>
+  (jobs.find(job => job.name === name) as { args?: unknown } | undefined)?.args;
+const runOf = (
+  id: string,
+  mode: 'edit' | 'qa' = 'edit',
+  rootPath = root
+): Run => ({
+  id,
+  target: 'single',
+  rootPath,
+  config: { id: 'a', name: 'A', command: 'acp', args: [] },
+  modelId: '',
+  prompt: 'change',
+  mode,
+  label: 'A',
+  verifyCmd: '',
+  setupCommand: '',
+  autoVerify: mode === 'edit',
+  maxTries: mode === 'edit' ? 2 : 1,
+  promptPermissions: true,
+  refineOf: null,
+});
+/** A receipt as the engine returns it: the sample's facts under a real run id. */
+const receipt = (id: VerdictId, runId = 'trial-1'): TrialReceipt => ({
+  ...verdictFixture(id).receipt,
+  run_id: runId,
+});
+const files = (id: VerdictId) => [...verdictFixture(id).files];
+/** The engine's last word on a run. Without a verdict the run could not finish. */
+const ended = (
+  id: string,
+  verdict: VerdictId | null,
+  runId = 'trial-1',
+  error = 'The run failed.'
+) =>
+  M.TrialDone({
+    id,
+    frame: { ...idle, rawMarkdown: verdict ? 'answer' : '' },
+    receipt: verdict ? receipt(verdict, runId) : null,
+    files: verdict ? files(verdict) : [],
+    error: verdict ? null : error,
+  });
+/** A run in flight on the active task. */
+const live = (m: AppModel, run: Run) =>
+  step({ ...m, runs: [run] }, M.AcpChunk({ id: run.id, frame: idle }));
+/** A finished run with this verdict on the active task's card. */
+const withVerdict = (m: AppModel, verdict: VerdictId = 'passed') => {
+  const run = runOf('run-1');
+  return step(live(m, run), ended(run.id, verdict));
+};
+/** A folder with a connected agent whose trust notice was acknowledged. */
+const connected = (m: AppModel): AppModel => ({
+  ...m,
+  instructions: 'Fix it',
+  agents: [
+    {
+      id: 'native',
+      name: 'OpenCode',
+      source: 'builtin',
+      command: 'opencode',
+      args: [],
+      note: '',
+      available: true,
+    },
+  ],
+  selectedAgentId: 'native',
+  probes: [
+    [
+      'native',
+      {
+        ok: true,
+        agentName: 'OpenCode',
+        protocolVersion: 1,
+        currentModel: 'a',
+        models: [],
+      },
+    ],
+  ],
+  trusted: [m.rootPath],
+});
 async function execute(job: Job) {
   if (job._tag !== 'Effect') throw Error('Expected an effect');
   return Effect.runPromise(job.effect);
@@ -143,7 +230,11 @@ describe('Thread workbench', () => {
     expect(away.view).toBe('workspace');
     expect(step(away, select(hero.id)).review).toEqual(ready.review);
     // Accepting and closing records what was written on the round.
-    const settled = step(demo('applied'), M.FinishReview(), M.ReviewFinished());
+    const settled = step(
+      demo('applied'),
+      M.FinishReview(),
+      M.ReviewFinished({})
+    );
     expect(settled.review).toBeNull();
     expect(round(settled)).toMatchObject({
       number: 1,
@@ -215,340 +306,220 @@ describe('Thread workbench', () => {
     expect(off.taskMode).toBe('single');
     expect(off.composerMode).toBe('edit');
   });
-  it('isolates a real pending backup even when another same-worktree thread is selected', () => {
-    const mainThread = desktop();
-    const toLinked = step(
-      mainThread,
+  it('keeps an open result with its task while a sibling or another folder is in use', () => {
+    const held = withVerdict(desktop());
+    const id = held.activeThreadId!;
+    expect(held.review?.receipt.run_id).toBe('trial-1');
+    expect(threadBadge(activeThread(held)!)).toBe('Ready');
+    // The change lives in the engine's store, so it blocks nothing here.
+    const sibling = step(held, M.NewThread());
+    expect(sibling.review).toBeNull();
+    expect(sibling.rootPath).toBe(root);
+    expect(sheetState(sibling)).toBe('Draft');
+    expect(holdingThread(sibling)).toBeUndefined();
+    const run = transition(connected(sibling), M.RunAcpSingle());
+    expect(run.toasts).toEqual([]);
+    expect(run.model.runs).toHaveLength(1);
+    for (const action of [
+      M.NewThreadInWorktree({ worktreePath: linked.path }),
+      M.CreateWorktreeThread({ branchName: 'new' }),
+    ])
+      expect(transition(held, action).toasts, action._tag).toEqual([]);
+    const away = step(
+      held,
       M.NewThreadInWorktree({ worktreePath: linked.path })
     );
-    const linkedThread = toLinked.activeThreadId!;
-    const toMain = step(
-      { ...toLinked, loading: false },
-      select(mainThread.activeThreadId!)
-    );
-    const a = step(
-      toMain,
-      M.LoadedWorkspace({
-        rootPath: root,
-        version: toMain.graphVersion,
-        tree: tree(root),
-        project: null,
-      })
-    );
-    const ready = step(
-      { ...a, reviewBusy: true },
-      M.ReviewReady({
-        review: { ...demo('diff').review!, backupId: 'native-id' },
-      })
-    );
-    const b = step(ready, M.NewThread());
-    expect(b.review).toBeNull();
-    for (const state of [ready, b]) {
-      for (const action of [
-        select(linkedThread),
-        M.NewThreadInWorktree({ worktreePath: linked.path }),
-        M.CreateWorktreeThread({ branchName: 'new' }),
-      ]) {
-        const result = transition(state, action);
-        expect(result.toasts[0].title).toBe(
-          'Accept or discard the change in this folder before switching folders.'
-        );
-        expect(result.jobs).toEqual([]);
-      }
-      expect(
-        step(state, M.DeleteThread({ id: ready.activeThreadId! })).threads
-      ).toEqual(state.threads);
+    expect(away.rootPath).toBe(linked.path);
+    expect(away.review).toBeNull();
+    // A task is not deleted while its result is open.
+    for (const state of [held, sibling, { ...away, loading: false }]) {
+      const blocked = transition(state, M.DeleteThread({ id }));
+      expect(blocked.toasts[0].title).toBe(
+        'Finish the run or settle the change before deleting this task.'
+      );
+      expect(blocked.model.threads.map(s => s.id)).toEqual(
+        state.threads.map(s => s.id)
+      );
     }
-    expect(step(b, select(ready.activeThreadId!)).review).toBe(ready.review);
+    expect(step(sibling, select(id)).review).toEqual(held.review);
     const sample = demo('diff');
     expect(step(sample, select(sample.threads[1].id)).review).toBeNull();
   });
-  it('stops vouching for a folder that was not watched, on return and on reload', () => {
-    const passing = demo('diff').review!;
-    /** A change with a current passing verdict and a passing manual check. */
-    const vouched = {
-      ...passing,
-      backupId: 'native-id',
-      harnessVerification: {
-        ...passing.harnessVerification!,
-        checked: true,
-        verified: true,
-        stale: false,
-      },
-      check: {
-        command: 'pnpm test',
-        runId: 'check-1',
-        state: 'passed' as const,
-        exitCode: 0,
-        elapsedMs: 900,
-        appliedIds: [],
-      },
-    };
-    const outdated = (m: AppModel) => {
-      expect(m.review?.harnessVerification).toMatchObject({
-        checked: true,
-        verified: true,
-        stale: true,
-      });
-      expect(m.review?.check).toMatchObject({
-        state: 'passed',
-        invalidated: true,
-      });
-      expect(sheetState(m)).toBe('Stale');
-    };
-    const mainThread = desktop();
-    const mainId = mainThread.activeThreadId!;
-
-    // Only the active folder is watched. A folder switch is refused while a
-    // change is open there, so a change meets an unwatched folder when its
-    // run finishes in the background.
-    const onLinked = step(
-      mainThread,
+  it('asks the engine whether a result still stands when its task is opened again and on reload', () => {
+    const held = withVerdict(desktop());
+    const id = held.activeThreadId!;
+    const target = { owner: id, rootPath: root, trialId: 'trial-1' };
+    // Only the open folder is watched, so a result that sat in the
+    // background is checked against the folder before it is shown as current.
+    const away = step(
+      held,
       M.NewThreadInWorktree({ worktreePath: linked.path })
     );
-    expect(onLinked.rootPath).toBe(linked.path);
-    const background: AppModel = {
-      ...onLinked,
-      loading: false,
-      threads: onLinked.threads.map(s =>
-        s.id === mainId ? { ...s, review: vouched } : s
-      ),
-    };
-    const returned = step(background, select(mainId));
-    expect(returned.rootPath).toBe(root);
-    outdated(returned);
-    expect(
-      returned.threads.find(s => s.id === mainId)!.review?.check?.invalidated
-    ).toBe(true);
-
-    // Two tasks in one folder never leave it unwatched, so the result stands.
-    const held = step(
-      { ...mainThread, reviewBusy: true },
-      M.ReviewReady({ review: vouched })
+    const back = transition({ ...away, loading: false }, select(id));
+    expect(back.model.rootPath).toBe(root);
+    expect(argsOf(back.jobs, 'RecheckTrial')).toEqual(target);
+    expect(back.model.review?.receipt.verdict_id).toBe('passed');
+    // The engine's answer decides. The card turns stale and Accept goes away.
+    const moved = step(
+      back.model,
+      M.TrialUpdated({ owner: id, receipt: receipt('stale') })
     );
-    expect(sheetState(held)).toBe('Ready');
-    const sibling = step(held, M.NewThread());
-    expect(sibling.rootPath).toBe(root);
-    const same = step(sibling, select(mainId));
-    expect(same.review?.harnessVerification?.stale).toBe(false);
-    expect(same.review?.check?.invalidated ?? false).toBe(false);
-    expect(sheetState(same)).toBe('Ready');
+    expect(moved.review?.receipt).toMatchObject({
+      verdict_id: 'stale',
+      green: false,
+    });
+    expect(threadBadge(activeThread(moved)!)).toBe('Stale');
+    expect(transition(moved, M.AcceptTrial()).jobs).toEqual([]);
+    // An unchanged folder leaves the result as it was.
+    const same = step(
+      back.model,
+      M.TrialUpdated({ owner: id, receipt: receipt('passed') })
+    );
+    expect(same.review?.receipt).toMatchObject({
+      verdict_id: 'passed',
+      green: true,
+    });
+    expect(sheetState(same)).toBe('Result');
+    // A sibling in the same folder asks as well when it hands the card back.
+    const sibling = transition(step(held, M.NewThread()), select(id));
+    expect(argsOf(sibling.jobs, 'RecheckTrial')).toEqual(target);
 
-    // Nothing watched the folder while the app was closed.
-    const reloaded = step(
+    // Nothing watched the folder while the app was closed. The saved task
+    // keeps a pointer to the result and the engine supplies the rest.
+    const saved = projectData(held);
+    expect(JSON.stringify(saved)).not.toContain('export function cartTotal');
+    const reloaded = transition(
       initialModel(),
       M.LoadedWorkspace({
         rootPath: root,
         tree: tree(root),
-        project: projectData(held),
+        project: saved,
         worktrees: [main, linked],
         version: 0,
       })
     );
-    expect(reloaded.activeThreadId).toBe(mainId);
-    outdated(reloaded);
+    expect(reloaded.model.activeThreadId).toBe(id);
+    expect(reloaded.model.review?.receipt.run_id).toBe('trial-1');
+    expect(reloaded.model.review?.files).toEqual([]);
+    const reclaim = argsOf(reloaded.jobs, 'ReclaimTrials') as {
+      folders: { rootPath: string; known: string[] }[];
+    };
+    expect(reclaim.folders).toContainEqual({
+      rootPath: root,
+      known: ['trial-1'],
+    });
+    const found = step(
+      reloaded.model,
+      M.TrialsReclaimed({
+        found: [
+          {
+            rootPath: root,
+            receipt: receipt('stale'),
+            files: files('passed'),
+          },
+        ],
+        gone: [],
+      })
+    );
+    expect(found.review).toMatchObject({
+      receipt: { verdict_id: 'stale' },
+      files: files('passed'),
+    });
+    const gone = step(
+      reloaded.model,
+      M.TrialsReclaimed({ found: [], gone: ['trial-1'] })
+    );
+    expect(gone.review).toBeNull();
+    expect(sheetState(gone)).toBe('Draft');
   });
-  it('blocks same-worktree sibling threads from overlapping reviews, live runs, or background auto-staging', () => {
-    const a = desktop();
-    const ready = step(
-      { ...a, reviewBusy: true },
-      M.ReviewReady({
-        review: { ...demo('diff').review!, backupId: 'native-id' },
-      })
-    );
-    const sibling = step(
-      ready,
-      M.NewThread(),
-      instructions('try overlapping edit'),
-      M.SetField({
-        field: 'legacy',
-        value: '### File: index.ts\n```ts\n1\n```',
-      })
-    );
-    const siblingLegacy = { ...sibling, legacyClipboardEnabled: true };
-    for (const action of [
-      M.StartReviewFromMarkdown({
-        markdown: '### File: index.ts\n```ts\n1\n```',
-        sourceModel: 'Clipboard',
-      }),
-      M.RunAcpSingle(),
-      M.RunAgain(),
-    ]) {
-      const blocked = transition(siblingLegacy, action);
+  it('lets one task at a time work in a folder and frees it when the receipt arrives', () => {
+    const a = connected(desktop());
+    const aId = a.activeThreadId!;
+    const run = runOf('bg-edit');
+    const running = live(a, run);
+    const sibling = step(running, M.NewThread(), instructions('second edit'));
+    // The engine holds one lock per folder while it works there.
+    for (const action of [M.RunAcpSingle(), M.RunAgain(), M.AskQuestion()]) {
+      const blocked = transition(sibling, action);
       expect(blocked.jobs, action._tag).toEqual([]);
+      expect(blocked.model.runs, action._tag).toEqual([]);
       expect(blocked.toasts[0].title, action._tag).toBe(
         'Another task is working in this folder.'
       );
     }
     // The sheet is Held and names the task that holds the folder.
     expect(sheetState(sibling)).toBe('Held');
-    expect(holdingThread(sibling)?.id).toBe(ready.activeThreadId);
-    expect(sheetState(ready)).not.toBe('Held');
+    expect(holdingThread(sibling)?.id).toBe(aId);
+    expect(sheetState(running)).toBe('Running');
+    expect(holdingThread(running)).toBeUndefined();
 
-    // Background single-agent edit finishing while a sibling holds a desktop review
-    // preserves rawMarkdown on the owning thread instead of staging a second backup.
-    const cleanA = desktop();
-    const aId = cleanA.activeThreadId!;
-    const bgRun = {
-      id: 'bg-desktop-edit',
-      target: 'single',
-      rootPath: root,
-      config: { id: 'a', name: 'A', command: 'acp', args: [] },
-      modelId: '',
-      prompt: 'change',
-      mode: 'edit' as const,
-      label: 'A',
-    };
-    const runningA = step(
-      { ...cleanA, runs: [bgRun], singleLabel: 'A' },
-      M.AcpChunk({ id: bgRun.id, frame: idle })
-    );
-    const siblingB = step(runningA, M.NewThread(), instructions('second edit'));
-    // While A has an active edit run, sibling B cannot start a review or harness run.
-    expect(transition(siblingB, M.RunAcpSingle()).jobs).toEqual([]);
-    const reviewingB = step(
-      { ...siblingB, reviewBusy: true },
-      M.ReviewReady({
-        review: { ...demo('diff').review!, backupId: 'b-backup' },
-      })
-    );
-    const doneBg = transition(
-      reviewingB,
-      M.AcpDone({
-        id: bgRun.id,
-        frame: { ...idle, rawMarkdown: '### File: index.ts\n```ts\n2\n```' },
-        error: null,
-      })
-    );
-    expect(doneBg.jobs).toEqual([]);
-    expect(doneBg.toasts[0].title).toBe(
-      'Another task is working in this folder.'
-    );
-    const resumedA = step(doneBg.model, select(aId));
-    expect(resumedA.review).toBeNull();
-    expect(resumedA.single.rawMarkdown).toContain('### File: index.ts');
-
-    // Prepared async prompt and background HarnessDone also refuse conflicting desktop mutations/backups.
-    const preparedBlocked = transition(
-      { ...siblingLegacy, preparing: 'single' },
-      M.Prepared({ action: 'single', prompt: 'p', time: 1 })
-    );
-    expect(preparedBlocked.jobs).toEqual([]);
-    expect(preparedBlocked.toasts[0].title).toBe(
-      'Another task is working in this folder.'
-    );
-
-    const hRun = {
-      id: 'bg-harness',
-      target: 'single',
-      rootPath: root,
-      config: { id: 'a', name: 'A', command: 'acp', args: [] },
-      modelId: '',
-      prompt: 'fix',
-      mode: 'edit' as const,
-      label: 'A',
-      harness: {
-        verifyCmd: 'npm test',
-        autoVerify: true,
-        maxTurns: 2,
-        settings: { respectGitignore: true, customIgnorePatterns: '' },
-      },
-    };
-    const runningH = step(
-      { ...cleanA, runs: [hRun], singleLabel: 'A' },
-      M.AcpChunk({ id: hRun.id, frame: idle })
-    );
-    const reviewingH = step(
-      { ...step(runningH, M.NewThread()), reviewBusy: true },
-      M.ReviewReady({
-        review: { ...demo('diff').review!, backupId: 'h-backup' },
-      })
-    );
-    const doneH = transition(
-      reviewingH,
-      M.HarnessDone({
-        id: hRun.id,
-        frame: { ...idle, rawMarkdown: '### File: index.ts\n```ts\n3\n```' },
-        error: null,
-        result: {
-          success: true,
-          verified: true,
-          applyOk: true,
-          firstTryApplyOk: true,
-          turns: 1,
-          promptTokens: 10,
-          totalTokens: 20,
-          naiveFullTokens: 40,
-          skeletonTokensSaved: 20,
-          packMs: 5,
-          verifyMs: 20,
-          wallMs: 100,
-          verifyCmd: 'npm test',
-          verifyOutput: 'ok',
-          finalMarkdown: '### File: index.ts\n```ts\n3\n```',
-          operations: [],
-          error: null,
-        },
-      })
-    );
-    expect(doneH.model.threads.find(s => s.id === aId)?.unread).toBe(true);
-    expect(doneH.jobs).toEqual([]);
-    expect(doneH.toasts[0].title).toBe(
-      'Another task is working in this folder.'
-    );
-    // The owner reads the run as stopped. It never shows a change as ready.
-    const owner = step(doneH.model, select(aId));
-    expect(owner.review).toBeNull();
-    expect(owner.pendingVerification).toBeNull();
-    expect(owner.harness).toMatchObject({
-      stage: 'failed',
-      diagnostic:
-        'Another task is working in this folder. The change was not kept.',
+    // The receipt of the background run lands on its own task only.
+    const done = transition(sibling, ended(run.id, 'passed'));
+    expect(done.model.review).toBeNull();
+    expect(done.model.instructions).toBe('second edit');
+    expect(done.model.single.rawMarkdown).toBe('');
+    const owner = done.model.threads.find(s => s.id === aId)!;
+    expect(owner).toMatchObject({
+      unread: true,
+      runs: [],
+      review: { receipt: { run_id: 'trial-1', verdict_id: 'passed' } },
     });
-    expect(sheetState(owner)).toBe('Failed');
-    expect(sheetTitle('Failed', sheetFacts(owner))).toBe(
-      'The run stopped: Another task is working in this folder. The change was not kept.'
+    expect(threadBadge(owner)).toBe('Ready');
+    // The folder is free again: an open result holds no lock.
+    expect(sheetState(done.model)).toBe('Draft');
+    expect(holdingThread(done.model)).toBeUndefined();
+    expect(transition(done.model, M.RunAcpSingle()).model.runs).toHaveLength(1);
+
+    // While an Accept is writing, its card stays in front until the engine answers.
+    const writing = step(withVerdict(a), M.AcceptTrial());
+    expect(writing.reviewBusy).toBe(true);
+    for (const action of [
+      M.NewThread(),
+      M.NewThreadInWorktree({ worktreePath: linked.path }),
+    ]) {
+      const waiting = transition(writing, action);
+      expect(waiting.toasts[0].title, action._tag).toBe(
+        'Wait for the current operation to finish.'
+      );
+      expect(waiting.model.activeThreadId).toBe(aId);
+      expect(waiting.model.rootPath).toBe(root);
+    }
+    const written = step(
+      writing,
+      M.TrialUpdated({ owner: aId, receipt: receipt('applied') })
     );
-    // The card points at the task that holds the folder.
-    expect(holdingThread(owner)?.id).toBe(doneH.model.activeThreadId);
+    expect(threadBadge(activeThread(written)!)).toBe('Applied');
+    expect(step(written, M.NewThread()).review).toBeNull();
   });
-  it('retires a review cleanly and records only the applied files on the completed round', () => {
+  it('closes a result cleanly and records only the written files on the completed round', () => {
     const sample = demo('diff');
-    const close = (m: AppModel) =>
-      step(m, M.FinishReview(), M.Confirm(), M.ReviewFinished());
     // A discarded change leaves the task a draft again, with its goal.
-    const discarded = close(sample);
+    const discarded = step(sample, M.DiscardTrial());
     expect(discarded.review).toBeNull();
     expect(round(discarded)).toMatchObject({
       status: 'draft',
       touchedFiles: [],
     });
     expect(discarded.instructions).toBe(sample.instructions);
-    const review = sample.review!;
-    const active = review.changes.find(c => c.id === review.activeId)!;
-    const applied = step(
-      { ...sample, reviewBusy: true },
-      M.ReviewUpdated({
-        review: {
-          ...review,
-          changes: review.changes.map(c =>
-            c.id === review.activeId ? { ...c, status: 'applied' } : c
-          ),
-        },
-      })
-    );
-    const delta = reviewDelta(review, [active]);
-    expect(round(close(applied))).toMatchObject({
-      status: 'applied',
-      touchedFiles: [
-        active.operation.type === 'move'
-          ? active.operation.toPath
-          : active.operation.filePath,
-      ],
-      addedLines: delta.addedLines,
-      removedLines: delta.removedLines,
+    // One file of two: the round records that file and its lines only.
+    const [first] = sample.review!.files;
+    const partial = step(sample, M.AcceptFile({ path: first.path }));
+    expect(partial.review?.receipt).toMatchObject({
+      verdict_id: 'applied',
+      partial: true,
+      green: false,
     });
-    expect(delta.addedLines).toBeLessThan(SAMPLE_RUN.added);
+    const stat = fileStat(first);
+    expect(
+      round(step(partial, M.FinishReview(), M.ReviewFinished({})))
+    ).toMatchObject({
+      status: 'applied',
+      summary: 'Applied 1 file',
+      touchedFiles: [first.path],
+      addedLines: stat.added,
+      removedLines: stat.removed,
+    });
+    expect(stat.added).toBeLessThan(SAMPLE_RUN.added);
   });
   it('refuses main and shared worktree removal and creates a default when the last thread goes away', () => {
     const m = desktop(),
@@ -677,84 +648,57 @@ describe('Thread workbench', () => {
   it('routes background output to the correct thread and ignores stale file results', () => {
     const a = desktop(),
       id = a.activeThreadId!;
-    const run = {
-      id: 'active',
-      target: 'single',
-      rootPath: root,
-      config: { id: 'a', name: 'a', command: 'acp', args: [] },
-      modelId: '',
-      prompt: 'question',
-      mode: 'qa' as const,
-      label: 'A',
-    };
-    const live = step(
-      { ...a, runs: [run] },
-      M.AcpChunk({ id: run.id, frame: idle })
-    );
-    expect(round(live).status).toBe('running');
+    const run = runOf('active', 'qa');
+    const asking = live(a, run);
+    expect(round(asking).status).toBe('running');
     const b = step(
-      live,
+      asking,
       M.NewThread(),
       instructions('next task'),
       M.FileLoaded({ version: a.fileVersion, content: 'stale', media: null })
     );
-    const done = step(
-      b,
-      M.AcpDone({
-        id: run.id,
-        frame: { ...idle, rawMarkdown: 'answer' },
-        error: null,
-      })
-    );
+    // A question changes nothing: its answer arrives with a no-change receipt.
+    const done = step(b, ended(run.id, 'no_change'));
     const owner = done.threads.find(s => s.id === id)!;
     expect(owner.unread).toBe(true);
-    expect(threadStatus(owner)).toBe('done');
+    expect(threadStatus(owner)).toBe('review');
+    expect(threadBadge(owner)).toBe('No change');
     expect(activeThread(step(done, select(id)))?.unread).toBe(false);
     expect(done.single.rawMarkdown).toBe('');
     expect(done.content).toBe('');
     expect(done.instructions).toBe('next task');
-    expect(step(done, select(id)).single.rawMarkdown).toBe('answer');
+    const opened = step(done, select(id));
+    expect(opened.single.rawMarkdown).toBe('answer');
+    expect(opened.review?.answer).toBe('answer');
   });
-  it('stages a background edit only in its owning thread', async () => {
-    const source = demo('draft');
+  it('puts the result of a background run only on its owning task, across folders', () => {
+    const source = desktop();
     const id = source.activeThreadId!;
-    const run = {
-      id: 'background',
-      target: 'single',
-      rootPath: DEMO_ROOT,
-      config: { id: 'a', name: 'A', command: 'acp', args: [] },
-      modelId: '',
-      prompt: 'change',
-      mode: 'edit' as const,
-      label: 'A',
+    const run = runOf('background');
+    const other = {
+      ...step(
+        live(source, run),
+        M.NewThreadInWorktree({ worktreePath: linked.path }),
+        instructions('elsewhere')
+      ),
+      loading: false,
     };
-    const running = step(
-      { ...source, runs: [run], singleLabel: 'Test' },
-      M.AcpChunk({ id: run.id, frame: idle })
-    );
-    const other = step(running, select(source.threads[1].id));
-    const finished = transition(
-      other,
-      M.AcpDone({
-        id: run.id,
-        frame: {
-          ...idle,
-          rawMarkdown:
-            'REWRITE src/cart.js\n```js\nexport const cartTotal = () => 0;\n```',
-        },
-        error: null,
-      })
-    );
+    expect(other.rootPath).toBe(linked.path);
+    // Another folder is not held by the run.
+    expect(sheetState(other)).toBe('Draft');
+    const finished = transition(other, ended(run.id, 'check_failed'));
+    expect(finished.model.review).toBeNull();
     expect(finished.model.reviewBusy).toBe(false);
-    const { model } = await complete(finished, 'StartReviewFromMarkdown');
-    expect(model.review).toBeNull();
-    expect(model.instructions).toBe(other.instructions);
-    expect(model.activeThreadId).toBe(other.activeThreadId);
-    const resumed = step(model, select(id));
-    expect(resumed.review?.changes).toHaveLength(1);
-    // A reply without run facts has no verdict to show, so it opens on the diff.
-    expect(resumed.view).toBe('review');
-    expect(sheetState(resumed)).toBe('Unchecked');
+    expect(finished.model.instructions).toBe('elsewhere');
+    expect(finished.model.activeThreadId).toBe(other.activeThreadId);
+    expect(threadBadge(finished.model.threads.find(s => s.id === id)!)).toBe(
+      'Failed'
+    );
+    const resumed = step(finished.model, select(id));
+    expect(resumed.review?.files).toHaveLength(2);
+    expect(resumed.view).toBe('workspace');
+    expect(sheetState(resumed)).toBe('Result');
+    expect(sheetTitle(resumed)).toBe('The check failed.');
   });
   it('uses responsive drawers and clamps both persistent rail widths across thread changes', () => {
     const m = step(
@@ -783,40 +727,19 @@ describe('Thread triage', () => {
     M.ArchiveThread({ id, archived });
   const filter = (mode: AppModel['threadFilterMode']) =>
     M.SetThreadFilterMode({ mode });
+  /** A question ready to send. The folder's trust notice is not yet answered. */
   const ready = (): AppModel => ({
-    ...desktop(),
+    ...connected(desktop()),
     instructions: 'Explain retry rules',
     taskMode: 'ask',
     composerMode: 'qa',
-    agents: [
-      {
-        id: 'native',
-        name: 'OpenCode',
-        source: 'builtin',
-        command: 'opencode',
-        args: [],
-        note: '',
-        available: true,
-      },
-    ],
-    selectedAgentId: 'native',
-    probes: [
-      [
-        'native',
-        {
-          ok: true,
-          agentName: 'OpenCode',
-          protocolVersion: 1,
-          currentModel: 'a',
-          models: [],
-        },
-      ],
-    ],
+    trusted: [],
   });
-  const prepared = M.Prepared({
-    action: 'single',
-    prompt: 'question',
-    time: 1,
+  const agreed = M.TrustChecked({
+    rootPath: root,
+    trusted: true,
+    notice: '',
+    run: true,
   });
   const status = (m: AppModel) => threadStatus(activeThread(m)!);
 
@@ -941,26 +864,20 @@ describe('Thread triage', () => {
     });
   });
 
-  it('keeps failures from background harness runs on the owner through restore', () => {
+  it('keeps the failure of a background run on its owner through restore', () => {
     const m = ready(),
       id = m.activeThreadId!;
-    const live = step(
-      { ...m, preparing: 'harness' },
-      M.Prepared({ action: 'harness', prompt: 'fix', time: 1 })
-    );
+    const started = step(m, M.RunAcpSingle(), agreed);
+    expect(started.runs).toHaveLength(1);
     const result = step(
-      live,
+      started,
       M.NewThread(),
-      M.HarnessDone({
-        id: live.runs[0].id,
-        error: 'timeout',
-        result: null,
-        frame: idle,
-      })
+      ended(started.runs[0].id, null, '', 'timeout')
     );
     const owner = result.threads.find(s => s.id === id)!;
     expect(owner.unread).toBe(true);
     expect(threadStatus(owner)).toBe('failed');
+    expect(owner.reviewError).toBe('timeout');
     expect(status(result)).toBe('idle');
     const restored = step(
       initialModel(),
@@ -1030,8 +947,11 @@ describe('Thread triage', () => {
         archived: false,
       });
     }
+    // The first press waits for the trust answer, then the run starts.
     const preparing = step(hidden, M.RunAcpSingle());
-    const running = step(preparing, prepared);
+    expect(preparing.runs).toEqual([]);
+    const running = step(preparing, agreed);
+    expect(running.runs).toHaveLength(1);
     for (const state of [preparing, running]) {
       expect(status(state)).toBe('working');
       expect(
@@ -1044,11 +964,7 @@ describe('Thread triage', () => {
         'Finish the run or settle the change before archiving.'
       );
     }
-    const failure = M.AcpDone({
-      id: running.runs[0].id,
-      error: 'offline',
-      frame: idle,
-    });
+    const failure = ended(running.runs[0].id, null, '', 'offline');
     const other = step(running, M.NewThread(), failure);
     const failed = other.threads.find(s => s.id === id)!;
     expect(threadBadge(failed)).toBe('Failed');
@@ -1060,32 +976,24 @@ describe('Thread triage', () => {
     expect(status(step(opened, M.EditGoal()))).toBe('idle');
   });
 
-  it('protects live desktop backups during triage and resumes on staging', () => {
+  it('keeps an open result out of the archive and brings a hidden task back when its run starts', () => {
     const m = desktop(),
       id = m.activeThreadId!;
     const hidden = step(m, settle(id), archive(id));
-    const staging = step(
-      { ...hidden, legacyClipboardEnabled: true },
-      M.StartReviewFromMarkdown({ markdown: 'response', sourceModel: 'test' })
-    );
-    expect(staging.reviewBusy).toBe(true);
-    expect(activeThread(staging)).toMatchObject({
+    const run = runOf('hidden-run');
+    const running = live(hidden, run);
+    expect(activeThread(running)).toMatchObject({
       archived: false,
       settled: false,
     });
-    const reviewing = step(
-      staging,
-      M.ReviewReady({
-        review: { ...demo('diff').review!, backupId: 'real-backup' },
-      })
-    );
+    const reviewing = step(running, ended(run.id, 'passed'));
     const settled = step(reviewing, settle(id));
     expect(activeThread(settled)).toMatchObject({
       settled: true,
-      review: { backupId: 'real-backup' },
+      review: { receipt: { run_id: 'trial-1' } },
     });
     for (const state of [
-      staging,
+      running,
       reviewing,
       settled,
       step(settled, M.NewThread()),
@@ -1097,5 +1005,14 @@ describe('Thread triage', () => {
       expect(blocked.jobs).toEqual([]);
       expect(blocked.model.worktrees).toBe(m.worktrees);
     }
+    // Once the change is closed the task can be put away.
+    const closed = step(
+      reviewing,
+      M.DiscardTrial(),
+      M.ReviewFinished({ owner: id }),
+      archive(id)
+    );
+    expect(closed.review).toBeNull();
+    expect(activeThread(closed)?.archived).toBe(true);
   });
 });

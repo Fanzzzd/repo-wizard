@@ -1,8 +1,3 @@
-const makeId = () =>
-  typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
-    ? crypto.randomUUID()
-    : 'rw-' + Math.random().toString(36).slice(2, 11) + '-' + Date.now();
-
 export interface FileNode {
   path: string;
   name: string;
@@ -13,90 +8,6 @@ export interface FileNode {
 export type ComposerMode = 'edit' | 'qa';
 type PromptMode = 'universal' | 'edit' | 'qa';
 export type EditFormat = 'diff' | 'whole' | 'unified';
-type ReviewStatus = 'pending' | 'applied' | 'error' | 'identical';
-
-export type MatchStrategy =
-  | 'exact'
-  | 'indent_normalized'
-  | 'fuzzy'
-  | 'unified_diff'
-  | 'rewrite'
-  | 'new_file';
-
-type CurseLevel = 'calm' | 'mild' | 'arcane' | 'cursed';
-
-interface SuspiciousLine {
-  lineNumber: number;
-  preview: string;
-  bits: number;
-}
-
-interface EntropyTelemetry {
-  meanBits: number;
-  baselineBits: number;
-  zScore: number;
-  curseLevel: CurseLevel;
-  suspiciousLines: SuspiciousLine[];
-}
-
-export interface PatchTelemetry {
-  strategy: MatchStrategy;
-  confidence: number;
-  hunksApplied: number;
-  addedLines: number;
-  removedLines: number;
-  warnings: string[];
-  canonicalHash?: string;
-  entropy?: EntropyTelemetry;
-}
-
-export type ChangeOperation =
-  | {
-      type: 'modify';
-      filePath: string;
-      content: string;
-      isNewFile: boolean;
-      matchInfo?: PatchTelemetry;
-    }
-  | {
-      type: 'rewrite';
-      filePath: string;
-      content: string;
-      isNewFile: boolean;
-      requireAbsent?: boolean;
-      matchInfo?: PatchTelemetry;
-    }
-  | { type: 'delete'; filePath: string; expectedContent?: string }
-  | { type: 'move'; fromPath: string; toPath: string };
-
-export interface ReviewChange {
-  id: string;
-  operation: ChangeOperation;
-  status: ReviewStatus;
-  sourceModel?: string;
-}
-
-export const createReviewChange = (
-  operation: ChangeOperation,
-  sourceModel?: string
-): ReviewChange => ({
-  id: makeId(),
-  operation,
-  status: 'pending',
-  ...(sourceModel === undefined ? {} : { sourceModel }),
-});
-
-export interface ArenaAnalysis {
-  operations: ChangeOperation[];
-  fileCount: number;
-  totalAddedLines: number;
-  totalRemovedLines: number;
-  avgConfidence: number;
-  fuzzyHunkFiles: number;
-  warnings: string[];
-  errors: string[];
-}
-
 export interface SummonedFile {
   path: string;
   relativePath: string;
@@ -120,57 +31,6 @@ export interface IncantationResult {
   fullFiles: SummonedFile[];
   skeletonFiles: SummonedFile[];
   matchedTerms: string[];
-}
-
-export interface ConstellationNode {
-  id: string;
-  path: string;
-  relativePath: string;
-  name: string;
-  group: string;
-  language: string;
-  tokens: number;
-  fanIn: number;
-  fanOut: number;
-  x: number;
-  y: number;
-  archetype: string;
-}
-
-interface ConstellationEdge {
-  source: string;
-  target: string;
-  weight: number;
-}
-
-export interface RepoConstellation {
-  nodes: ConstellationNode[];
-  edges: ConstellationEdge[];
-  totalFiles: number;
-  totalEdges: number;
-  totalTokens: number;
-  mostHauntedHub?: string;
-  mostHauntedFanIn: number;
-  biggestWhale?: string;
-  biggestWhaleTokens: number;
-  hermitCount: number;
-}
-
-interface EvoRecordSummary {
-  id: string;
-  kind: string;
-  title: string;
-  status: string;
-  source?: string;
-  summary?: string;
-  relativePath: string;
-}
-
-export interface EvoProjectSummary {
-  enabled: boolean;
-  profile: string;
-  counts: Record<string, number>;
-  records: EvoRecordSummary[];
 }
 
 export interface AcpAgentConfig {
@@ -213,102 +73,116 @@ export type AcpStreamEvent =
   | { type: 'done'; data: { stopReason: string; fullText: string } }
   | { type: 'error'; data: string };
 
-type HarnessPackMode = 'autoCast' | 'naiveFull';
+/** `VerdictId` in `trial_check.rs`. Only `passed` is green. */
+export type VerdictId =
+  | 'passed'
+  | 'passed_protected'
+  | 'no_tests_ran'
+  | 'non_test_check'
+  | 'not_checked'
+  | 'check_failed'
+  | 'check_not_run'
+  | 'stale'
+  | 'no_change'
+  | 'run_stopped'
+  | 'refused'
+  | 'applied';
 
-interface HarnessFileInfo {
-  path: string;
-  mode: 'full' | 'skeleton';
-  tokens: number;
-  score: number;
+/** `CheckClass` in `trial_check.rs`. */
+export type CheckClass =
+  | 'tests'
+  | 'type_check'
+  | 'build'
+  | 'lint'
+  | 'syntax'
+  | 'exit_code_only'
+  | 'none';
+
+/** `DetectedCheck` in `trial_check.rs`. */
+export interface DetectedCheck {
+  command: string | null;
+  class: CheckClass;
 }
 
-export interface HarnessRunRequest {
+/** `Operation` in `trial_diff.rs`. */
+export interface TrialOperation {
+  path: string;
+  kind: string;
+  before_sha256: string | null;
+  after_sha256: string | null;
+  mode_before: number | null;
+  mode_after: number | null;
+  symlink_before: boolean;
+  symlink_after: boolean;
+}
+
+/** `TrialReceipt` in `trial_engine.rs`. Field names are the wire names. */
+export interface TrialReceipt {
+  schema: string;
+  run_id: string;
+  verdict_id: VerdictId;
+  verdict_sentence: string;
+  base_commit: string | null;
+  base_fingerprint: string;
+  diff_sha256: string;
+  operations: TrialOperation[];
+  check_command: string | null;
+  check_source: string;
+  evidence_class: CheckClass;
+  exit_code: number | null;
+  tests_run: number | null;
+  setup_command: string | null;
+  protected_edits: string[];
+  tries: number;
+  max_tries: number;
+  agent_id: string;
+  env: string;
+  stale_paths: string[];
+  ignored_omitted: number;
+  refused_reason: string | null;
+  partial: boolean;
+  started_at: number;
+  finished_at: number;
+  rw_version: string;
+  prior_verdict: VerdictId | null;
+  reason: string | null;
+  check_output: string;
+  green: boolean;
+}
+
+/** `TrialFile` in `trial_engine.rs`. Text arrives sanitized by the engine. */
+export interface TrialFile {
+  path: string;
+  before: string | null;
+  after: string | null;
+}
+
+/** `TrialRequest` in `trial_engine.rs`. Absent keys take the engine defaults. */
+export interface TrialRequest {
   runId: string;
   rootPath: string;
-  prompt: string;
   config: AcpAgentConfig;
+  prompt: string;
   modelId: string | null;
-  settings: { respectGitignore: boolean; customIgnorePatterns: string };
-  packMode: HarnessPackMode;
-  tokenBudget: number | null;
-  maxFull: number | null;
-  maxSkeleton: number | null;
-  maxTurns: number | null;
   verifyCmd: string | null;
-  verifyTimeoutSecs: number | null;
+  setupCommand: string | null;
   autoVerify: boolean;
-  keepChanges: boolean;
-  keepFailed: boolean;
+  promptPermissions: boolean;
+  maxTries: number;
 }
 
-export type HarnessStreamEvent =
-  | { type: 'packing'; data?: null }
-  | {
-      type: 'packed';
-      data: {
-        files: HarnessFileInfo[];
-        promptTokens: number;
-        skeletonTokensSaved: number;
-        packMs: number;
-      };
-    }
-  | { type: 'prompting'; data: { turn: number; maxTurns: number } }
-  | { type: 'chunk'; data: string }
-  | { type: 'thought'; data: string }
-  | { type: 'applying'; data: { turn: number } }
-  | { type: 'verifying'; data: { turn: number; command: string } }
-  | {
-      type: 'repairing';
-      data: { turn: number; stage: string; diagnostic: string };
-    }
-  | { type: 'done'; data: { verified: boolean; turns: number } }
-  | { type: 'failed'; data: string };
+/** `TrialEvent` in `trial_engine.rs`. */
+export type TrialEvent =
+  | { type: 'pinned'; data: DetectedCheck }
+  | { type: 'agent'; data: AcpStreamEvent }
+  | { type: 'permission'; data: { request_id: string; title: string } }
+  | { type: 'check'; data: string }
+  | { type: 'step'; data: string };
 
-export interface HarnessRunResult {
-  success: boolean;
-  verified: boolean;
-  applyOk: boolean;
-  firstTryApplyOk: boolean;
-  turns: number;
-  promptTokens: number;
-  totalTokens: number;
-  naiveFullTokens: number;
-  skeletonTokensSaved: number;
-  packMs: number;
-  verifyMs: number;
-  wallMs: number;
-  verifyCmd: string | null;
-  verifyOutput: string | null;
-  finalMarkdown: string;
-  operations: ChangeOperation[];
-  error: string | null;
-}
-
-export interface FileHotspot {
-  relativePath: string;
-  path: string;
-  commitCount: number;
-  linesAdded: number;
-  linesRemoved: number;
-  totalChurn: number;
-  lastTouchedDaysAgo: number;
-  bossName: string;
-  dangerScore: number;
-}
-
-interface CoChangePair {
-  fileA: string;
-  fileB: string;
-  coCommits: number;
-  confidence: number;
-}
-
-export interface RepoArchaeology {
-  isGitRepo: boolean;
-  commitsScanned: number;
-  hotspots: FileHotspot[];
-  coChangePairs: CoChangePair[];
-  forgottenTombs: FileHotspot[];
+/** `UndoResult` in `trial_engine.rs`. */
+export interface UndoResult {
+  run_id: string;
+  restored_files: number;
 }
 
 type PromptType = 'meta' | 'magic';
@@ -362,19 +236,6 @@ export interface WorktreeInfo {
   prunable: boolean;
   isManaged: boolean;
 }
-
-export interface Commit {
-  hash: string;
-  message: string;
-  author: string;
-  date: string;
-}
-
-export type CommandStreamEvent =
-  | { type: 'stdout'; data: number[] }
-  | { type: 'stderr'; data: number[] }
-  | { type: 'error'; data: string }
-  | { type: 'finish'; data: string };
 
 /** `PtyEvent` in `pty_service.rs`. Shell bytes pass through without decoding. */
 export type PtyEvent =

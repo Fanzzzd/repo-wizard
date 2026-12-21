@@ -23,8 +23,6 @@ import { ThreadSidebar } from './components/ThreadSidebar';
 import { Sidebar } from './components/Sidebar';
 import { Launchpad } from './components/Launchpad';
 import { WorkbenchCenter } from './components/WorkspaceInspector';
-import { ConstellationView } from './components/ConstellationView';
-import { TarotView } from './components/TarotView';
 import { DiffReviewView } from './components/DiffReviewView';
 import { CommandPalette, paletteChoice } from './components/CommandPalette';
 import { Modals } from './components/Modals';
@@ -37,10 +35,6 @@ function canvas(h: H, m: AppModel) {
       return WorkbenchCenter(h, m);
     case 'review':
       return DiffReviewView(h, m);
-    case 'constellation':
-      return ConstellationView(h, m);
-    case 'tarot':
-      return TarotView(h, m);
   }
 }
 const shortcut = (key: string, message: typeof M.Type) => ({
@@ -155,16 +149,8 @@ export function reviewShortcut(
   if (e.key === 'j' || e.key === 'k')
     return M.StepReviewChange({ delta: e.key === 'j' ? 1 : -1 });
   if (e.repeat) return;
+  // Letters only move and switch the view. Writing the folder takes a button.
   if (e.key === 'd') return M.ToggleDiff();
-  const change = m.review.changes.find(c => c.id === m.review!.activeId);
-  if (
-    e.key === 'a' &&
-    change &&
-    (change.status === 'pending' || change.status === 'error')
-  )
-    return M.ApplyChange({ id: change.id });
-  if (e.key === 'r' && change?.status === 'applied')
-    return M.RevertChange({ id: change.id });
 }
 /** Esc leaves the diff, unless a field or Monaco's find box has the key. */
 export function leaveDiff(
@@ -243,7 +229,7 @@ export const Observatory = Html.component({
       model.rootPath &&
       !isDemoPath(model.rootPath) &&
       message._tag !== 'AcpChunk' &&
-      message._tag !== 'HarnessProgressed' &&
+      message._tag !== 'TrialProgressed' &&
       projectChanged($.model, model)
     )
       jobs.push(
@@ -280,7 +266,8 @@ export const Observatory = Html.component({
     isTauri() && closeRequests,
     isTauri() && shellEvents,
     isTauri() && !!m.rootPath && !isDemoPath(m.rootPath) && watchProject(m),
-    ...m.runs.map(liveTurn),
+    // The sample's frozen frame has no engine behind it.
+    ...m.runs.filter(r => !isDemoPath(r.rootPath)).map(liveTurn),
     ...m.threads
       .filter(s => s.id !== m.activeThreadId)
       .flatMap(s => s.runs.map(liveTurn)),
@@ -293,7 +280,7 @@ export const Observatory = Html.component({
         h.main
           .class('rw-stage')
           .children(
-            !m.rootPath || m.view === 'tarot' || m.view === 'constellation'
+            !m.rootPath
               ? canvas(h, m)
               : h.div
                   .class('rw-zones')

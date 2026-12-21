@@ -3,7 +3,7 @@ use crate::error::Result;
 use crate::services::{
     acp_service, archaeology_service, check_service, cli_service, context_graph_service,
     evokit_service, file_search_service, git_service, project_service, pty_service, review_service,
-    trial_check, trial_engine, watcher_service,
+    trial_check, trial_engine, trial_lock, watcher_service,
 };
 use crate::types::{
     AcpAgentConfig, AcpDiscoveredAgent, AcpProbeResult, AcpStreamEvent, ArenaAnalysis,
@@ -466,6 +466,18 @@ pub async fn accept_trial(
 #[tauri::command]
 pub async fn undo_trial(trial_id: String) -> Result<trial_engine::UndoResult> {
     Ok(trial_engine::undo_trial(&trial_id)?)
+}
+// Done keeps the undo journal of an applied trial. Discard deletes a change
+// that was never written.
+#[tauri::command]
+pub async fn finish_trial(root_path: PathBuf, trial_id: String) -> Result<()> {
+    let lock = trial_lock::TrialLock::acquire(&root_path, "Desktop")?;
+    Ok(trial_engine::finish_trial(&lock, &trial_id)?)
+}
+#[tauri::command]
+pub async fn discard_trial(root_path: PathBuf, trial_id: String) -> Result<()> {
+    let lock = trial_lock::TrialLock::acquire(&root_path, "Desktop")?;
+    Ok(trial_engine::discard_trial(&lock, &trial_id)?)
 }
 #[tauri::command]
 pub async fn reclaim_trial_state(root_path: PathBuf) -> Result<Option<trial_engine::TrialReceipt>> {

@@ -6,8 +6,10 @@ import { isDemoPath, SAMPLE_NAME } from '#lib/demo_sentinel';
 import { errorText } from '#lib/errorHandler';
 import { M, type AppMessage, type AppModel, type H } from '../types';
 import { basename } from '../state/domain';
+import { inert, inertLine } from '../state/trial';
 import { activeThread, projectPath } from '../state/threads';
 import { button, iconButton } from '../components/controls';
+import * as check from './check';
 import * as sessions from './sessions';
 
 export const TERMINAL_MIN = 140;
@@ -168,16 +170,35 @@ const ResizeTerminal = Mount.makeStream(
     )
 );
 
-/** A harness run is working in this folder, in this task or another one. */
-const taskEditing = (m: AppModel, cwd: string) =>
-  m.runs.some(r => r.rootPath === cwd && !!r.harness) ||
-  m.preparing === 'harness' ||
+/** A trial started from this folder, in this task or another one. */
+const taskRunning = (m: AppModel, cwd: string) =>
+  m.runs.some(r => r.rootPath === cwd) ||
   m.threads.some(
     s =>
-      s.id !== m.activeThreadId &&
-      s.worktreePath === cwd &&
-      s.runs.some(r => !!r.harness)
+      s.id !== m.activeThreadId && s.worktreePath === cwd && s.runs.length > 0
   );
+
+/** The check output a result recorded, as plain text. It is never parsed. */
+function recordedCheck(h: H, m: AppModel) {
+  const receipt = m.review?.receipt;
+  if (!receipt?.check_command || !receipt.check_output.trim())
+    return h.p
+      .class('rw-term-note')
+      .children('Check output appears here when a check runs.');
+  return h.pre
+    .class('rw-term-plain thin-scrollbar')
+    .attrs({ tabindex: '0', 'aria-label': 'Check output' })
+    .children(
+      '$ ' +
+        inertLine(receipt.check_command) +
+        '\n' +
+        inert(receipt.check_output).trimEnd() +
+        '\n' +
+        (receipt.exit_code === null
+          ? 'no exit code'
+          : 'exit ' + receipt.exit_code)
+    );
+}
 
 /** The docked terminal: a real shell per folder, and the check output. */
 export function TerminalPanel(h: H, m: AppModel) {
@@ -190,7 +211,15 @@ export function TerminalPanel(h: H, m: AppModel) {
     thread = activeThread(m),
     repo = sample ? SAMPLE_NAME : basename(projectPath(m)),
     tab = m.terminalTab,
-    checking = !!m.checkRun,
+    run = m.runs.find(r => r.rootPath === cwd),
+    running = !!run,
+    checking =
+      running &&
+      (!!m.harness?.checking ||
+        /^(Setup|Check) in/.test(m.harness?.steps.at(-1) ?? '')),
+    // The live transcript belongs to one run. Any other time the tab shows
+    // what the open result recorded.
+    transcript = live && !!run && check.owner() === run.id,
     // A fifth folder needs a slot. The user decides which shell gives way.
     full = !shell && m.shells.length >= sessions.MAX_SHELLS;
   const state =
@@ -220,49 +249,56 @@ export function TerminalPanel(h: H, m: AppModel) {
       })
       .on('click', M.SetTerminalTab({ tab: name }))
       .children(label);
-  const body = !live
-    ? h.p
-        .class('rw-term-note')
-        .children('The terminal runs in the desktop app.')
-    : tab === 'check'
-      ? [
-          !checking &&
-            !m.review?.check &&
-            h.p
-              .class('rw-term-line')
-              .children('Check output appears here when a check runs.'),
-          h.div
+  const body =
+    tab === 'check'
+      ? transcript
+        ? h.div
             .key('check')
             .class('rw-term-host')
-            .onMount(AttachCheck({ dark: m.dark })),
-        ]
-      : full
-        ? h.div
+            .attrs({
+              role: 'group',
+              'aria-label':
+                'Live check output. Press Shift and Escape to leave it.',
+            })
+            .onMount(AttachCheck({ dark: m.dark }))
+        : recordedCheck(h, m)
+      : !live
+        ? h.p
             .class('rw-term-note')
-            .children(
-              h.p(
-                sessions.MAX_SHELLS +
-                  ' shells are open. Close the oldest idle one to open a shell here?'
-              ),
-              button(
-                h,
-                'Close it and open here',
-                M.TerminalAction({ action: 'evict' }),
-                undefined,
-                'outline'
+            .children('The shell runs in the desktop app.')
+        : full
+          ? h.div
+              .class('rw-term-note')
+              .children(
+                h.p(
+                  sessions.MAX_SHELLS +
+                    ' shells are open. Close the oldest idle one to open a shell here?'
+                ),
+                button(
+                  h,
+                  'Close it and open here',
+                  M.TerminalAction({ action: 'evict' }),
+                  undefined,
+                  'outline'
+                )
               )
-            )
-        : [
-            taskEditing(m, cwd) &&
-              h.p
-                .class('rw-term-line')
-                .attr('role', 'status')
-                .children('A task is editing this folder.'),
-            h.div
-              .key(id)
-              .class('rw-term-host')
-              .onMount(AttachShell({ cwd, dark: m.dark })),
-          ];
+          : [
+              taskRunning(m, cwd) &&
+                h.p
+                  .class('rw-term-line')
+                  .attr('role', 'status')
+                  .children(
+                    'A run is working in a private copy. Edits made here will make its result out of date.'
+                  ),
+              h.div
+                .key(id)
+                .class('rw-term-host')
+                .attrs({
+                  role: 'group',
+                  'aria-label': 'Shell. Press Shift and Escape to leave it.',
+                })
+                .onMount(AttachShell({ cwd, dark: m.dark })),
+            ];
   return h.section
     .class('rw-term')
     .attrs({ 'aria-label': 'Terminal', 'data-tab': tab })
@@ -302,6 +338,12 @@ export function TerminalPanel(h: H, m: AppModel) {
               ),
           h.span.class('grow'),
           live &&
+            tab === 'shell' &&
+            h.span
+              .class('rw-term-hint')
+              .children(h.kbd('Shift'), '+', h.kbd('Esc'), ' leaves the shell'),
+          live &&
+            tab === 'shell' &&
             button(h, 'Clear', M.TerminalAction({ action: 'clear' }), Eraser),
           live &&
             tab === 'shell' &&
@@ -314,13 +356,19 @@ export function TerminalPanel(h: H, m: AppModel) {
               !shell
             ),
           live &&
+            (tab === 'shell' || running) &&
             button(
               h,
-              'Stop',
+              tab === 'check' ? 'Stop run' : 'Stop',
               M.TerminalAction({ action: 'stop' }),
               CircleStop,
               'ghost',
-              tab === 'check' ? !checking : !shell || shell.state === 'exited'
+              tab === 'check' ? !running : !shell || shell.state === 'exited'
+            ).attr(
+              'title',
+              tab === 'check'
+                ? 'Stop the run that owns this check'
+                : 'Stop the shell'
             ),
           iconButton(h, 'Close terminal', M.ToggleTerminal(), X)
         ),

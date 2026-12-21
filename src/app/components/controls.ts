@@ -85,13 +85,17 @@ export const picker = (
   value: string,
   options: readonly { id: string; name: string }[],
   select: (value: string) => AppMessage,
-  disabled = false
+  disabled = false,
+  /** Why the choice is fixed, when it is. */
+  reason = ''
 ) =>
   h.label.class('rw-select').children(
     h.select
       .attrs({
         'aria-label': label,
-        title: options.find(o => o.id === value)?.name ?? label,
+        title:
+          (disabled && reason) ||
+          (options.find(o => o.id === value)?.name ?? label),
       })
       .value(value)
       .disabled(disabled)
@@ -119,7 +123,7 @@ export const input = (
       autocomplete: 'off',
       spellcheck: 'false',
     })
-    .value(m[field])
+    .value(m[field] ?? '')
     .on('input', valueField(field));
 export const row = (
   h: H,

@@ -2,20 +2,21 @@ import { Effect, Stream } from 'effect';
 import { Subscription } from 'effect/ui';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import type { AppMessage } from '../types';
-import { settleWrites } from './review';
+import { settleWrites } from '../../services/tauriApi';
 
 interface CloseDeps {
-  /** Waits for file writes in flight. False when the folder was not put back. */
+  /** Waits for an Accept or Undo in flight. False keeps the window open. */
   settle(): Promise<boolean>;
   destroy(): Promise<void>;
 }
 /**
  * Handles a close request from the title bar. Without it the webview is
- * destroyed at once, and a trial check that had written the change into the
- * folder would never put the files back. The window is destroyed only after
- * every write has settled. If a trial could not restore the folder, the window
- * stays open so the result card can say so. A second request while the first
- * is still settling joins it.
+ * destroyed at once, in the middle of an Accept or Undo. The engine journals
+ * both and would roll an interrupted one back on the next start, so nothing
+ * is lost, but the window waits for the write to finish instead. A running
+ * trial does not hold the window: the engine stops it on exit and it never
+ * touched the folder. A second request while the first is still settling
+ * joins it.
  */
 export function closeGuard({ settle, destroy }: CloseDeps) {
   let closing: Promise<void> | null = null;

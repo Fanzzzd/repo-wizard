@@ -21,23 +21,30 @@ const dropped = [
 
 const taskMode = (mode: unknown) => (mode === 'compare' ? 'single' : mode);
 
+/**
+ * A saved result is kept only when it points at an engine receipt. Results
+ * from before the trial engine described edits the app made in the folder
+ * itself. Nothing can vouch for those now, so they are dropped.
+ */
 function migrateReview(review: unknown) {
-  if (!isObject(review)) return review;
-  const { comparisonGeneration: _generation, ...rest } = review;
-  const next: Json = { ...rest, origin: 'task' };
-  if (isObject(rest.check)) {
-    // The old check proved its exit code with a printed token. That result
-    // cannot be re-read, so it is kept only as an invalidated record.
-    const { token, ...check } = rest.check;
-    next.check = {
-      elapsedMs: 0,
-      ...check,
-      runId:
-        typeof check.runId === 'string' ? check.runId : String(token ?? ''),
-      ...(typeof check.runId === 'string' ? {} : { invalidated: true }),
-    };
-  }
-  return next;
+  if (!isObject(review) || !isObject(review.receipt)) return null;
+  const { run_id, verdict_id, operations } = review.receipt;
+  if (
+    typeof run_id !== 'string' ||
+    typeof verdict_id !== 'string' ||
+    !Array.isArray(operations) ||
+    review.sample === true
+  )
+    return null;
+  return {
+    receipt: review.receipt,
+    // File text is reloaded from the engine when the folder opens.
+    files: [],
+    activeId: typeof review.activeId === 'string' ? review.activeId : '',
+    sideBySide: review.sideBySide === true,
+    error: null,
+    answer: typeof review.answer === 'string' ? review.answer : '',
+  };
 }
 
 function migrateThread(thread: unknown) {
@@ -45,7 +52,7 @@ function migrateThread(thread: unknown) {
   const next: Json = { ...thread };
   for (const key of dropped) delete next[key];
   next.taskMode = taskMode(next.taskMode);
-  if (next.view === 'arena') next.view = 'workspace';
+  if (next.view !== 'review') next.view = 'workspace';
   next.review = migrateReview(next.review);
   // A compare review has no run facts, so it reopens on the diff.
   if (next.view === 'review' && !next.review) next.view = 'workspace';

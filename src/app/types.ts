@@ -5,32 +5,22 @@ import type {
   AcpAgentConfig,
   AcpDiscoveredAgent,
   AcpProbeResult,
-  ChangeOperation,
-  CheckOutcome,
-  EvoProjectSummary,
+  DetectedCheck,
   FileNode,
-  HarnessRunResult,
   MetaPromptDefinition,
-  RepoArchaeology,
-  RepoConstellation,
-  ReviewChange,
   SummonedFile,
+  TrialFile,
+  TrialReceipt,
   WorktreeInfo,
   GitStatus,
 } from '../types';
-import type { TarotPosterInput } from '#lib/poster_export';
 
 const str = S.String,
   num = S.Number,
   bool = S.Boolean,
   maybe = S.NullOr(str);
 const paths = S.Array(str);
-export const ViewMode = S.Literals([
-  'workspace',
-  'constellation',
-  'tarot',
-  'review',
-]);
+export const ViewMode = S.Literals(['workspace', 'review']);
 export type ViewMode = typeof ViewMode.Type;
 export const themes = [
   'paper',
@@ -46,9 +36,7 @@ const Modal = S.Literals([
   'palette',
   'acp',
   'settings',
-  'evo',
   'deps',
-  'answer',
   'meta',
   'preview',
   'worktree',
@@ -59,8 +47,7 @@ const Modal = S.Literals([
 const TaskMode = S.Literals(['clipboard', 'single', 'ask']);
 const Mode = S.Literals(['edit', 'qa']);
 const Format = S.Literals(['whole', 'diff', 'unified']);
-const Lens = S.Literals(['gravity', 'hotspots', 'ghosts']);
-const Action = S.Literals(['single', 'copy', 'preview', 'harness']);
+const Action = S.Literals(['single', 'copy', 'preview']);
 const Panel = S.Literals(['compose', 'history']);
 const Menu = S.Literals([
   'studio',
@@ -82,13 +69,12 @@ const Fields = S.Literals([
   'paletteQuery',
   'customName',
   'customCommand',
-  'evoFilter',
-  'evoCategory',
+  'refine',
+  'setupCommand',
   'ignoreDraft',
   'systemDraft',
   'metaName',
   'metaContent',
-  'starSearch',
 ]);
 const Sound = S.Literals(['summon', 'cast', 'victory', 'combo', 'curse']);
 export type Sound = typeof Sound.Type;
@@ -106,34 +92,21 @@ const dto = <T extends object>(...keys: (keyof T)[]) =>
       keys.every(k => Object.hasOwn(v, k))
   );
 const Tree = dto<FileNode>('name', 'path', 'isDirectory');
-const Graph = dto<RepoConstellation>(
-  'nodes',
-  'edges',
-  'totalFiles',
-  'totalTokens'
-);
-const Archaeology = dto<RepoArchaeology>(
-  'hotspots',
-  'coChangePairs',
-  'forgottenTombs'
-);
-const Evo = dto<EvoProjectSummary>('records', 'counts');
 const Deps = S.Array(dto<SummonedFile>('path', 'relativePath', 'score'));
 export const Agent = dto<AcpAgentConfig>('id', 'name', 'command', 'args');
 const Agents = S.Array(
   dto<AcpDiscoveredAgent>('id', 'name', 'command', 'args', 'available')
 );
 const Probe = dto<AcpProbeResult>('ok', 'models', 'agentName');
-const Change = dto<ReviewChange>('id', 'status', 'operation');
-export const ReviewItems = S.Array(
-  S.Struct({ operation: dto<ChangeOperation>('type'), sourceModel: str })
+const Detected = dto<DetectedCheck>('command', 'class');
+const Receipt = dto<TrialReceipt>(
+  'schema',
+  'run_id',
+  'verdict_id',
+  'verdict_sentence',
+  'operations'
 );
-export const Poster = dto<TarotPosterInput>(
-  'repoName',
-  'cards',
-  'commitsScanned'
-);
-const Outcome = dto<CheckOutcome>('passed', 'elapsedMs', 'cancelled');
+const ChangedFile = dto<TrialFile>('path', 'before', 'after');
 const TerminalTab = S.Literals(['shell', 'check']);
 export type TerminalTab = typeof TerminalTab.Type;
 /** One interactive shell per folder. The terminal itself lives outside the model. */
@@ -144,17 +117,6 @@ const Shell = S.Struct({
   exitCode: S.NullOr(num),
 });
 export type ShellState = typeof Shell.Type;
-/** The one non-TTY check in flight. `trial` applies the change, checks, then puts it back. */
-const CheckRun = S.Struct({
-  runId: str,
-  rootPath: str,
-  command: str,
-  kind: S.Literals(['review', 'trial']),
-  owner: str,
-  /** A file outside the change was edited during a trial. Its verdict starts out of date. */
-  spoiled: S.optionalKey(bool),
-});
-export type CheckRun = typeof CheckRun.Type;
 export const Ignore = S.Struct({
   respectGitignore: bool,
   customIgnorePatterns: str,
@@ -218,65 +180,18 @@ export const PromptInput = S.Struct({
   metaPrompts: Preferences.fields.metaPrompts,
   enabledMetaPromptIds: paths,
 });
-const PackedFile = S.Struct({ path: str, mode: str });
-// Closed-loop runs carry their check settings; plain ACP runs omit them.
-const HarnessSpec = S.Struct({
-  verifyCmd: str,
-  autoVerify: bool,
-  maxTurns: num,
-  settings: Ignore,
+/** What the engine reports while a trial runs. Never saved. */
+export const TrialProgress = S.Struct({
+  /** Step lines from the engine, oldest first. */
+  steps: paths,
+  /** The check pinned before the agent started. */
+  pinned: S.NullOr(Detected),
+  /** Permissions the agent is waiting on, oldest first. */
+  permissions: S.Array(S.Struct({ requestId: str, title: str })),
+  /** True once the check began to print. */
+  checking: bool,
 });
-const HarnessStage = S.Literals([
-  'pack',
-  'patch',
-  'verify',
-  'done',
-  'empty',
-  'failed',
-  'canceled',
-]);
-export type HarnessStage = typeof HarnessStage.Type;
-export const HarnessProgress = S.Struct({
-  stage: HarnessStage,
-  turn: num,
-  maxTurns: num,
-  files: num,
-  skeletonFiles: num,
-  /** Files the harness packed for the agent, as sent by `Packed`. */
-  packed: S.Array(PackedFile),
-  promptTokens: num,
-  skeletonTokensSaved: num,
-  command: str,
-  repairStage: maybe,
-  diagnostic: str,
-  verified: S.NullOr(bool),
-});
-export type HarnessProgress = typeof HarnessProgress.Type;
-export const HarnessVerification = S.Struct({
-  verified: bool,
-  verifyCmd: str,
-  verifyMs: num,
-  turns: num,
-  promptTokens: num,
-  skeletonTokensSaved: num,
-  compactOutput: str,
-  /** True when the loop executed a check. False means the result is unchecked. */
-  checked: S.optionalKey(bool),
-  /** Files in the folder changed after this verdict. */
-  stale: S.optionalKey(bool),
-  /** No longer written or read. Saved projects may still carry it. */
-  settledAt: S.optionalKey(num),
-  /** Files the harness read for this run, kept with the change. */
-  packed: S.optionalKey(S.Array(PackedFile)),
-  maxTurns: S.optionalKey(num),
-});
-export type HarnessVerification = typeof HarnessVerification.Type;
-const HarnessResult = dto<HarnessRunResult>(
-  'success',
-  'verified',
-  'operations',
-  'finalMarkdown'
-);
+export type TrialProgress = typeof TrialProgress.Type;
 export const Run = S.Struct({
   id: str,
   target: str,
@@ -286,7 +201,14 @@ export const Run = S.Struct({
   prompt: str,
   mode: Mode,
   label: str,
-  harness: S.optionalKey(HarnessSpec),
+  /** Empty means the engine detects the check. */
+  verifyCmd: str,
+  setupCommand: str,
+  autoVerify: bool,
+  maxTries: num,
+  promptPermissions: bool,
+  /** The unaccepted trial this run continues from. */
+  refineOf: maybe,
 });
 export type Run = typeof Run.Type;
 const Frame = S.Struct({
@@ -296,35 +218,21 @@ const Frame = S.Struct({
   streamStatus: str,
 });
 export const Confirmation = UiSchema.TaggedEnum({
-  ReplaceInstructions: { path: str, instructions: str, mode: Mode },
   Discard: {},
 });
-/** A check the user ran on the folder. `passed` requires a typed exit code 0. */
-export const ReviewCheck = S.Struct({
-  command: str,
-  runId: str,
-  state: S.Literals(['running', 'passed', 'failed', 'unknown']),
-  exitCode: S.NullOr(num),
-  elapsedMs: num,
-  timedOut: S.optionalKey(bool),
-  /** Applied change ids when the check started, to detect a stale result. */
-  appliedIds: S.Array(str),
-  /** True once any file mutation or external disk change occurred after this check. */
-  invalidated: S.optionalKey(bool),
-});
-export type ReviewCheck = typeof ReviewCheck.Type;
+/** One trial result. The receipt is the engine's; the UI never rewrites it. */
 export const ReviewSession = S.Struct({
-  origin: S.Literals(['task']),
-  errorChangeId: maybe,
-  backupId: str,
-  changes: S.Array(Change),
+  receipt: Receipt,
+  /** Before and after text per changed file. Reloaded from the engine, never saved. */
+  files: S.Array(ChangedFile),
+  /** Path of the file shown in the diff. */
   activeId: str,
-  combo: num,
   sideBySide: bool,
-  originals: S.Array(S.Tuple([str, str])),
   error: maybe,
-  harnessVerification: S.optionalKey(S.NullOr(HarnessVerification)),
-  check: S.optionalKey(S.NullOr(ReviewCheck)),
+  /** The agent's final words, shown as plain text. */
+  answer: str,
+  /** A recorded sample. Its buttons act in memory and write nothing. */
+  sample: S.optionalKey(bool),
 });
 export type ReviewSessionState = typeof ReviewSession.Type;
 export type { WorktreeInfo } from '../types';
@@ -372,8 +280,11 @@ export const ThreadDraft = S.Struct({
   single: Frame,
   singleLabel: str,
   verifyCmd: str,
+  setupCommand: S.optionalKey(str),
   autoVerify: bool,
   maxTurns: num,
+  promptPermissions: S.optionalKey(bool),
+  refine: S.optionalKey(str),
   filter: str,
   selectedOnly: bool,
   tokenSort: bool,
@@ -402,8 +313,7 @@ export const ThreadSession = S.Struct({
   ...SavedThread.fields,
   preparing: S.NullOr(Action),
   runs: S.Array(Run),
-  harness: S.NullOr(HarnessProgress),
-  pendingVerification: S.NullOr(HarnessVerification),
+  harness: S.NullOr(TrialProgress),
   reviewBusy: bool,
   reviewError: str,
   content: str,
@@ -465,24 +375,12 @@ export const AppModel = S.Struct({
   fileError: S.optionalKey(str),
   reviewError: S.optionalKey(str),
   workspaceVersion: num,
-  graphVersion: num,
-  graphLoading: S.optionalKey(bool),
-  graphError: S.optionalKey(str),
+  /** Version of the folder load in flight. Older answers are dropped. */
+  loadVersion: num,
   deps: Deps,
   contextBusy: bool,
   selectedOnly: bool,
   tokenSort: bool,
-  constellation: S.NullOr(Graph),
-  archaeology: S.NullOr(Archaeology),
-  starPath: maybe,
-  lens: Lens,
-  starSearch: str,
-  tarotSeed: num,
-  evo: S.NullOr(Evo),
-  evoFilter: str,
-  evoCategory: str,
-  evoPath: maybe,
-  evoText: str,
   paletteQuery: str,
   paletteIndex: num,
   diskMatches: paths,
@@ -496,7 +394,6 @@ export const AppModel = S.Struct({
   preview: str,
   terminalTab: TerminalTab,
   shells: S.Array(Shell),
-  checkRun: S.NullOr(CheckRun),
   agents: Agents,
   probes: S.Array(S.Tuple([str, Probe])),
   probing: paths,
@@ -508,9 +405,7 @@ export const AppModel = S.Struct({
   single: Frame,
   singleLabel: str,
   taskMode: TaskMode,
-  drawer: S.NullOr(
-    S.Literals(['file', 'files', 'related', 'threads', 'inspector'])
-  ),
+  drawer: S.NullOr(S.Literals(['file', 'files', 'threads', 'inspector'])),
   confirmation: S.NullOr(Confirmation),
   paneWidth: num,
   savedTheme: S.NullOr(ThemeName),
@@ -518,18 +413,26 @@ export const AppModel = S.Struct({
   review: S.NullOr(ReviewSession),
   reviewBusy: bool,
   cliStatus: str,
-  // Closed-loop harness. Optional so absent keys mean defaults:
-  // auto-verify on, two turns, no command until detection resolves.
+  // Trial settings. Absent keys mean defaults: check on, two tries,
+  // permission prompts on, the detected check.
   verifyCmd: S.optionalKey(str),
+  setupCommand: S.optionalKey(str),
   autoVerify: S.optionalKey(bool),
   maxTurns: S.optionalKey(num),
-  harness: S.optionalKey(S.NullOr(HarnessProgress)),
-  pendingVerification: S.optionalKey(S.NullOr(HarnessVerification)),
-  /** Run again on a staged change: discard it first, then start the run. */
-  rerunAfterDiscard: S.optionalKey(bool),
+  promptPermissions: S.optionalKey(bool),
+  /** The follow-up typed under a result. */
+  refine: S.optionalKey(str),
+  harness: S.optionalKey(S.NullOr(TrialProgress)),
+  /** The check the engine would pin for this folder. */
+  detected: S.optionalKey(S.NullOr(Detected)),
+  /** Folders whose trust notice the user acknowledged. */
+  trusted: S.optionalKey(paths),
+  /** The folder waiting on the trust notice before its run starts. */
+  trustPrompt: S.optionalKey(maybe),
+  trustNotice: S.optionalKey(str),
+  /** A folder edit arrived while the open result was being rechecked. */
+  recheck: S.optionalKey(S.Literals(['idle', 'busy', 'dirty'])),
   fileLoading: S.optionalKey(bool),
-  evoLoading: S.optionalKey(bool),
-  evoVersion: S.optionalKey(num),
 });
 export type AppModel = typeof AppModel.Type;
 const request = { version: num };
@@ -575,8 +478,6 @@ export const AppMessage = UiSchema.TaggedEnum({
   ReloadThreadFiles: {},
   /** `paths` are relative to the folder. Without them the edit is unknown. */
   FileChanged: { rootPath: str, paths: S.optionalKey(S.Array(str)) },
-  /** `drift` lists files that differ from what the change's statuses say. */
-  FolderVerified: { backupId: str, token: str, drift: S.Array(str) },
   ReadFile: file,
   FileLoaded: { ...request, content: str, media: maybe },
   EditorChanged: { content: str },
@@ -595,17 +496,6 @@ export const AppMessage = UiSchema.TaggedEnum({
   SummonDeps: {},
   FoundDeps: { ...request, files: Deps },
   Optimize: { kind: str, paths },
-  LoadConstellation: {},
-  LoadedConstellation: { ...request, graph: Graph },
-  LoadedArchaeology: { ...request, data: Archaeology },
-  SetLens: { lens: Lens },
-  SelectStar: { path: maybe },
-  ShuffleTarot: {},
-  CastTarot: { ...file, instructions: str, mode: Mode },
-  ExportTarotPoster: { input: Poster },
-  LoadedEvoKit: { ...request, evo: Evo },
-  ReadEvo: file,
-  ReadEvoResult: { ...file, text: str, version: S.optionalKey(num) },
   SetView: { view: ViewMode },
   TogglePalette: {},
   FindFile: {},
@@ -665,7 +555,6 @@ export const AppMessage = UiSchema.TaggedEnum({
   SetTerminalHeight: { height: num },
   ShellChanged: { shell: Shell },
   ShellClosed: { id: str },
-  ShellEnter: { cwd: str },
   TerminalAction: {
     action: S.Literals(['clear', 'restart', 'stop', 'evict']),
   },
@@ -689,48 +578,61 @@ export const AppMessage = UiSchema.TaggedEnum({
   RunAgain: {},
   EditGoal: {},
   CancelAcpRun: id,
-  VerifyDetected: { ...request, rootPath: str, command: maybe },
+  CheckDetected: { rootPath: str, check: Detected },
   SetVerifyCmd: { value: str },
   ResetVerifyCmd: {},
   ToggleAutoVerify: {},
   SetMaxTurns: { value: num },
-  HarnessProgressed: { ...id, progress: HarnessProgress },
-  HarnessDone: {
+  TogglePermissionPrompts: {},
+  TrustChecked: { rootPath: str, trusted: bool, notice: str, run: bool },
+  TrustFolder: {},
+  DeclineTrust: {},
+  TrialProgressed: { ...id, progress: TrialProgress },
+  PermissionAsked: { ...id, requestId: str, title: str },
+  AnswerPermission: { allow: bool },
+  TrialDone: {
     ...id,
     frame: Frame,
-    result: S.NullOr(HarnessResult),
+    receipt: S.NullOr(Receipt),
+    files: S.Array(ChangedFile),
     error: maybe,
   },
   Prepared: { action: Action, prompt: str, time: num },
   AcpChunk: { ...id, frame: Frame },
-  AcpDone: { ...id, frame: Frame, error: maybe },
-  StartReviewFromMarkdown: { markdown: str, sourceModel: str },
-  ReviewAgentResponse: {},
-  ReviewReady: { review: ReviewSession, owner: S.optionalKey(str) },
   SelectChange: id,
   StepReviewChange: { delta: num },
   ToggleDiff: {},
-  ApplyChange: id,
-  RevertChange: id,
-  ApplyAllChanges: {},
-  ResetAllChanges: {},
+  AcceptTrial: {},
+  AcceptFile: file,
+  UndoTrial: {},
+  DiscardTrial: {},
+  RefineTrial: {},
   FinishReview: {},
-  RunReviewCheck: {},
-  CheckAgain: {},
-  StopCheck: {},
-  CheckFinished: {
-    runId: str,
-    outcome: S.NullOr(Outcome),
-    error: maybe,
+  /** The engine answered with a new receipt for the open result. */
+  TrialUpdated: {
+    owner: str,
+    receipt: Receipt,
+    files: S.optionalKey(S.Array(ChangedFile)),
+    /** Why the request that led here failed, in the engine's words. */
+    error: S.optionalKey(str),
   },
-  TrialChecked: {
-    runId: str,
-    review: ReviewSession,
-    outcome: S.NullOr(Outcome),
-    error: maybe,
+  TrialUndone: { owner: str, restored: num },
+  ReviewFinished: { owner: S.optionalKey(str), rerun: S.optionalKey(bool) },
+  ReviewReady: { review: ReviewSession, owner: S.optionalKey(str) },
+  /** Ask the engine whether the open result still matches the folder. */
+  RecheckTrial: {},
+  /** Results found on disk when a folder opens. */
+  TrialsReclaimed: {
+    found: S.Array(
+      S.Struct({
+        rootPath: str,
+        receipt: Receipt,
+        files: S.Array(ChangedFile),
+      })
+    ),
+    /** Saved results the engine no longer holds. */
+    gone: paths,
   },
-  ReviewUpdated: { review: ReviewSession },
-  ReviewFinished: {},
   LoadDemoWorkspace: {},
   DemoWorkspaceLoaded: {
     patch: dto<Partial<AppModel>>(),

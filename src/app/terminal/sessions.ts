@@ -44,9 +44,8 @@ export const loadRuntime = () => (runtime ??= import('./xterm_runtime'));
 export interface ShellSink {
   changed(shell: ShellState): void;
   closed(id: string): void;
-  enter(cwd: string): void;
 }
-const silent: ShellSink = { changed() {}, closed() {}, enter() {} };
+const silent: ShellSink = { changed() {}, closed() {} };
 let sink = silent;
 /** The app subscribes once. Sessions report through it, mounted or not. */
 export function setSink(next: ShellSink | null) {
@@ -90,7 +89,9 @@ const send = (s: Session, bytes: number[]) =>
 /**
  * Keys the app keeps while the terminal has focus. Returning false stops
  * xterm from handling the key; the event still reaches the app's shortcuts.
- * Ctrl+C always goes to the shell.
+ * Ctrl+C always goes to the shell. Tab belongs to the shell too, so
+ * Shift+Escape is the way out for the keyboard: it moves focus to the
+ * terminal's tab bar.
  */
 export function terminalKeys(
   e: Pick<
@@ -98,9 +99,11 @@ export function terminalKeys(
     'type' | 'key' | 'metaKey' | 'ctrlKey' | 'shiftKey' | 'altKey'
   >,
   mac: boolean
-): 'app' | 'copy' | 'paste' | 'shell' {
+): 'app' | 'copy' | 'paste' | 'leave' | 'shell' {
   if (e.type !== 'keydown') return 'shell';
   const key = e.key.toLowerCase();
+  if (key === 'escape' && e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey)
+    return 'leave';
   if (e.ctrlKey && !e.metaKey && key === '`') return 'app';
   const appMod = mac ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey;
   if (appMod && !e.shiftKey && !e.altKey && ['k', 'j', ','].includes(key))
@@ -109,6 +112,10 @@ export function terminalKeys(
   if (clip && key === 'c') return 'copy';
   if (clip && key === 'v') return 'paste';
   return 'shell';
+}
+/** Moves keyboard focus out of the terminal, to the tab that owns it. */
+export function leaveTerminal(tab: 'shell' | 'check') {
+  document.getElementById('terminal-tab-' + tab)?.focus();
 }
 /** Only web links open, and only through the system browser. */
 export const safeLink = (uri: string) => /^https?:\/\//i.test(uri);
@@ -196,7 +203,10 @@ function create(
   term.attachCustomKeyEventHandler(event => {
     const action = terminalKeys(event, mac);
     if (action === 'shell') return true;
-    if (action === 'copy') {
+    if (action === 'leave') {
+      event.preventDefault();
+      leaveTerminal('shell');
+    } else if (action === 'copy') {
       if (term.hasSelection()) void writeText(term.getSelection());
       event.preventDefault();
     } else if (action === 'paste') {
@@ -213,7 +223,6 @@ function create(
       if (data === '\r') void restart(s.id);
       return;
     }
-    if (data.includes('\r')) sink.enter(s.cwd);
     send(s, Array.from(encoder.encode(data)));
   });
   term.onBinary(data =>
@@ -240,9 +249,6 @@ function refit(s: Session) {
     /* The surface is not laid out yet. The observer fits it again. */
   }
 }
-
-/** Shells that still hold a slot, oldest first. */
-export const openShells = () => [...sessions.values()].map(describe);
 
 /**
  * Shows the shell of one folder in `host`, starting it on first use. The
@@ -352,6 +358,14 @@ export async function attachCheck(
     checkTerm = { term, fit, el };
     host.replaceChildren(el);
     term.open(el);
+    // The transcript takes no input, so Tab must keep moving focus.
+    term.attachCustomKeyEventHandler(event => {
+      if (event.key === 'Tab') return false;
+      if (terminalKeys(event, isMac()) !== 'leave') return true;
+      event.preventDefault();
+      leaveTerminal('check');
+      return false;
+    });
     check.subscribe(bytes => (bytes ? term.write(bytes) : term.reset()));
   } else host.replaceChildren(checkTerm.el);
   const { term, fit, el } = checkTerm;

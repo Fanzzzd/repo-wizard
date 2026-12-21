@@ -3,7 +3,6 @@ import { Effect, Option, Queue, Schema as S, Stream } from 'effect';
 import { Command, Component, Subscription } from 'effect/ui';
 import { Channel, invoke, isTauri } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
-import { downloadDir } from '@tauri-apps/api/path';
 import { Store } from '@tauri-apps/plugin-store';
 import { open } from '@tauri-apps/plugin-dialog';
 import { writeText } from '@tauri-apps/plugin-clipboard-manager';
@@ -14,7 +13,6 @@ import { estimateTokens } from '#lib/token_estimator';
 import { buildPrompt } from '#lib/prompt_builder';
 import { getMimeTypeFromPath } from '#lib/mime_types';
 import { errorText } from '#lib/errorHandler';
-import { buildTarotPosterSvg, exportPosterSvg } from '#lib/poster_export';
 import {
   M,
   Preferences,
@@ -22,7 +20,6 @@ import {
   PromptInput,
   ThemeName,
   Ignore,
-  Poster,
   type AppMessage,
   type AppModel,
   type ContextFile,
@@ -30,7 +27,6 @@ import {
 import { project, settings } from './domain';
 import { migrateProject } from './migrate';
 import * as sessions from '../terminal/sessions';
-import * as check from '../terminal/check';
 
 export type Job = Command.Command<AppMessage | Component.Noop>;
 export function task(
@@ -529,114 +525,6 @@ export const SummonDeps = Command.make(
       version
     )
 );
-export const LoadConstellation = Command.make(
-  'LoadConstellation',
-  { args: scan },
-  ({ rootPath, settings, version }) =>
-    task(
-      'graph',
-      async () => {
-        if (isDemoPath(rootPath)) {
-          const { demoGraph } = await import('#lib/demo_workspace');
-          return M.LoadedConstellation({
-            version,
-            graph: demoGraph(),
-          });
-        }
-        if (!api.hasTauriIpc()) throw Error(DESKTOP_ONLY);
-        return M.LoadedConstellation({
-          version,
-          graph: await api.getRepoConstellation(rootPath, settings, 120),
-        });
-      },
-      version
-    )
-);
-export const LoadArchaeology = Command.make(
-  'LoadArchaeology',
-  { args: workspace },
-  ({ rootPath, version }) =>
-    task(
-      'graph',
-      async () => {
-        if (isDemoPath(rootPath)) {
-          const { demoHistory } = await import('#lib/demo_workspace');
-          return M.LoadedArchaeology({
-            version,
-            data: demoHistory,
-          });
-        }
-        if (!api.hasTauriIpc()) throw Error(DESKTOP_ONLY);
-        return M.LoadedArchaeology({
-          version,
-          data: await api.analyzeRepoArchaeology(rootPath, 200),
-        });
-      },
-      version
-    )
-);
-export const LoadEvoKit = Command.make(
-  'LoadEvoKit',
-  { args: workspace },
-  ({ rootPath, version }) =>
-    task(
-      'graph',
-      async () => {
-        if (isDemoPath(rootPath)) {
-          const { demoEvo } = await import('#lib/demo_workspace');
-          return M.LoadedEvoKit({
-            version,
-            evo: demoEvo,
-          });
-        }
-        if (!api.hasTauriIpc()) throw Error(DESKTOP_ONLY);
-        return M.LoadedEvoKit({
-          version,
-          evo: await api.getEvoKitSummary(rootPath),
-        });
-      },
-      version
-    )
-);
-export const ReadEvo = Command.make(
-  'ReadEvo',
-  { mode: 'switch', args: { rootPath: str, path: str, version } },
-  ({ path, rootPath, version }) =>
-    task(
-      'evo',
-      async () => {
-        if (isDemoPath(rootPath)) {
-          const { readDemoFile } = await import('#lib/demo_workspace');
-          return M.ReadEvoResult({
-            path,
-            version,
-            text: readDemoFile(path) ?? 'Document unavailable in demo.',
-          });
-        }
-        if (!api.hasTauriIpc()) throw Error(DESKTOP_ONLY);
-        return M.ReadEvoResult({
-          path,
-          version,
-          text: await api.readFileContent(rootPath + '/' + path),
-        });
-      },
-      version
-    )
-);
-export const ExportTarotPoster = Command.make(
-  'ExportTarotPoster',
-  { args: { input: Poster } },
-  ({ input }) =>
-    task('poster', async () => {
-      const name = input.repoName + '-signals-' + Date.now() + '.svg';
-      const result = await exportPosterSvg(
-        buildTarotPosterSvg(input),
-        name,
-        isTauri() ? await downloadDir() : undefined
-      );
-      return M.Notice({ title: 'Summary saved · ' + result.path });
-    })
-);
 export const CopyText = Command.make(
   'CopyText',
   { args: { text: str } },
@@ -647,10 +535,7 @@ export const CopyText = Command.make(
     })
 );
 const stripAnsi = (text: string) => text.replace(/\x1b\[[0-9;?]*[a-z]/gi, '');
-function prepare(
-  action: 'single' | 'copy' | 'preview',
-  a: typeof PromptInput.Type
-) {
+function prepare(action: 'copy' | 'preview', a: typeof PromptInput.Type) {
   return task('prompt', async () => {
     const result = await buildPrompt({
       options: { dryRun: isDemoPath(a.rootPath) },
@@ -686,11 +571,6 @@ function prepare(
   });
 }
 const promptArgs = { args: { input: PromptInput } };
-export const RunAcpSingle = Command.make(
-  'RunAcpSingle',
-  promptArgs,
-  ({ input }) => prepare('single', input)
-);
 export const CopyPrompt = Command.make('CopyPrompt', promptArgs, ({ input }) =>
   prepare('copy', input)
 );
@@ -700,27 +580,22 @@ export const PreviewPrompt = Command.make(
   ({ input }) => prepare('preview', input)
 );
 
-// The native loop packs its own context, so the raw instructions are the prompt.
-export const RunHarness = Command.make(
-  'RunHarness',
-  { args: { prompt: str } },
-  ({ prompt }) =>
-    Effect.sync(() =>
-      M.Prepared({ action: 'harness', prompt, time: Date.now() })
-    )
-);
-export const DetectVerify = Command.make(
-  'DetectVerify',
-  { args: workspace },
-  ({ rootPath, version }) =>
-    Effect.promise(async () =>
-      M.VerifyDetected({
-        rootPath,
-        version,
-        // Outside Tauri the IPC call fails and resolves to null.
-        command: await api.detectVerifyCommand(rootPath),
-      })
-    )
+/** Asks the engine which check it would pin for this folder. */
+export const DetectCheck = Command.make(
+  'DetectCheck',
+  { args: { rootPath: str } },
+  ({ rootPath }) =>
+    Effect.promise(async () => {
+      if (!api.hasTauriIpc()) return Component.noop;
+      try {
+        return M.CheckDetected({
+          rootPath,
+          check: await api.detectTrialCheck(rootPath),
+        });
+      } catch {
+        return Component.noop;
+      }
+    })
 );
 
 export const Cli = Command.make(
@@ -749,33 +624,6 @@ export const SampleRun = Command.make(
       return M.ReviewReady({ review });
     })
 );
-/** The manual check. Its verdict is the typed outcome, never parsed text. */
-export const RunCheck = Command.make(
-  'RunCheck',
-  { args: { runId: str, rootPath: str, command: str } },
-  ({ runId, rootPath, command }) =>
-    Effect.tryPromise({
-      try: async () => {
-        if (!api.hasTauriIpc()) throw Error(DESKTOP_ONLY);
-        return await check.runCheck(runId, rootPath, command);
-      },
-      catch: errorText,
-    }).pipe(
-      Effect.match({
-        onSuccess: outcome => M.CheckFinished({ runId, outcome, error: null }),
-        onFailure: error => M.CheckFinished({ runId, outcome: null, error }),
-      })
-    )
-);
-export const StopCheck = Command.make(
-  'StopCheck',
-  { args: { runId: str } },
-  ({ runId }) =>
-    task('check', async () => {
-      await check.cancelCheck(runId);
-      return Component.noop;
-    })
-);
 export const TerminalAction = Command.make(
   'TerminalAction',
   {
@@ -786,8 +634,7 @@ export const TerminalAction = Command.make(
   },
   ({ action, target }) =>
     task('terminal', async () => {
-      if (target === 'check') check.clear();
-      else if (action === 'clear') sessions.clear(target);
+      if (action === 'clear') sessions.clear(target);
       else if (action === 'restart') await sessions.restart(target);
       else if (action === 'stop') await sessions.stop(target);
       else await sessions.kill(target);
@@ -802,7 +649,6 @@ export const shellEvents = Subscription.make(
       sessions.setSink({
         changed: shell => Queue.offerUnsafe(q, M.ShellChanged({ shell })),
         closed: id => Queue.offerUnsafe(q, M.ShellClosed({ id })),
-        enter: cwd => Queue.offerUnsafe(q, M.ShellEnter({ cwd })),
       });
       yield* Effect.addFinalizer(() =>
         Effect.sync(() => sessions.setSink(null))

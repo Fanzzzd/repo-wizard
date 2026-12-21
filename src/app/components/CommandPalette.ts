@@ -22,10 +22,8 @@ import {
   Play,
   FileCode,
   FolderOpen,
-  Orbit,
   Layers,
   ListFilter,
-  GalleryVerticalEnd,
   MoonStar,
   Palette,
   BookOpen,
@@ -41,8 +39,8 @@ import {
 import { M, themes, type AppMessage, type AppModel, type H } from '../types';
 import {
   allAgents,
-  checkBusy,
   closedLoop,
+  picksFiles,
   getProbe,
   relative,
   taskAction,
@@ -203,16 +201,10 @@ export function paletteItems(m: AppModel) {
       (ready.kind === 'connect' || ready.kind === 'failed')
     )
       add(ready.label, Cpu, M.ConnectAgents(), 'Current task');
-    if (desktop && m.review && !m.checkRun && !checkBusy(m) && !m.reviewBusy)
-      add(
-        'Run check',
-        Play,
-        m.view === 'review' ? M.RunReviewCheck() : M.CheckAgain(),
-        'Current task'
-      );
-    if (!closedLoop(m))
+    if (picksFiles(m)) {
       add('Auto-select files', SearchCode, M.AutoCastContext());
-    add('Dependencies', Network, M.SummonDeps());
+      add('Dependencies', Network, M.SummonDeps());
+    }
     add('Task', Layers, M.SetView({ view: 'workspace' }), 'View');
     add('Task history', BookOpen, M.Panel({ panel: 'history' }), 'View');
     if (m.activeThreadId) {
@@ -242,14 +234,8 @@ export function paletteItems(m: AppModel) {
             'View'
           );
     }
-    add('Dependency map', Orbit, M.SetView({ view: 'constellation' }), 'View');
-    add(
-      'Repository signals',
-      GalleryVerticalEnd,
-      M.SetView({ view: 'tarot' }),
-      'View'
-    );
-    if (m.review) add('Diff', FileCheck, M.SetView({ view: 'review' }), 'View');
+    if (m.review?.files.length)
+      add('Diff', FileCheck, M.SetView({ view: 'review' }), 'View');
     add(
       m.terminalOpen ? 'Hide terminal' : 'Terminal',
       Terminal,
@@ -259,7 +245,8 @@ export function paletteItems(m: AppModel) {
       true
     );
     add('Files', FileCode, M.ToggleRightRail(), 'View');
-    add('Prompt rules', BookOpen, M.OpenModal({ modal: 'meta' }));
+    if (picksFiles(m))
+      add('Prompt rules', BookOpen, M.OpenModal({ modal: 'meta' }));
     if (m.view === 'review')
       add(
         'File details',
@@ -270,18 +257,13 @@ export function paletteItems(m: AppModel) {
     if (m.view === 'workspace') {
       if (closedLoop(m) && !isDemoPath(m.rootPath) && isIdle(m) && !m.review)
         add(
-          'Ask a question (no edits)',
+          'Ask a question (no check)',
           BookOpen,
           M.AskQuestion(),
           'Current task'
         );
-      if (!closedLoop(m))
-        add(
-          m.taskMode === 'clipboard' ? 'Preview prompt' : 'Preview agent input',
-          BookOpen,
-          M.PreviewPrompt(),
-          'Current task'
-        );
+      if (picksFiles(m))
+        add('Preview prompt', BookOpen, M.PreviewPrompt(), 'Current task');
       if (
         m.legacyClipboardEnabled &&
         m.taskMode === 'clipboard' &&
@@ -308,7 +290,6 @@ export function paletteItems(m: AppModel) {
         M.RestoreHistory({ id: entry.id }),
         'Recent'
       );
-    add('EvoKit records', BookOpen, M.OpenModal({ modal: 'evo' }));
   }
   add(
     'Toggle ' + (m.dark ? 'light' : 'dark') + ' mode',

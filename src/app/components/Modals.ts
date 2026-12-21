@@ -1,6 +1,6 @@
 import { isTauri } from '@tauri-apps/api/core';
 import { isDemoPath } from '#lib/demo_sentinel';
-import { Dialog, Drawer } from 'effect/ui/kit';
+import { Dialog } from 'effect/ui/kit';
 import {
   DialogBackdrop,
   DialogViewport,
@@ -8,12 +8,6 @@ import {
   DialogTitle,
   DialogCloseIcon,
 } from '#ui/dialog';
-import {
-  DrawerBackdrop,
-  DrawerViewport,
-  DrawerPopup,
-  DrawerTitle,
-} from '#ui/drawer';
 import {
   BookOpen,
   Check,
@@ -27,7 +21,6 @@ import {
   ShieldCheck,
   Terminal,
   Trash2,
-  X,
 } from 'lucide';
 import {
   CONTEXT_BUDGET_PRESETS,
@@ -35,7 +28,7 @@ import {
   formatTokenCount as fmt,
 } from '#lib/token_estimator';
 import { M, type H, type AppModel } from '../types';
-import { allAgents, getProbe, sumTokens, unique } from '../state/domain';
+import { allAgents, getProbe, sumTokens } from '../state/domain';
 import { threadActions } from './ThreadSidebar';
 import { ChangeDetails } from './ChangeDetails';
 import { fileCountLabel } from './ChangeNavigator';
@@ -59,7 +52,7 @@ function providers(h: H, m: AppModel) {
       .children(
         icon(h, ShieldCheck, 17),
         h.span(
-          'Connecting starts a local executable. Use trusted agents only. ACP write and terminal requests are disabled. Providers can receive code and charge for runs.'
+          'Connecting starts a local executable with your OS permissions. Use agents you trust. An agent uses its own tools, and its provider can receive code and charge for runs.'
         )
       ),
     h.div
@@ -146,8 +139,8 @@ function providers(h: H, m: AppModel) {
                 ).attr(
                   'title',
                   active
-                    ? 'New Agent tasks run on ' + a.name
-                    : 'Run new Agent tasks on ' + a.name
+                    ? 'New agent tasks already run on ' + a.name + '.'
+                    : 'Run new agent tasks on ' + a.name
                 )
         );
     }),
@@ -170,6 +163,11 @@ function providers(h: H, m: AppModel) {
       Plus,
       'outline',
       !m.customName.trim() || !m.customCommand.trim()
+    ).attr(
+      'title',
+      m.customName.trim() && m.customCommand.trim()
+        ? 'Add this command as an agent'
+        : 'Enter a name and a command first.'
     )
   );
 }
@@ -188,13 +186,13 @@ function settings(h: H, m: AppModel) {
         })
         .on('click', M.ToggleLegacyClipboard())
         .children(
-          h.span.class('grow').children('Enable legacy Copy & Paste workflow'),
+          h.span.class('grow').children('Enable legacy prompt copy'),
           h.span.class('rw-switch').children(h.span())
         ),
       h.small
         .id('legacy-clipboard-note')
         .children(
-          'Adds Legacy copy and paste to the Run menu: copy the prompt, paste the reply by hand.'
+          'Adds Legacy prompt copy to the Run menu: pick files, copy the prompt to a chat window. Nothing runs and nothing is checked.'
         ),
       m.legacyClipboardEnabled && [
         h.div.class('rw-line').children(
@@ -224,33 +222,16 @@ function settings(h: H, m: AppModel) {
           FolderTree,
           'outline'
         ),
-      ]
-    ),
-    h.hr,
-    toggleButton(
-      h,
-      'Respect .gitignore',
-      M.ToggleGitignore(),
-      m.respectGitignore,
-      FolderOpen
-    ),
-    h.label(
-      'Ignore patterns',
-      input(h, m, 'ignoreDraft', 'Comma-separated patterns')
-    ),
-    h.label(
-      'System prompt',
-      h.textarea
-        .class('rw-field')
-        .attr('rows', '4')
-        .value(m.systemDraft)
-        .on('input', valueField('systemDraft'))
-    ),
-    h.details(
-      h.summary('Advanced'),
-      h.div.class('rw-stack').children(
+        h.label(
+          'System prompt',
+          h.textarea
+            .class('rw-field')
+            .attr('rows', '4')
+            .value(m.systemDraft)
+            .on('input', valueField('systemDraft'))
+        ),
         h.div.class('rw-line').children(
-          h.span('Token budget for questions and legacy copy'),
+          h.span('Token budget'),
           picker(
             h,
             'Token budget',
@@ -267,20 +248,27 @@ function settings(h: H, m: AppModel) {
           'Put focus files at prompt edges',
           M.ToggleUOrder(),
           m.uShapedOrdering
-        )
-      )
+        ),
+      ]
+    ),
+    h.hr,
+    toggleButton(
+      h,
+      'Respect .gitignore',
+      M.ToggleGitignore(),
+      m.respectGitignore,
+      FolderOpen
+    ),
+    h.label(
+      'Ignore patterns',
+      input(h, m, 'ignoreDraft', 'Comma-separated patterns')
     ),
     h.details(
       h.summary('Diagnostics · ' + m.log.length),
       h.div.class('rw-log').children(
         h.p(
           'View ' +
-            {
-              workspace: 'Task',
-              review: 'Diff',
-              tarot: 'Repository signals',
-              constellation: 'Dependency map',
-            }[m.view] +
+            { workspace: 'Task', review: 'Diff' }[m.view] +
             ' · ' +
             fileCountLabel(m.selectedFilePaths.length) +
             ' · ' +
@@ -294,9 +282,7 @@ function settings(h: H, m: AppModel) {
             String(i + 1).padStart(2, '0') +
               '   ' +
               tag
-                .replace('Tarot', 'Signals')
                 .replace('Spell', 'Template')
-                .replace('Constellation', 'DependencyMap')
                 .replace('AutoCast', 'FindFiles')
                 .replace('Summon', 'Find')
                 .replace('Skeleton', 'Outline')
@@ -584,72 +570,16 @@ function meta(h: H, m: AppModel) {
       Plus,
       'brand',
       !m.metaName.trim() || !m.metaContent.trim()
-    )
-  );
-}
-function recordsView(h: H, m: AppModel) {
-  const records = m.evo?.records ?? [],
-    query = m.evoFilter.trim().toLowerCase();
-  const results = records.filter(
-    r =>
-      (!m.evoCategory || m.evoCategory === r.kind) &&
-      [r.id, r.title, r.summary, r.kind].join(' ').toLowerCase().includes(query)
-  );
-  return h.div.class('rw-evo').children(
-    h.div.class('rw-line').children(
-      input(h, m, 'evoFilter', 'Search EvoKit…'),
-      picker(
-        h,
-        'Category',
-        m.evoCategory,
-        [
-          { id: '', name: 'All categories' },
-          ...unique(records.map(r => r.kind)).map(id => ({ id, name: id })),
-        ],
-        value => M.SetField({ field: 'evoCategory', value })
-      )
-    ),
-    h.div.class('rw-records').children(
-      h.div.class('rw-record-list').children(
-        !results.length &&
-          h.p(
-            records.length
-              ? 'No matching entries.'
-              : 'No EvoKit records in this repository.'
-          ),
-        results.map(r =>
-          h.button
-            .attr(
-              'aria-pressed',
-              m.evoPath === r.relativePath ? 'true' : 'false'
-            )
-            .on('click', M.ReadEvo({ path: r.relativePath }))
-            .children(
-              h.small(r.id + ' · ' + r.kind + ' · ' + r.status),
-              h.p(r.title)
-            )
-        )
-      ),
-      h.article
-        .class('rw-markdown')
-        .children(
-          m.evoLoading
-            ? h.p('Loading document…')
-            : m.evoPath
-              ? m.evoText
-                  .split('\n')
-                  .map(line =>
-                    line.startsWith('#')
-                      ? h.h3(line.replace(/^#+\s*/, ''))
-                      : h.p(line || '\u00a0')
-                  )
-              : h.p('Select an entry to read the original Markdown.')
-        )
+    ).attr(
+      'title',
+      !m.metaName.trim() || !m.metaContent.trim()
+        ? 'Enter a name and the rule text first.'
+        : undefined
     )
   );
 }
 const titles = {
-  context: 'Files for questions and legacy copy',
+  context: 'Files for the legacy prompt',
   worktree: 'New task in a worktree',
   thread: 'Manage task',
   deleteThread: 'Delete task & remove worktree?',
@@ -657,11 +587,8 @@ const titles = {
   settings: 'Settings',
   meta: 'Prompt rules & context extras',
   deps: 'Dependencies',
-  answer: 'Agent reply',
   preview: 'Prompt preview',
-  evo: 'EvoKit records',
 };
-const drawerModals = ['evo', 'answer'] as const;
 const dialogModals = [
   'worktree',
   'thread',
@@ -676,23 +603,11 @@ const dialogModals = [
 
 function confirmationDialog(h: H, m: AppModel) {
   const intent = m.confirmation,
-    sample = isDemoPath(m.rootPath),
-    discard = intent?._tag === 'Discard';
-  const accept = discard
-    ? sample
-      ? 'End simulation'
-      : 'Discard'
-    : 'Replace goal';
-  const title =
-    intent && (discard ? 'Discard this change?' : 'Replace the goal?');
-  const details = () => {
-    if (intent?._tag === 'ReplaceInstructions') return intent.instructions;
-    if (discard)
-      return sample
-        ? 'The simulation ends and the sample files reset.'
-        : 'The staged change is deleted. Your files stay as they are.';
-    return '';
-  };
+    sample = isDemoPath(m.rootPath) || !!m.review?.sample;
+  const title = intent && 'Discard this change?';
+  const details = sample
+    ? 'The recorded sample result closes. Nothing was written.'
+    : 'The change is deleted from the trial. Your folder stays as it is.';
   return Dialog(h, {
     key: 'confirmation',
     props: { open: !!intent },
@@ -712,18 +627,14 @@ function confirmationDialog(h: H, m: AppModel) {
               DialogTitle(h, d).children(title ?? 'Confirm'),
               h.div
                 .class('rw-dialog-body whitespace-pre-wrap')
-                .children(details()),
+                .children(details),
               h.div
                 .class('rw-line p-4')
                 .children(
                   d.initialFocus(
-                    button(
-                      h,
-                      discard ? 'Keep the change' : 'Cancel',
-                      M.CancelConfirmation()
-                    )
+                    button(h, 'Keep the change', M.CancelConfirmation())
                   ),
-                  button(h, accept, M.Confirm(), undefined, 'brand')
+                  button(h, 'Discard', M.Confirm(), undefined, 'brand')
                 )
             )
           )
@@ -751,20 +662,26 @@ function threadDialog(
     return h.div.class('rw-stack').children(
       h.p(
         sample
-          ? 'A worktree task edits its own checkout on a new branch, apart from your current files. Sample · recorded, so nothing is created on disk.'
+          ? 'A worktree task edits its own checkout on a new branch, apart from your current files. Sample: nothing is created on disk.'
           : 'Creates a separate checkout on a new branch, so this task cannot touch the files in your current worktree. Leave the base blank to start from the project HEAD.'
       ),
       h.label(
         'Branch name',
         input(h, m, 'branchName', 'wt/new-feature')
-          .attr('aria-label', 'Branch name')
+          .attrs({
+            'aria-label': 'Branch name',
+            title: busy ? 'The worktree is being created.' : undefined,
+          })
           .disabled(busy)
           .on('keydown', e => (e.key === 'Enter' ? submit : undefined))
       ),
       h.label(
         'Base ref (optional)',
         input(h, m, 'baseRef', 'HEAD')
-          .attr('aria-label', 'Base ref (optional)')
+          .attrs({
+            'aria-label': 'Base ref (optional)',
+            title: busy ? 'The worktree is being created.' : undefined,
+          })
           .disabled(busy)
           .on('keydown', e => (e.key === 'Enter' ? submit : undefined))
       ),
@@ -772,7 +689,10 @@ function threadDialog(
       h.div
         .class('rw-line')
         .children(
-          button(h, 'Cancel', M.CloseModal(), undefined, 'ghost', busy),
+          button(h, 'Cancel', M.CloseModal(), undefined, 'ghost', busy).attr(
+            'title',
+            busy ? 'The worktree is being created.' : undefined
+          ),
           button(
             h,
             busy ? 'Creating…' : 'Create worktree',
@@ -780,6 +700,13 @@ function threadDialog(
             Plus,
             'brand',
             busy || !m.branchName.trim()
+          ).attr(
+            'title',
+            busy
+              ? 'The worktree is being created.'
+              : !m.branchName.trim()
+                ? 'Enter a branch name first.'
+                : undefined
           )
         )
     );
@@ -823,7 +750,7 @@ function threadDialog(
       : [
           h.p(
             sample
-              ? 'This removes the simulated checkout.'
+              ? 'Sample: this removes the checkout from the sample list. Nothing on disk changes.'
               : 'This is the last task in this worktree. Removing it deletes its checkout and keeps the Git branch.'
           ),
           error,
@@ -899,58 +826,6 @@ export function Modals(h: H, m: AppModel) {
   return h.div.class('contents').children(
     confirmationDialog(h, m),
     ChangeDetails(h, m),
-    drawerModals.map(kind =>
-      Drawer(h, {
-        key: kind,
-        props: { open: active === kind, swipeDirection: 'right' },
-        onEmit: {
-          RequestedOpen: () => undefined,
-          RequestedClose: () => (active === kind ? M.CloseModal() : undefined),
-          Settled: () => undefined,
-          Snapped: () => undefined,
-        },
-        view: d =>
-          h.div.class('contents').children(
-            d.portal(h.div)?.children(
-              DrawerBackdrop(h, d),
-              DrawerViewport(h, d).children(
-                DrawerPopup(h, d, {
-                  class: kind === 'evo' ? 'rw-evo-panel' : 'rw-answer-panel',
-                }).children(
-                  h.div
-                    .class('rw-line p-5 border-b')
-                    .children(
-                      DrawerTitle(h, d).children(titles[kind]),
-                      iconButton(h, 'Close', M.CloseModal(), X)
-                    ),
-                  d
-                    .content(h.div.class('rw-drawer-body'))
-                    .children(
-                      kind === 'evo'
-                        ? recordsView(h, m)
-                        : h.div
-                            .class('rw-stack')
-                            .children(
-                              !!m.single.thought.trim() &&
-                                h.details(
-                                  h.summary('Agent notes'),
-                                  h.pre
-                                    .class('rw-pre')
-                                    .children(m.single.thought)
-                                ),
-                              h.pre
-                                .class('rw-pre')
-                                .children(
-                                  m.single.rawMarkdown || 'No reply yet.'
-                                )
-                            )
-                    )
-                )
-              )
-            )
-          ),
-      })
-    ),
     dialogModals.map(kind =>
       Dialog(h, {
         key: kind,

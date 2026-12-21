@@ -10,14 +10,8 @@ import {
   type WorktreeInfo,
   type Project,
 } from '../types';
-import {
-  checkBusy,
-  getOperationTargetPath,
-  initialModel,
-  reviewCounts,
-  reviewDelta,
-  outdated,
-} from './domain';
+import { initialModel } from './domain';
+import { canAccept, isApplied, toneOf, totalStat } from './trial';
 import type { Transition } from './AppStore';
 import * as cmd from './commands';
 
@@ -29,8 +23,9 @@ export const leftDrawer = (m: AppModel) => !!m.paneWidth && m.paneWidth < 960;
 export const rightDrawer = (m: AppModel) => !!m.paneWidth && m.paneWidth < 1120;
 export const wideDiff = (m: AppModel) =>
   m.view === 'review' && !!m.review?.sideBySide;
+/** Runs and engine calls in flight. An open result needs no session to stay valid. */
 export const hasPendingSessions = (m: AppModel) =>
-  m.threads.some(s => s.review || s.reviewBusy || s.runs.length);
+  m.threads.some(s => s.reviewBusy || s.runs.length);
 export const siblingWorktreeContention = (
   m: AppModel,
   worktreePath: string,
@@ -41,9 +36,9 @@ export const siblingWorktreeContention = (
     s =>
       s.id !== excludeThreadId &&
       s.worktreePath === worktreePath &&
-      (!!s.review ||
-        s.reviewBusy ||
-        s.runs.some(r => !!r.harness || r.mode === 'edit'))
+      // The engine holds one lock per folder while it works there. An open
+      // result holds nothing: its change lives in the engine's own store.
+      (s.reviewBusy || s.runs.length > 0)
   );
 export const projectPath = (m: AppModel) => m.projectRoot || m.rootPath;
 export function localTree(
@@ -74,12 +69,15 @@ function workingState(m: AppModel | ThreadSession) {
   return {
     ...draft,
     verifyCmd: m.verifyCmd ?? '',
+    // An optional key must be absent or a value. Undefined fails the save.
+    setupCommand: m.setupCommand ?? '',
+    promptPermissions: m.promptPermissions ?? true,
+    refine: m.refine ?? '',
     maxTurns: m.maxTurns ?? 2,
     autoVerify: m.autoVerify ?? true,
     preparing: m.preparing,
     runs: m.runs,
     harness: m.harness ?? null,
-    pendingVerification: m.pendingVerification ?? null,
     reviewBusy: m.reviewBusy,
     reviewError: m.reviewError ?? '',
     content: m.content,
@@ -150,7 +148,7 @@ export function threadStatus(s: ThreadSession): ThreadStatus {
   if (working(s)) return 'working';
   if (s.review) return 'review';
   const { status } = activeRound(s);
-  if (status === 'failed' || s.harness?.stage === 'failed') return 'failed';
+  if (status === 'failed' || s.reviewError) return 'failed';
   if (status === 'applied' || status === 'done') return 'done';
   return 'idle';
 }
@@ -160,12 +158,11 @@ export function threadBadge(s: ThreadSession) {
     case 'working':
       return 'Working';
     case 'review': {
-      const review = s.review!;
-      if (reviewCounts(review).applied) return 'Applied';
-      const verdict = review.harnessVerification;
-      return verdict?.checked && !verdict.verified && !verdict.stale
-        ? 'Failed'
-        : 'Ready';
+      const receipt = s.review!.receipt;
+      if (isApplied(receipt)) return 'Applied';
+      if (toneOf(receipt) === 'bad') return 'Failed';
+      if (receipt.verdict_id === 'stale') return 'Stale';
+      return canAccept(receipt) ? 'Ready' : 'No change';
     }
     case 'failed':
       return 'Failed';
@@ -221,23 +218,15 @@ function runResult(
 ): Result | undefined {
   switch (msg._tag) {
     case 'Failed':
-      if (msg.scope === 'prompt' || msg.scope === 'review') return 'failed';
+      if (msg.scope === 'prompt') return 'failed';
       break;
-    case 'AcpDone':
-      if (s.runs.some(r => r.id === msg.id && r.target === 'single'))
-        return msg.error ? 'failed' : 'done';
-      break;
-    case 'HarnessDone':
-      if (s.runs.some(r => r.id === msg.id && r.harness))
-        return m.harness?.stage === 'failed'
-          ? 'failed'
-          : m.harness?.stage === 'empty'
-            ? undefined
-            : 'done';
+    case 'TrialDone':
+      // A run that ended without a receipt could not start or finish.
+      if (s.runs.some(r => r.id === msg.id) && !msg.receipt) return 'failed';
       break;
     case 'EditGoal':
       // Editing the goal after a stopped run puts the task back in Draft.
-      if (activeRound(s).status === 'failed' && !m.harness && !m.review)
+      if (activeRound(s).status === 'failed' && !m.reviewError && !m.review)
         return 'draft';
       break;
   }
@@ -248,7 +237,7 @@ function outcome(
   completed?: AppModel['review'],
   result?: Result
 ): ThreadRound {
-  const applied = completed && reviewCounts(completed).applied;
+  const applied = !!completed && isApplied(completed.receipt);
   const review = applied ? completed : m.review;
   let status: ThreadRound['status'];
   if (applied) status = 'applied';
@@ -263,15 +252,9 @@ function outcome(
     return round;
   // A discarded change and a run with no edit both leave the goal as a draft.
   else status = 'draft';
-  const changes = review?.changes.filter(
-    c => !applied || c.status === 'applied'
-  );
-  const touchedFiles =
-    changes?.map(c => getOperationTargetPath(c.operation)) ?? [];
-  const delta =
-    review && changes
-      ? reviewDelta(review, changes)
-      : { addedLines: 0, removedLines: 0 };
+  const touchedFiles = review?.receipt.operations.map(op => op.path) ?? [];
+  const stat = review ? totalStat(review.files) : { added: 0, removed: 0 };
+  const delta = { addedLines: stat.added, removedLines: stat.removed };
   const summary =
     status === 'applied'
       ? 'Applied ' +
@@ -308,7 +291,7 @@ export function snapshot(
     return s;
   const round =
     m.review &&
-    m.review.changes === s.review?.changes &&
+    m.review.receipt === s.review?.receipt &&
     before.status === 'reviewing'
       ? before
       : outcome(m, before, completed, result);
@@ -324,17 +307,15 @@ export function syncThread(t: Transition, previous: AppModel, msg: AppMessage) {
     s = activeThread(m);
   if (s) {
     const result = runResult(s, m, msg);
-    let next = snapshot(
-      m,
-      s,
-      msg._tag === 'ReviewFinished' && !m.review ? s.review : null,
-      result
-    );
+    // The sample closes its result in the same step as Done.
+    const closing =
+      msg._tag === 'ReviewFinished' || msg._tag === 'FinishReview';
+    let next = snapshot(m, s, closing && !m.review ? s.review : null, result);
     if (next !== s) {
       const background = s.id !== previous.activeThreadId;
       const finished =
         (!!result && result !== 'draft') ||
-        msg._tag === 'AcpDone' ||
+        msg._tag === 'TrialDone' ||
         msg._tag === 'ReviewReady';
       const resume =
         working(next) ||
@@ -393,15 +374,14 @@ export function restoreThreads(
       reviewBusy: false,
       reviewError: '',
       harness: null,
-      pendingVerification: null,
       rounds: s.rounds.map(r =>
         r.status === 'running'
           ? { ...r, status: 'draft', summary: 'Interrupted' }
           : r
       ),
-      // The folder was not watched while the app was closed, so neither a
-      // saved verdict nor a saved check can vouch for the files on disk.
-      review: s.review && outdated(s.review),
+      // A saved result is a pointer. The engine answers for it once the
+      // folder is reclaimed, and a result the engine no longer holds is dropped.
+      review: s.review,
     };
     return [session];
   });
@@ -443,6 +423,8 @@ export function hydrate(m: AppModel, s: ThreadSession) {
     drawer: null,
     menu: null,
     confirmation: null,
+    recheck: 'idle' as const,
+    trustPrompt: null,
     contextVersion: m.serial,
     fileVersion: m.serial,
     fileLoading: false,
@@ -455,17 +437,6 @@ export function hydrate(m: AppModel, s: ThreadSession) {
     openError: '',
   };
 }
-/**
- * Only the active task's folder is watched. Once a folder stops being
- * watched, nothing reports an edit there, so every result recorded for it
- * stops vouching for its files. One more check settles it.
- */
-const unwatched = (threads: AppModel['threads'], folder: string) =>
-  threads.map(s =>
-    s.worktreePath === folder && s.review && outdated(s.review) !== s.review
-      ? { ...s, review: outdated(s.review) }
-      : s
-  );
 function activate(t: Transition, s: ThreadSession) {
   const m = t.model,
     changed = m.rootPath !== s.worktreePath && !isDemoPath(m.rootPath);
@@ -477,18 +448,10 @@ function activate(t: Transition, s: ThreadSession) {
         threads: m.threads.map(item => (item === outgoing ? saved : item)),
       });
   }
-  if (changed) {
-    // The folder we leave stops being watched now. The one we enter was not
-    // watched until now, for example while its run finished in the background.
-    t.patch({
-      threads: unwatched(
-        unwatched(t.model.threads, m.rootPath),
-        s.worktreePath
-      ),
-    });
-    s = t.model.threads.find(item => item.id === s.id) ?? s;
-  }
   t.patch({ ...hydrate(m, s), activeThreadId: s.id, threadFilter: '' });
+  // Only the active folder is watched, so a result that was in the
+  // background asks the engine whether its folder moved on.
+  if (s.review && !s.review.sample) t.send(M.RecheckTrial());
   if (changed) {
     t.patch({
       fileTree: null,
@@ -498,20 +461,12 @@ function activate(t: Transition, s: ThreadSession) {
       context: [],
       gitStatus: null,
       workspaceVersion: m.serial,
-      constellation: null,
-      archaeology: null,
-      evo: null,
-      evoText: '',
-      evoPath: null,
-      evoVersion: m.serial,
-      starPath: null,
+      detected: null,
       probes: [],
       probing: [],
     });
     t.send(M.RefreshFiles());
-    t.issue(
-      cmd.DetectVerify.make({ rootPath: s.worktreePath, version: m.serial })
-    );
+    t.issue(cmd.DetectCheck.make({ rootPath: s.worktreePath }));
   } else if (
     !isDemoPath(m.rootPath) ||
     s.context.length !== s.selectedFilePaths.length ||
@@ -573,14 +528,10 @@ export function updateThreads(t: Transition, msg: AppMessage) {
     if (
       !sample &&
       path !== m.rootPath &&
-      (m.review ||
-        m.threads.some(
-          s => s.worktreePath === m.rootPath && (s.review || s.reviewBusy)
-        ))
+      (m.reviewBusy ||
+        m.threads.some(s => s.worktreePath === m.rootPath && s.reviewBusy))
     ) {
-      warn(
-        'Accept or discard the change in this folder before switching folders.'
-      );
+      warn('Wait for the change in this folder to settle before switching.');
       return false;
     }
     return true;
@@ -647,13 +598,7 @@ export function updateThreads(t: Transition, msg: AppMessage) {
       return;
     }
   }
-  if (
-    m.worktreeBusy ||
-    m.loading ||
-    checkBusy(m) ||
-    m.preparing ||
-    m.reviewBusy
-  )
+  if (m.worktreeBusy || m.loading || m.preparing || m.reviewBusy)
     return warn('Wait for the current operation to finish.');
   switch (msg._tag) {
     case 'SelectThread': {
@@ -782,11 +727,14 @@ export function updateThreads(t: Transition, msg: AppMessage) {
 export function eventOwner(m: AppModel, msg: AppMessage) {
   switch (msg._tag) {
     case 'AcpChunk':
-    case 'AcpDone':
-    case 'HarnessProgressed':
-    case 'HarnessDone':
+    case 'TrialProgressed':
+    case 'PermissionAsked':
+    case 'TrialDone':
       return m.threads.find(s => s.runs.some(r => r.id === msg.id))?.id;
     case 'ReviewReady':
+    case 'TrialUpdated':
+    case 'TrialUndone':
+    case 'ReviewFinished':
     case 'Failed':
       return msg.owner;
   }

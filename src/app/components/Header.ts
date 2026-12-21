@@ -5,7 +5,6 @@ import { isDemoPath } from '#lib/demo_sentinel';
 import {
   X,
   AudioLines,
-  BookOpen,
   ChevronDown,
   Cpu,
   Ellipsis,
@@ -24,13 +23,8 @@ import {
 } from 'lucide';
 import { SAMPLE_NAME } from '#lib/demo_sentinel';
 import { M, themes, type H, type AppModel } from '../types';
-import {
-  activeThread,
-  leftDrawer,
-  rightDrawer,
-  projectPath,
-} from '../state/threads';
-import { basename, closedLoop } from '../state/domain';
+import { leftDrawer, rightDrawer, projectPath } from '../state/threads';
+import { basename, picksFiles } from '../state/domain';
 import {
   icon,
   iconButton,
@@ -74,21 +68,18 @@ export function PreferencesPanel(h: H, m: AppModel) {
 export function Header(h: H, m: AppModel) {
   const sample = isDemoPath(m.rootPath),
     desktop = isTauri() && !sample,
-    edit = closedLoop(m),
-    thread = activeThread(m);
+    edit = !picksFiles(m);
   const mark = h.img.attrs({
     src: '/wand.svg',
     alt: '',
     width: '30',
     height: '30',
   });
-  const tool = m.view === 'constellation' || m.view === 'tarot';
   const repo = sample ? SAMPLE_NAME : basename(projectPath(m));
   const shellAlive = m.shells.some(s => s.state !== 'exited');
   return h.header.class('rw-top').children(
     h.div.class('rw-identity').children(
       m.rootPath &&
-        !tool &&
         iconButton(h, 'Tasks', M.ToggleLeftRail(), PanelLeft).attr(
           'aria-pressed',
           (leftDrawer(m) ? m.drawer === 'threads' : m.leftRailOpen)
@@ -117,7 +108,7 @@ export function Header(h: H, m: AppModel) {
               p
                 .trigger({
                   element: h.button.class('rw-repository').attrs({
-                    title: sample ? 'Sample · recorded' : m.rootPath,
+                    title: sample ? 'Sample · nothing runs here' : m.rootPath,
                     'aria-label': 'Project · ' + repo,
                   }),
                 })
@@ -132,7 +123,9 @@ export function Header(h: H, m: AppModel) {
                     p
                       .title(h.h2)
                       .children(
-                        sample ? repo + ' · Sample · recorded' : m.rootPath
+                        sample
+                          ? repo + ' · Sample · nothing runs here'
+                          : m.rootPath
                       ),
                     desktop &&
                       row(h, 'Open repository', M.OpenFolder(), FolderOpen),
@@ -169,22 +162,12 @@ export function Header(h: H, m: AppModel) {
           .class('rw-sample')
           .attr(
             'title',
-            'A recording made by the real rw binary. Nothing runs in the browser.'
+            'The bundled shop-app sample. Nothing runs here and nothing is written.'
           )
-          .children('Sample', h.span(' · recorded'))
+          .children('Sample', h.span(' · nothing runs here'))
     ),
-    h.div
-      .class('rw-top-mid')
-      .children(
-        m.rootPath && tool
-          ? button(h, 'Back to task', M.SetView({ view: 'workspace' }))
-          : m.rootPath &&
-              h.strong
-                .class('rw-top-title truncate')
-                .children(thread?.title ?? 'New task')
-      ),
+    h.div.class('rw-top-mid'),
     m.rootPath &&
-      !tool &&
       h.button
         .class('rw-files-toggle')
         .attrs({
@@ -208,7 +191,6 @@ export function Header(h: H, m: AppModel) {
               .children(String(m.selectedFilePaths.length))
         ),
     m.rootPath &&
-      !tool &&
       h.button
         .class('rw-files-toggle rw-term-toggle')
         .attrs({
@@ -234,8 +216,6 @@ export function Header(h: H, m: AppModel) {
         desktop && row(h, 'Set up agents', M.OpenModal({ modal: 'acp' }), Cpu),
         m.rootPath &&
           row(h, 'Task history', M.Panel({ panel: 'history' }), History),
-        m.rootPath &&
-          row(h, 'EvoKit records', M.OpenModal({ modal: 'evo' }), BookOpen),
         desktop &&
           m.rootPath &&
           row(h, 'Refresh files', M.RefreshFiles(), RefreshCw),

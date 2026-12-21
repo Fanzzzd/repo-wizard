@@ -135,12 +135,17 @@ describe('Monaco diff lifetime', () => {
         fontLigatures: false,
       })
     );
-    for (const pane of [left, right]) {
+    for (const [pane, ariaLabel] of [
+      [left, 'Proposal A'],
+      [right, 'Proposal B'],
+    ] as const) {
+      // The diff widget drops the names given at creation, so each pane gets its own.
       expect(pane.updateOptions).toHaveBeenCalledWith(
         expect.objectContaining({
           lineDecorationsWidth: 8,
           overviewRulerLanes: 0,
           overviewRulerBorder: false,
+          ariaLabel,
         })
       );
       pane.select();

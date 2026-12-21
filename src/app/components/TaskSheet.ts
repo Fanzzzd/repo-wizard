@@ -5,7 +5,6 @@ import {
   CircleAlert,
   CircleCheck,
   CircleDot,
-  CircleSlash,
   CircleStop,
   CircleX,
   Clipboard,
@@ -17,41 +16,56 @@ import {
   Play,
   Plug,
   Settings2,
+  ShieldAlert,
   X,
 } from 'lucide';
 import type { IconNode } from 'lucide';
 import type { View } from 'effect/ui';
 import { Button } from '#ui/button';
-import { isDemoPath, SAMPLE_NAME } from '#lib/demo_sentinel';
-import { M, type AppMessage, type AppModel, type H } from '../types';
+import { isDemoPath, SAMPLE_NAME, SAMPLE_RUN_ID } from '#lib/demo_sentinel';
+import type { TrialReceipt } from '../../types';
+import {
+  Confirmation,
+  M,
+  type AppMessage,
+  type AppModel,
+  type H,
+} from '../types';
 import {
   allAgents,
   canRunTask,
-  checkBusy,
   closedLoop,
-  getOperationTargetPath,
   getProbe,
   isIdle,
-  reviewCheckStatus,
   runReadiness,
   taskAction,
 } from '../state/domain';
-import { autoVerifyOn, maxTurnsOf } from '../state/turns';
+import { autoVerifyOn, maxTurnsOf, promptsOn } from '../state/turns';
 import {
   holdingThread,
   pipeline,
   planLine,
-  sheetFacts,
   sheetState,
   sheetTitle,
   sheetTone,
-  uncheckedReason,
-  type SheetFacts,
   type SheetState,
   type Step,
   type Tone,
 } from '../state/sheet';
 import { activeRound, activeThread, projectPath } from '../state/threads';
+import {
+  cardActions,
+  changedLine,
+  checkLine,
+  checkSentence,
+  checkVerdict,
+  classLabels,
+  inert,
+  inertLine,
+  isApplied,
+  type TrialAction,
+  type TrialActionId,
+} from '../state/trial';
 import { button, icon, key, modKey, picker, popover, row } from './controls';
 import { FocusCurrent } from './ChangeNavigator';
 
@@ -70,6 +84,10 @@ const baseName = (path: string) =>
     .replace(/[\\/]+$/, '')
     .split(/[\\/]/)
     .pop() ?? path;
+
+/** The engine's notice, for the moment before the engine has answered. */
+export const TRUST_NOTICE =
+  'A trial copy is not a sandbox. Agent, setup and check commands run with your OS permissions. They can affect things outside this folder. Undo cannot reverse those effects.';
 
 /** The one filled button of a state. Tests count these. */
 const primary = (
@@ -103,9 +121,9 @@ const stepWords: Record<Step['state'], string> = {
   active: 'in progress',
   done: 'done',
   failed: 'failed',
-  skipped: 'skipped',
+  skipped: 'not confirmed',
 };
-/** Read, Edit, Check, Result. A row as a receipt, a list while running. */
+/** Copy, Agent, Check, Result. A row as a receipt, a list while running. */
 function steps(
   h: H,
   list: readonly Step[],
@@ -148,7 +166,8 @@ const toggle = (
   label: string,
   message: AppMessage,
   on: boolean,
-  disabled: boolean
+  disabled: boolean,
+  reason = ''
 ) =>
   h.button
     .class('rw-option rw-set-switch')
@@ -156,6 +175,7 @@ const toggle = (
       type: 'button',
       role: 'switch',
       'aria-checked': on ? 'true' : 'false',
+      title: (disabled && reason) || undefined,
     })
     .disabled(disabled)
     .on('click', message)
@@ -164,52 +184,82 @@ const toggle = (
       h.span.class('rw-switch').children(h.span())
     );
 
-/** Agent, model, check command and the two switches. Nothing else is a setting. */
-function changeBody(h: H, m: AppModel, only?: 'check') {
+/** The check and setup a run would pin, as the engine will see them. */
+function pinnedPlan(m: AppModel) {
+  if (!autoVerifyOn(m)) return { check: '', kind: '', setup: '' };
+  const typed = (m.verifyCmd ?? '').trim();
+  const check = inertLine(typed || (m.detected?.command ?? ''));
+  return {
+    check,
+    // A typed command passes or fails by its exit code alone.
+    kind: !check
+      ? ''
+      : typed
+        ? classLabels.exit_code_only
+        : classLabels[m.detected?.class ?? 'none'],
+    setup: check ? inertLine((m.setupCommand ?? '').trim()) : '',
+  };
+}
+
+/** Agent, model, check, setup and the run switches. Nothing else is a setting. */
+function changeBody(h: H, m: AppModel) {
   const sample = isDemoPath(m.rootPath),
     locked = sample || !isIdle(m),
     agents = allAgents(m).filter(a => a.available),
     agent = m.selectedAgentId,
     probe = getProbe(m, agent),
     models = probe?.models ?? [],
-    retry = maxTurnsOf(m) > 1;
-  const command = h.input
-    .class('rw-field')
-    .attrs({
-      'aria-label': 'Check command',
-      placeholder: 'For example: npm test',
-      autocomplete: 'off',
-      spellcheck: 'false',
-    })
-    .disabled(sample || checkBusy(m))
-    .value(m.verifyCmd ?? '')
-    .on('input', e => M.SetVerifyCmd({ value: e.value }));
+    retry = maxTurnsOf(m) > 1,
+    found = inertLine(m.detected?.command ?? ''),
+    // A control that is off says why.
+    lock = sample
+      ? 'Sample: these are the recorded settings. Open a folder to change them.'
+      : !isIdle(m)
+        ? 'Settings are fixed while this task is working.'
+        : '',
+    needsCheck = lock || 'Turn on Run the check first.';
+  const command = (
+    label: string,
+    value: string,
+    placeholder: string,
+    change: (value: string) => AppMessage,
+    disabled: boolean,
+    reason = lock
+  ) =>
+    h.input
+      .class('rw-field')
+      .attrs({
+        'aria-label': label,
+        placeholder,
+        autocomplete: 'off',
+        spellcheck: 'false',
+        title: (disabled && reason) || undefined,
+      })
+      .disabled(disabled)
+      .value(value)
+      .on('input', e => change(e.value));
   return h.div.class('rw-set').children(
-    !only &&
-      field(
+    field(
+      h,
+      'Agent',
+      picker(
         h,
         'Agent',
-        picker(
-          h,
-          'Agent',
-          sample ? '' : agent,
-          sample
-            ? [{ id: '', name: 'Sample agent (recorded)' }]
-            : [
-                ...(!agent ? [{ id: '', name: 'Choose agent' }] : []),
-                ...agents,
-              ],
-          value => M.SelectAgent({ id: value }),
-          locked || !agents.length
-        ),
-        !sample &&
-          button(h, 'Set up', M.OpenModal({ modal: 'acp' }), Settings2).attrs({
-            'aria-label': 'Set up agents',
-            title: 'Add, connect or remove local agents',
-          })
+        sample ? '' : agent,
+        sample
+          ? [{ id: '', name: 'Sample agent (recorded)' }]
+          : [...(!agent ? [{ id: '', name: 'Choose agent' }] : []), ...agents],
+        value => M.SelectAgent({ id: value }),
+        locked || !agents.length,
+        lock || 'No agent is set up yet. Use Set up.'
       ),
-    !only &&
       !sample &&
+        button(h, 'Set up', M.OpenModal({ modal: 'acp' }), Settings2).attrs({
+          'aria-label': 'Set up agents',
+          title: 'Add, connect or remove local agents',
+        })
+    ),
+    !sample &&
       !!models.length &&
       field(
         h,
@@ -223,43 +273,94 @@ function changeBody(h: H, m: AppModel, only?: 'check') {
             ...models,
           ],
           value => M.SelectModel({ id: value }),
-          locked
+          locked,
+          lock
         )
       ),
     field(
       h,
       'Check command',
-      command,
+      command(
+        'Check command',
+        m.verifyCmd ?? '',
+        found || 'For example: npm test',
+        value => M.SetVerifyCmd({ value }),
+        locked
+      ),
       !sample &&
-        link(h, 'Reset', M.ResetVerifyCmd(), checkBusy(m)).attr(
+        link(h, 'Reset', M.ResetVerifyCmd(), locked).attr(
           'title',
-          'Use the command found for this project'
+          lock || 'Use the command found for this folder'
         )
     ),
-    !only &&
-      toggle(h, 'Run the check', M.ToggleAutoVerify(), autoVerifyOn(m), locked),
-    !only &&
-      toggle(
-        h,
-        'Try again once if the check fails',
-        M.SetMaxTurns({ value: retry ? 1 : 2 }),
-        retry,
-        locked || !autoVerifyOn(m)
+    h.p
+      .class('rw-set-note')
+      .children(
+        found
+          ? 'Found for this folder: ' +
+              found +
+              ' (' +
+              classLabels[m.detected?.class ?? 'none'] +
+              '). A command you type passes or fails by its exit code only.'
+          : 'No check was found for this folder. A command you type passes or fails by its exit code only.'
       ),
-    sample &&
-      h.p
-        .class('rw-set-note')
-        .children('Sample: these are the recorded settings.')
+    field(
+      h,
+      'Setup command (optional)',
+      command(
+        'Setup command',
+        m.setupCommand ?? '',
+        'For example: npm ci',
+        value => M.SetField({ field: 'setupCommand', value }),
+        locked || !autoVerifyOn(m),
+        needsCheck
+      )
+    ),
+    h.p
+      .class('rw-set-note')
+      .children(
+        'Setup runs before the check, in the fresh copy. It needs a check. After Accept you run it yourself in your folder.'
+      ),
+    toggle(
+      h,
+      'Run the check',
+      M.ToggleAutoVerify(),
+      autoVerifyOn(m),
+      locked,
+      lock
+    ),
+    toggle(
+      h,
+      'Try again once if the check fails',
+      M.SetMaxTurns({ value: retry ? 1 : 2 }),
+      retry,
+      locked || !autoVerifyOn(m),
+      needsCheck
+    ),
+    toggle(
+      h,
+      'Ask me before the agent uses a tool',
+      M.TogglePermissionPrompts(),
+      promptsOn(m),
+      locked,
+      lock
+    ),
+    h.p
+      .class('rw-set-note')
+      .children(
+        'A request that names a path outside the trial copy is always denied.'
+      ),
+    !!lock && h.p.class('rw-reason').children(lock)
   );
 }
-const changeMenu = (h: H, m: AppModel, text = 'Change…', only?: 'check') =>
+const changeMenu = (h: H, m: AppModel, text = 'Change…') =>
   popover(
     h,
     m,
     'change',
-    only ? 'Set a check command' : 'Change agent, model and check',
+    'Change agent, model, check and setup',
     null,
-    () => changeBody(h, m, only),
+    () => changeBody(h, m),
     { text, align: 'start' }
   );
 
@@ -303,9 +404,9 @@ function goalField(h: H, m: AppModel, onRun: AppMessage | undefined) {
     );
 }
 const goalText = (h: H, m: AppModel) =>
-  h.p.class('rw-goal-text').children(m.instructions || 'No goal yet.');
+  h.p.class('rw-goal-text').children(inert(m.instructions) || 'No goal yet.');
 
-/** Legacy copy and paste. Off unless enabled in Settings. */
+/** Legacy prompt copy. Off unless enabled in Settings. */
 function legacy(h: H, m: AppModel) {
   const ready =
     isIdle(m) && !m.loading && !m.contextBusy && !m.contextPending && !m.review;
@@ -314,7 +415,7 @@ function legacy(h: H, m: AppModel) {
     h.p
       .class('rw-plan')
       .children(
-        'Legacy copy: the prompt goes to the clipboard and you paste the reply back. ',
+        'Legacy copy: the prompt goes to the clipboard for a chat window. Nothing runs and nothing is checked. ',
         link(h, 'Use an agent instead', M.SetTaskMode({ mode: 'single' }))
       ),
     h.div
@@ -339,33 +440,48 @@ function legacy(h: H, m: AppModel) {
         primary(h, 'Generate & Copy Prompt', M.CopyPrompt(), Clipboard, !ready),
         button(h, 'Preview', M.PreviewPrompt(), Eye, 'outline', !ready)
       ),
-    m.composerMode === 'edit' &&
-      !m.review &&
-      h.div.class('rw-paste').children(
-        h.label.attr('for', 'legacy-reply').children('Paste the reply'),
-        h.textarea
-          .id('legacy-reply')
-          .class('rw-field')
-          .attrs({
-            placeholder: 'Paste the full Markdown reply here…',
-            spellcheck: 'false',
-            rows: '4',
-          })
-          .value(m.legacy)
-          .on('input', e => M.SetField({ field: 'legacy', value: e.value })),
-        button(
-          h,
-          'Stage the change',
-          M.StartReviewFromMarkdown({
-            markdown: m.legacy,
-            sourceModel: 'Clipboard',
-          }),
-          undefined,
-          'outline',
-          !isIdle(m) || !m.legacy.trim()
-        )
+    h.p
+      .class('rw-disclosure')
+      .children(
+        plural(m.selectedFilePaths.length, 'file') + ' selected. ',
+        link(h, 'Choose files', M.OpenModal({ modal: 'context' }))
       ),
   ];
+}
+
+/** Check, setup and tries, fixed before the agent starts and shown before Run. */
+function pinnedFacts(h: H, m: AppModel) {
+  const plan = pinnedPlan(m);
+  const fact = (label: string, ...values: Kid[]) =>
+    h.div.children(h.dt(label), h.dd.children(...values));
+  return h.dl
+    .class('rw-facts rw-pinned')
+    .attr('aria-label', 'What this run will do')
+    .children(
+      fact(
+        'Check',
+        plan.check
+          ? [
+              h.span.class('rw-mono').children(plan.check),
+              h.span(plan.kind + ', in a second fresh copy'),
+            ]
+          : h.span(autoVerifyOn(m) ? 'none found' : 'off')
+      ),
+      !!plan.setup &&
+        fact(
+          'Setup',
+          h.span.class('rw-mono').children(plan.setup),
+          h.span('before the check')
+        ),
+      fact(
+        'Tries',
+        h.span(
+          plan.check
+            ? 'up to ' + maxTurnsOf(m)
+            : '1, because nothing checks the first'
+        )
+      )
+    );
 }
 
 function draft(h: H, m: AppModel, state: SheetState) {
@@ -396,36 +512,37 @@ function draft(h: H, m: AppModel, state: SheetState) {
       loop
         ? row(
             h,
-            'Ask a question (no edits)',
+            'Ask a question (no check)',
             M.AskQuestion(),
             MessageCircleQuestion
           )
         : row(
             h,
-            'Make a change (edits files)',
+            'Make a change (with a check)',
             M.SetTaskMode({ mode: 'single' }),
             Pencil
           ),
-      !loop && row(h, 'Preview the prompt', M.PreviewPrompt(), Eye),
       m.legacyClipboardEnabled &&
         row(
           h,
-          'Legacy copy and paste',
+          'Legacy prompt copy',
           M.SetTaskMode({ mode: 'clipboard' }),
           Clipboard
         )
     )
   );
   const hint = sample
-    ? ''
-    : ready.hint || (m.loading ? 'Loading the repository…' : '');
+    ? canRun
+      ? ''
+      : 'Write a goal to see the recorded run.'
+    : ready.hint || (m.loading ? 'Loading the folder…' : '');
   return [
     goalField(h, m, canRun && !holder ? run.message : undefined),
     round?.status === 'applied' &&
       h.p
         .class('rw-last')
         .children(
-          'Done. ' +
+          'Last round: ' +
             plural(round.touchedFiles.length, 'file') +
             ' written, +' +
             round.addedLines +
@@ -434,6 +551,7 @@ function draft(h: H, m: AppModel, state: SheetState) {
             '.'
         ),
     h.p.class('rw-plan').children(planLine(m) + ' ', changeMenu(h, m)),
+    loop && pinnedFacts(h, m),
     loop && steps(h, pipeline(m, state), 'row'),
     state === 'Held' &&
       h.p
@@ -453,73 +571,172 @@ function draft(h: H, m: AppModel, state: SheetState) {
               })
                 .attrs({
                   'data-primary': 'true',
-                  title: modKey('Enter') + ' in the goal',
+                  'aria-describedby': hint ? 'run-hint' : undefined,
+                  title:
+                    !canRun && hint ? hint : modKey('Enter') + ' in the goal',
                 })
                 .children(icon(h, Play), run.label, key(h, modKey('↵'))),
               more
             )),
       !!hint &&
         h.span
+          .id('run-hint')
           .class('rw-run-hint')
           .attrs({ 'data-state': ready.kind, role: 'status' })
           .children(hint)
     ),
-    loop &&
-      !sample &&
-      h.p
-        .class('rw-disclosure')
-        .children(
-          'Your agent reads the files the harness picks. The check runs on this machine.'
+    h.p
+      .class('rw-disclosure')
+      .children(
+        sample
+          ? 'Sample: Run shows one recorded run of the bundled shop-app. No agent starts, no check runs and nothing is written.'
+          : 'Your folder changes only when you accept. A trial copy is not a sandbox: the agent, setup and check run with your OS permissions.'
+      ),
+  ];
+}
+
+/** Asked once per folder, before its first agent run. */
+function trust(h: H, m: AppModel) {
+  const plan = pinnedPlan(m),
+    commands = [plan.setup, plan.check].filter(Boolean);
+  return [
+    goalText(h, m),
+    h.article
+      .class('rw-card rw-trust')
+      .attrs({ 'data-tone': 'warning', 'aria-labelledby': 'trust-title' })
+      .children(
+        h.div.class('rw-card-title').children(
+          h.span
+            .class('rw-card-icon')
+            .attr('aria-hidden', 'true')
+            .children(icon(h, ShieldAlert, 16)),
+          h.h2.id('trust-title').children('Run an agent in this folder?')
         ),
-    !loop &&
-      h.p
-        .class('rw-disclosure')
-        .children(
-          plural(m.selectedFilePaths.length, 'file') + ' selected. ',
-          link(h, 'Choose files', M.OpenModal({ modal: 'context' }))
+        h.p
+          .id('trust-notice')
+          .class('rw-card-text')
+          .children(inert(m.trustNotice || TRUST_NOTICE)),
+        h.dl.class('rw-facts').children(
+          h.div.children(
+            h.dt('Folder'),
+            h.dd.children(h.span.class('rw-mono').children(m.rootPath))
+          ),
+          h.div.children(
+            h.dt('Runs'),
+            h.dd.children(
+              h.span('your agent'),
+              commands.map(command =>
+                h.span.key(command).class('rw-mono').children(command)
+              )
+            )
+          )
         ),
+        h.p
+          .class('rw-note')
+          .children(
+            'You are asked once per folder. Nothing has started and your folder is unchanged.'
+          ),
+        h.div
+          .class('rw-card-actions')
+          .children(
+            primary(h, 'Trust this folder and run', M.TrustFolder()).attr(
+              'aria-describedby',
+              'trust-notice'
+            ),
+            button(h, 'Not now', M.DeclineTrust(), undefined, 'outline')
+          )
+      ),
   ];
 }
 
 function running(h: H, m: AppModel) {
   const run = m.runs[0],
-    loop = closedLoop(m) || !!run?.harness,
+    progress = m.harness,
+    asked = progress?.permissions[0],
+    waiting = (progress?.permissions.length ?? 0) - 1,
+    stopping = m.single.streamStatus === 'Stopping…',
     output = [m.single.thought, m.single.rawMarkdown]
-      .map(text => text.trim())
+      .map(text => inert(text).trim())
       .filter(Boolean)
       .join('\n\n');
   return [
     goalText(h, m),
-    loop
-      ? steps(h, pipeline(m, 'Running'), 'list', m.single.elapsed)
-      : h.p
-          .class('rw-working')
-          .attr('role', 'status')
-          .children(
-            'Your agent is answering',
-            !!m.single.elapsed && ' · ' + clock(m.single.elapsed)
-          ),
-    loop &&
-      !isDemoPath(m.rootPath) &&
-      h.p
-        .class('rw-note')
+    steps(h, pipeline(m, 'Running'), 'list', m.single.elapsed),
+    h.p
+      .class('rw-working')
+      .attr('role', 'status')
+      .children(inertLine(m.single.streamStatus) || 'Starting.'),
+    !!asked &&
+      h.section
+        .key(asked.requestId)
+        .class('rw-card rw-permission')
+        .attrs({
+          'data-tone': 'warning',
+          'aria-labelledby': 'permission-title',
+        })
         .children(
-          'The change is tried in your folder for the check, then put back.'
+          h.div.class('rw-card-title').children(
+            h.span
+              .class('rw-card-icon')
+              .attr('aria-hidden', 'true')
+              .children(icon(h, ShieldAlert, 16)),
+            h.h2.id('permission-title').children('The agent asks to use a tool')
+          ),
+          h.p
+            .id('permission-what')
+            .class('rw-card-text rw-mono')
+            .children(inertLine(asked.title) || 'unnamed tool'),
+          h.p
+            .class('rw-note')
+            .children(
+              'It names no path outside the trial copy. The tool still runs with your OS permissions.' +
+                (waiting > 0
+                  ? ' ' + plural(waiting, 'more request') + ' waiting.'
+                  : '')
+            ),
+          h.div
+            .class('rw-card-actions')
+            .children(
+              button(
+                h,
+                'Allow once',
+                M.AnswerPermission({ allow: true }),
+                undefined,
+                'outline'
+              ).attr('aria-describedby', 'permission-what'),
+              button(
+                h,
+                'Deny',
+                M.AnswerPermission({ allow: false }),
+                undefined,
+                'outline'
+              ).attr('aria-describedby', 'permission-what')
+            )
         ),
     !!output &&
-      h.details.class('rw-more').children(h.summary('Details'), h.pre(output)),
-    h.div
-      .class('rw-task-actions')
-      .children(
-        button(
-          h,
-          'Cancel',
-          run ? M.CancelAcpRun({ id: run.id }) : M.Menu({ menu: null }),
-          CircleStop,
-          'outline',
-          !run
-        ).attr('data-primary', 'true')
-      ),
+      h.details
+        .class('rw-more')
+        .children(h.summary('Agent output'), h.pre(output)),
+    h.div.class('rw-task-actions').children(
+      button(
+        h,
+        stopping ? 'Stopping…' : 'Stop',
+        run ? M.CancelAcpRun({ id: run.id }) : M.Menu({ menu: null }),
+        CircleStop,
+        'outline',
+        !run || stopping
+      ).attrs({
+        'data-primary': 'true',
+        title: !run
+          ? 'The run is starting.'
+          : stopping
+            ? 'Waiting for the engine to remove the copies.'
+            : 'Stop the agent and the check. Your folder stays unchanged.',
+      }),
+      !!progress?.checking &&
+        !isDemoPath(m.rootPath) &&
+        link(h, 'Show check output', M.SetTerminalTab({ tab: 'check' }))
+    ),
   ];
 }
 
@@ -529,231 +746,359 @@ const toneIcons: Record<Tone, IconNode> = {
   danger: CircleX,
   neutral: CircleDot,
 };
-function cardIcon(state: SheetState, tone: Tone) {
-  if (state === 'Applied') return Check;
-  if (state === 'NoChange') return CircleSlash;
-  return toneIcons[tone];
-}
 
-/** The word after the check command. It reports what ran, nothing more. */
-function checkWord(m: AppModel, state: SheetState, f: SheetFacts) {
-  const recorded = f.sample ? ' (recorded)' : '';
-  if (state === 'Applied' || state === 'Partial') {
-    const later = m.review && reviewCheckStatus(m.review, checkBusy(m));
-    if (later)
-      return later.state === 'running'
-        ? 'running…'
-        : later.stale
-          ? 'out of date'
-          : later.state === 'passed'
-            ? 'passed after applying'
-            : later.state === 'failed'
-              ? 'failed after applying'
-              : 'no result';
-    if (!f.checked) return 'not run';
-    if (f.stale) return 'out of date';
-    return (f.verified ? 'passed' : 'failed') + ' before applying' + recorded;
-  }
-  if (!f.checked) return 'not run';
-  if (f.stale) return 'out of date';
-  return (f.verified ? 'passed' : 'failed') + recorded;
-}
-
-function facts(h: H, m: AppModel, state: SheetState, f: SheetFacts) {
-  const fact = (label: string, ...values: Kid[]) =>
-    h.div.children(h.dt(label), h.dd.children(...values));
-  const later = m.review?.check?.command;
-  const command = (state === 'Applied' && later) || f.command;
-  return h.dl
-    .class('rw-facts')
+const pathList = (h: H, label: string, paths: readonly string[]) =>
+  !!paths.length &&
+  h.div
+    .class('rw-paths')
     .children(
-      fact(
-        'Changed',
-        h.span(plural(f.changed, 'file')),
-        h.span
-          .class('rw-mono')
-          .children('+' + f.addedLines + ' -' + f.removedLines)
-      ),
-      fact(
-        'Check',
-        !!command && h.span.class('rw-mono').children(command),
-        h.span(checkWord(m, state, f))
-      ),
-      f.tries > 0 &&
-        fact('Tries', h.span(f.tries + ' of ' + Math.max(f.tries, f.maxTries)))
+      h.p(label),
+      h.ul.children(paths.map(path => h.li.key(path).children(inertLine(path))))
     );
+
+const short = (hash: string | null) => (hash ? hash.slice(0, 12) : 'none');
+/** What the engine recorded, for anyone who wants to compare two runs. */
+function receiptDetails(h: H, r: TrialReceipt) {
+  const fact = (label: string, value: string) =>
+    h.div.children(
+      h.dt(label),
+      h.dd.children(h.span.class('rw-mono').children(inertLine(value)))
+    );
+  return h.details.class('rw-more rw-receipt').children(
+    h.summary('Receipt'),
+    h.dl
+      .class('rw-facts')
+      .children(
+        fact('Run', r.run_id),
+        fact('Diff', 'sha256 ' + r.diff_sha256),
+        fact('Base', r.base_fingerprint),
+        !!r.base_commit && fact('Commit', r.base_commit),
+        fact('Env', r.env),
+        fact('Check', r.check_command ?? 'none'),
+        fact('Source', r.check_source),
+        fact('Class', classLabels[r.evidence_class]),
+        fact('Agent', r.agent_id),
+        fact('Version', r.rw_version)
+      ),
+    !!r.operations.length &&
+      h.ul
+        .class('rw-card-files')
+        .attr('aria-label', 'File hashes')
+        .children(
+          r.operations.map(op =>
+            h.li
+              .key(op.path)
+              .children(
+                inertLine(op.path) +
+                  '  ' +
+                  op.kind +
+                  '  ' +
+                  short(op.before_sha256) +
+                  ' → ' +
+                  short(op.after_sha256)
+              )
+          )
+        )
+  );
 }
 
-function outcome(h: H, m: AppModel, state: SheetState) {
-  const f = sheetFacts(m),
-    tone = sheetTone(state, f),
-    review = m.review,
-    checking = checkBusy(m),
-    busy = m.reviewBusy || checking,
-    viewDiff = M.SetView({ view: 'review' }),
-    accept = f.sample ? 'Simulate accept' : 'Accept',
-    undo = f.sample ? 'Simulate undo' : 'Undo',
-    hasCommand = !!((m.verifyCmd ?? '').trim() || f.command);
-  const failedFiles =
-    review?.changes
-      .filter(c => c.status === 'error')
-      .map(c => getOperationTargetPath(c.operation)) ?? [];
-  const reason = review?.error || m.reviewError || '';
-  const lines = f.diagnostic.split('\n'),
-    head = lines.slice(0, 8).join('\n');
-  const details = [m.harness?.diagnostic ?? '', m.single.rawMarkdown]
-    .map(text => text.trim())
-    .filter(Boolean)
-    .join('\n\n');
-  const blocker = state === 'Failed' ? holdingThread(m) : undefined;
-  const staged = !!review && f.applied === 0;
-  const discard = button(
-    h,
-    'Discard',
-    M.FinishReview(),
-    undefined,
-    state === 'Ready' ? 'outline' : 'ghost',
-    busy
-  );
-  const actions: Partial<Record<SheetState, () => Kid[]>> = {
-    Ready: () => [
-      primary(h, accept, M.ApplyAllChanges(), undefined, busy),
-      discard,
-      link(h, 'View diff', viewDiff),
-    ],
-    Unchecked: () => [
-      primary(h, 'View diff', viewDiff),
+const actionMessages: Record<TrialActionId, AppMessage> = {
+  accept: M.AcceptTrial(),
+  view: M.SetView({ view: 'review' }),
+  refine: M.RefineTrial(),
+  discard: M.RequestConfirmation({ intent: Confirmation.Discard() }),
+  undo: M.UndoTrial(),
+  done: M.FinishReview(),
+  again: M.RunAgain(),
+  goal: M.EditGoal(),
+};
+
+const BUSY =
+  'The engine is working on this change. The buttons return when it answers.';
+/** A control that is off says why, right under the row it sits in. */
+const reasons = (h: H, actions: readonly TrialAction[], busy: boolean) =>
+  busy
+    ? [h.p.key('busy').id('why-busy').class('rw-reason').children(BUSY)]
+    : actions
+        .filter(a => a.disabled)
+        .map(a =>
+          h.p
+            .key(a.id)
+            .id('why-' + a.id)
+            .class('rw-reason')
+            .children(a.label + ' is off. ' + inertLine(a.disabled!))
+        );
+
+function actionRow(
+  h: H,
+  actions: readonly TrialAction[],
+  busy: boolean
+): Kid[] {
+  return actions.map(a => {
+    const control = a.primary
+      ? primary(h, a.label, actionMessages[a.id], undefined, busy)
+      : button(
+          h,
+          a.label,
+          actionMessages[a.id],
+          undefined,
+          a.id === 'discard' || a.id === 'goal' ? 'ghost' : 'outline',
+          busy || !!a.disabled
+        );
+    return control.attrs({
+      'data-action': a.id,
+      'aria-describedby': busy
+        ? 'why-busy'
+        : a.disabled
+          ? 'why-' + a.id
+          : undefined,
+    });
+  });
+}
+
+/** A follow-up continues from this change and replaces its verdict. */
+function refine(h: H, m: AppModel, busy: boolean) {
+  const text = m.refine ?? '',
+    empty = !text.trim();
+  return h.div.class('rw-refine').children(
+    h.label.attr('for', 'refine').children('Refine'),
+    h.textarea
+      .id('refine')
+      .class('rw-field')
+      .attrs({
+        placeholder: 'Ask for a follow-up change…',
+        spellcheck: 'false',
+        rows: '2',
+        'aria-describedby': 'refine-note',
+        title: busy ? BUSY : undefined,
+      })
+      .disabled(busy)
+      .value(text)
+      .on('input', e => M.SetField({ field: 'refine', value: e.value })),
+    h.div.class('rw-refine-row').children(
+      h.p
+        .id('refine-note')
+        .class('rw-reason')
+        .children(
+          'The agent continues from this change in a new copy. The check runs again and this result is replaced.'
+        ),
       button(
         h,
-        f.sample ? 'Simulate accept' : 'Accept without a check',
-        M.ApplyAllChanges(),
+        'Send follow-up',
+        M.RefineTrial(),
         undefined,
         'outline',
-        busy
-      ),
-      discard,
-      hasCommand
-        ? link(h, 'Check now', M.CheckAgain(), busy)
-        : changeMenu(h, m, 'Set a check', 'check'),
-    ],
-    Stale: () => [
-      primary(h, 'Check again', M.CheckAgain(), undefined, busy),
-      button(h, 'View diff', viewDiff, undefined, 'outline'),
-      discard,
-    ],
-    CheckFailed: () => [
-      primary(h, 'View diff', viewDiff),
-      button(h, 'Run again', M.RunAgain(), undefined, 'outline', busy),
-      discard,
-    ],
-    Applied: () => [
-      primary(h, 'Done', M.FinishReview(), undefined, busy),
-      button(h, undo, M.ResetAllChanges(), undefined, 'outline', busy),
-      button(h, 'Check again', M.CheckAgain(), undefined, 'ghost', busy),
-      link(h, 'View diff', viewDiff),
-    ],
-    Partial: () => [
-      primary(h, undo, M.ResetAllChanges(), undefined, busy),
-      button(h, 'View diff', viewDiff, undefined, 'outline'),
-    ],
-    NoChange: () => [primary(h, 'Edit goal', M.EditGoal())],
-    // A folder another task holds cannot take a second run. Point at it.
-    Failed: () =>
-      blocker
-        ? [
-            primary(h, 'Open that task', M.SelectThread({ id: blocker.id })),
-            button(h, 'Edit goal', M.EditGoal(), undefined, 'outline'),
-          ]
-        : [primary(h, 'Run again', M.RunAgain()), changeMenu(h, m)],
-  };
+        busy || empty
+      ).attrs({
+        'data-action': 'refine',
+        'aria-describedby': 'refine-note',
+        title: busy
+          ? BUSY
+          : empty
+            ? 'Write a follow-up first.'
+            : 'Refine this change',
+      })
+    )
+  );
+}
+
+/** The first lines a failed check printed, as the terminal UI shows them. */
+const excerpt = (output: string) =>
+  output
+    .split('\n')
+    .filter(line => line.trim())
+    .slice(0, 2)
+    .join('\n');
+
+function result(h: H, m: AppModel) {
+  const review = m.review!,
+    r = review.receipt,
+    sample = !!review.sample,
+    tone = sheetTone(m, 'Result'),
+    busy = m.reviewBusy,
+    applied = isApplied(r),
+    actions = cardActions(r, sample),
+    // With an agent at hand Refine is a field under the buttons. Without
+    // one it stays in the row, off, with its reason.
+    form = actions.some(a => a.id === 'refine' && !a.disabled),
+    row = actions.filter(a => a.id !== 'refine' || !form),
+    check = checkLine(r),
+    output = inert(r.check_output).trimEnd(),
+    failed =
+      checkVerdict(r) === 'check_failed' || checkVerdict(r) === 'check_not_run',
+    answer = inert(review.answer).trim(),
+    setup = inertLine(r.setup_command ?? '');
+  const fact = (label: string, ...values: Kid[]) =>
+    h.div.children(h.dt(label), h.dd.children(...values));
   return [
     goalText(h, m),
-    !!review && steps(h, pipeline(m, state), 'row'),
+    steps(h, pipeline(m, 'Result'), 'row'),
     h.article
       .class('rw-card')
-      .attrs({ 'data-tone': tone, 'aria-labelledby': 'outcome-title' })
+      .attrs({
+        'data-tone': tone,
+        'data-verdict': r.verdict_id,
+        'aria-labelledby': 'outcome-title',
+      })
       .children(
         h.div.class('rw-card-title').children(
           h.span
             .class('rw-card-icon')
             .attr('aria-hidden', 'true')
-            .children(icon(h, cardIcon(state, tone), 16)),
-          h.h2.id('outcome-title').children(sheetTitle(state, f))
+            .children(icon(h, toneIcons[tone], 16)),
+          h.h2.id('outcome-title').children(sheetTitle(m, 'Result'))
         ),
-        state === 'Unchecked' &&
-          h.p.class('rw-card-sub').children(uncheckedReason(m)),
-        // A failed Accept is rolled back. The card says why it is still here.
-        staged &&
-          !!reason &&
-          h.p.class('rw-card-sub').attr('role', 'alert').children(reason),
-        state === 'Partial' && [
-          !!reason && h.p.class('rw-card-sub').children(reason),
-          !!failedFiles.length &&
-            h.ul
-              .class('rw-card-files')
-              .children(failedFiles.map(path => h.li.key(path).children(path))),
-        ],
-        !!review && facts(h, m, state, f),
-        state === 'CheckFailed' &&
-          !!f.diagnostic &&
-          (lines.length > 8
-            ? h.details
-                .class('rw-diagnostic')
-                .children(
-                  h.summary.children(
-                    h.pre(head),
-                    h.span.class('rw-closed').children('Show all'),
-                    h.span.class('rw-open').children('Show less')
-                  ),
-                  h.pre(f.diagnostic)
+        sample &&
+          h.p
+            .class('rw-card-sub')
+            .children(
+              r.run_id === SAMPLE_RUN_ID
+                ? 'Sample · recorded run of the bundled shop-app. Nothing ran here and nothing is written.'
+                : 'Sample · example of this state, not a recorded run. Nothing ran here and nothing is written.'
+            ),
+        // The engine refused or rolled back a request. Its words, unchanged.
+        !!review.error &&
+          h.p
+            .class('rw-card-sub rw-card-error')
+            .attr('role', 'alert')
+            .children(inertLine(review.error)),
+        applied &&
+          !r.green &&
+          h.p
+            .class('rw-card-sub')
+            .children('Before Accept: ' + checkSentence(r)),
+        r.verdict_id === 'non_test_check' &&
+          h.p
+            .class('rw-card-sub')
+            .children(
+              'Evidence: ' +
+                classLabels[r.evidence_class] +
+                '. It exited 0, which does not show that tests ran.'
+            ),
+        r.verdict_id === 'refused' &&
+          !!r.refused_reason &&
+          h.p
+            .class('rw-card-sub')
+            .children('Reason: ' + inertLine(r.refused_reason)),
+        pathList(h, 'Protected paths this change edits:', r.protected_edits),
+        pathList(h, 'Changed in your folder since the run:', r.stale_paths),
+        failed &&
+          !!output &&
+          h.pre.class('rw-excerpt').children(excerpt(output)),
+        !!setup &&
+          h.p
+            .class('rw-card-sub rw-setup')
+            .children(
+              applied ? 'Now run ' : 'After Accept run ',
+              h.span.class('rw-mono').children(setup),
+              ' in your folder. Repo Wizard ran it only in the copy.'
+            ),
+        h.dl
+          .class('rw-facts')
+          .children(
+            fact(
+              'Changed',
+              h.span(changedLine(r, review.files).replace(/^Changed /, ''))
+            ),
+            fact(
+              'Check',
+              check
+                ? h.span.class('rw-mono').children(check)
+                : h.span('none ran')
+            ),
+            r.tries > 0 &&
+              fact('Tries', h.span(r.tries + ' of ' + r.max_tries)),
+            r.ignored_omitted > 0 &&
+              fact(
+                'Ignored',
+                h.span(
+                  r.ignored_omitted +
+                    (r.ignored_omitted === 1 ? ' entry' : ' entries') +
+                    ' omitted from the change'
                 )
-            : h.div.class('rw-diagnostic').children(h.pre(f.diagnostic))),
-        (state === 'NoChange' || state === 'Failed') &&
-          !!details &&
+              )
+          ),
+        h.p
+          .class('rw-note')
+          .children(
+            sample
+              ? 'Sample: the buttons act in memory. Your disk is untouched.'
+              : applied
+                ? 'These files are in your folder. Undo puts them back exactly as they were. Done keeps them.'
+                : r.operations.length
+                  ? 'Your folder is unchanged. Accept writes the change.'
+                  : 'Your folder is unchanged.'
+          ),
+        h.div
+          .class('rw-card-actions')
+          .children(
+            ...actionRow(h, row, busy),
+            !!answer &&
+              !r.operations.length &&
+              link(h, 'Copy answer', M.CopyAnswer())
+          ),
+        ...reasons(h, row, busy),
+        form && refine(h, m, busy),
+        !!answer &&
+          (r.operations.length
+            ? h.details
+                .class('rw-more')
+                .children(h.summary("Agent's answer"), h.pre(answer))
+            : h.div
+                .class('rw-answer')
+                .attr('aria-label', "Agent's answer")
+                .children(answer)),
+        !!output &&
           h.details
             .class('rw-more')
-            .children(h.summary('Details'), h.pre(details)),
-        checking &&
-          h.p
-            .class('rw-checking')
-            .attr('role', 'status')
             .children(
-              h.span('Running '),
-              h.span.class('rw-mono').children(m.checkRun?.command ?? 'check'),
-              h.span('… '),
-              link(h, 'Stop', M.StopCheck()),
-              link(h, 'Output', M.SetTerminalTab({ tab: 'check' }))
+              h.summary('Check output'),
+              h.pre.attrs({ tabindex: '0' }).children(output)
             ),
-        !!review &&
-          h.p
-            .class('rw-note')
-            .children(
-              f.sample
-                ? 'Sample: nothing is written. The buttons show the next step.'
-                : staged
-                  ? 'Your files are unchanged. Accept writes the change.'
-                  : state === 'Applied'
-                    ? 'Try it. Undo puts your files back exactly as they were. Done removes the undo copy.'
-                    : 'Undo puts the written files back exactly as they were.'
-            ),
-        h.div.class('rw-card-actions').children(...(actions[state]?.() ?? []))
+        receiptDetails(h, r)
       ),
   ];
 }
 
-function answer(h: H, m: AppModel) {
+/** The run ended without a result. The engine's sentence says why. */
+function failed(h: H, m: AppModel) {
+  const blocker = holdingThread(m),
+    details = inert(
+      [m.reviewError ?? '', m.single.rawMarkdown]
+        .map(text => text.trim())
+        .filter(Boolean)
+        .join('\n\n')
+    );
   return [
     goalText(h, m),
-    h.div
-      .class('rw-answer')
-      .attr('aria-label', 'Answer')
-      .children(m.single.rawMarkdown.trim()),
-    h.div
-      .class('rw-task-actions')
+    h.article
+      .class('rw-card')
+      .attrs({ 'data-tone': 'danger', 'aria-labelledby': 'outcome-title' })
       .children(
-        primary(h, 'New task', M.NewThread()),
-        button(h, 'Copy', M.CopyAnswer(), Clipboard, 'outline'),
-        link(h, 'Edit question', M.EditGoal())
+        h.div.class('rw-card-title').children(
+          h.span
+            .class('rw-card-icon')
+            .attr('aria-hidden', 'true')
+            .children(icon(h, CircleX, 16)),
+          h.h2
+            .id('outcome-title')
+            .children(inertLine(sheetTitle(m, 'Failed')) || 'The run failed.')
+        ),
+        h.p
+          .class('rw-card-sub')
+          .children('Nothing was written. Your folder is unchanged.'),
+        details.includes('\n') &&
+          h.details
+            .class('rw-more')
+            .children(h.summary('Details'), h.pre(details)),
+        h.div.class('rw-card-actions').children(
+          // A folder another task holds cannot take a second run. Point at it.
+          blocker
+            ? primary(h, 'Open that task', M.SelectThread({ id: blocker.id }))
+            : primary(h, 'Run again', M.RunAgain()),
+          button(h, 'Edit goal', M.EditGoal(), undefined, 'outline'),
+          !blocker && changeMenu(h, m)
+        )
       ),
   ];
 }
@@ -764,13 +1109,7 @@ function history(h: H, m: AppModel) {
     h.div
       .class('rw-task-actions')
       .children(
-        button(
-          h,
-          'Back to task',
-          M.Panel({ panel: 'compose' }),
-          undefined,
-          'outline'
-        ),
+        primary(h, 'Back to task', M.Panel({ panel: 'compose' })),
         !!m.promptHistory.length &&
           button(h, 'Clear goal history', M.ClearHistory())
       ),
@@ -784,7 +1123,7 @@ function history(h: H, m: AppModel) {
             .class('rw-history')
             .children(
               h.strong('Round ' + r.number + ' · ' + r.status),
-              h.p(r.instructions || 'No goal yet'),
+              h.p(inert(r.instructions) || 'No goal yet'),
               r.touchedFiles.length > 0 &&
                 h.small(
                   '+' +
@@ -792,7 +1131,7 @@ function history(h: H, m: AppModel) {
                     ' -' +
                     r.removedLines +
                     ' · ' +
-                    r.touchedFiles.join(', ')
+                    r.touchedFiles.map(inertLine).join(', ')
                 )
             )
         ),
@@ -803,36 +1142,41 @@ function history(h: H, m: AppModel) {
           .on('click', M.RestoreHistory({ id: entry.id }))
           .children(
             h.small(new Date(entry.timestamp).toLocaleString()),
-            h.p(entry.instructions)
+            h.p(inert(entry.instructions))
           )
       )
     ),
   ];
 }
 
-/** The task, as one sheet: goal, progress, outcome. */
+/** What a screen reader hears when the sheet settles on a result. */
+const announcement = (m: AppModel, state: SheetState) =>
+  state === 'Result' || state === 'Failed'
+    ? inertLine(sheetTitle(m, state))
+    : state === 'Trust'
+      ? 'Trust this folder before the agent runs.'
+      : '';
+
+/** The task, as one sheet: goal, progress, result. */
 export function TaskSheet(h: H, m: AppModel) {
   const state = sheetState(m),
     thread = activeThread(m),
     round = thread && activeRound(thread),
-    clipboard = m.legacyClipboardEnabled && m.taskMode === 'clipboard',
-    qa =
-      typeof location !== 'undefined' &&
-      isDemoPath(m.rootPath) &&
-      new URLSearchParams(location.search).get('qa') === '1' &&
-      state === 'Running';
+    clipboard = m.legacyClipboardEnabled && m.taskMode === 'clipboard';
   const body: Kid[] =
     m.panel === 'history'
       ? history(h, m)
       : state === 'Running'
         ? running(h, m)
-        : state === 'Answer'
-          ? answer(h, m)
-          : state === 'Draft' || state === 'Held'
-            ? clipboard
-              ? legacy(h, m)
-              : draft(h, m, state)
-            : outcome(h, m, state);
+        : state === 'Result'
+          ? result(h, m)
+          : state === 'Trust'
+            ? trust(h, m)
+            : state === 'Failed'
+              ? failed(h, m)
+              : clipboard
+                ? legacy(h, m)
+                : draft(h, m, state);
   return h.div.class('rw-workbench').children(
     h.section
       .class('rw-task-sheet')
@@ -860,9 +1204,19 @@ export function TaskSheet(h: H, m: AppModel) {
                 thread.branch
               ),
           (round?.number ?? 1) > 1 &&
-            h.span.class('rw-round').children('Round ' + round!.number),
-          qa && h.span.class('rw-round rw-qa').children('QA fixture')
+            h.span.class('rw-round').children('Round ' + round!.number)
         ),
+        // Always in the tree, so a new verdict is announced when it lands.
+        h.div
+          .key('verdict-live')
+          .id('verdict-live')
+          .class('sr-only')
+          .attrs({
+            role: 'status',
+            'aria-live': 'polite',
+            'aria-atomic': 'true',
+          })
+          .children(m.panel === 'history' ? '' : announcement(m, state)),
         ...body
       )
   );

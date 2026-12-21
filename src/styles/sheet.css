@@ -28,12 +28,6 @@
   justify-content: center;
   min-width: 0;
 }
-.rw-top-title {
-  display: none;
-  min-width: 0;
-  font-size: 14px;
-  letter-spacing: -0.15px;
-}
 .rw-term-toggle {
   position: relative;
 }
@@ -92,10 +86,7 @@
 .rw-task-repo {
   display: none;
 }
-.rw-qa {
-  border: 1px dashed var(--border);
-  background: transparent;
-}
+
 .rw-goal {
   min-height: 96px;
   max-height: 40vh;
@@ -117,7 +108,6 @@
 .rw-held,
 .rw-note,
 .rw-working,
-.rw-checking,
 .rw-card-sub {
   font-size: 13px;
   line-height: 20px;
@@ -136,7 +126,7 @@
 .rw-plan .rw-menu-trigger,
 .rw-card-actions .rw-menu-trigger {
   min-width: 0;
-  min-height: 20px;
+  min-height: var(--control-floor);
   padding: 0;
   font-size: 13px;
   color: var(--brand);
@@ -317,7 +307,7 @@
   min-width: 0;
   overflow-wrap: anywhere;
 }
-.rw-diagnostic,
+
 .rw-more pre {
   max-height: 264px;
   overflow: auto;
@@ -326,33 +316,13 @@
   font: 400 12px/18px var(--font-mono);
   user-select: text;
 }
-.rw-diagnostic pre,
+
 .rw-more pre {
   padding: 10px 12px;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
-.rw-diagnostic summary {
-  display: block;
-  list-style: none;
-}
-.rw-diagnostic summary::-webkit-details-marker {
-  display: none;
-}
-.rw-diagnostic summary span {
-  display: block;
-  padding: 0 12px 8px;
-  font: 400 12px/18px var(--font-sans);
-  color: var(--brand);
-}
-.rw-diagnostic[open] summary pre,
-.rw-diagnostic[open] .rw-closed,
-.rw-diagnostic:not([open]) .rw-open {
-  display: none;
-}
-.rw-diagnostic[open] .rw-open {
-  padding-top: 8px;
-}
+
 .rw-more {
   font-size: 13px;
   line-height: 20px;
@@ -364,15 +334,7 @@
 .rw-more pre {
   margin-top: 8px;
 }
-.rw-checking {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 0 4px;
-}
-.rw-checking .rw-link {
-  margin-left: 8px;
-}
+
 .rw-card-actions,
 .rw-task-actions {
   display: flex;
@@ -405,9 +367,10 @@
   border-top-right-radius: 0;
   border-bottom-right-radius: 0;
 }
+/* A darker inset keeps the hint at 4.5:1 on every stop of the button's fill. */
 .rw-split > button kbd {
   border-color: transparent;
-  background: color-mix(in srgb, var(--brand-foreground) 16%, transparent);
+  background: color-mix(in srgb, #000000 16%, transparent);
   color: inherit;
 }
 .rw-split .rw-menu-trigger {
@@ -554,7 +517,7 @@
   gap: 12px;
   min-width: 0;
   height: 44px;
-  padding-inline: 8px 16px;
+  padding-inline: 12px 16px;
   border-bottom: 1px solid var(--border);
   background: var(--background);
 }
@@ -592,18 +555,32 @@
   border-top: 1px solid var(--border);
   background: var(--card);
 }
+/* The grip is a row of its own, 24 px high, so it never covers a tab or the task above. */
 .rw-term-split {
-  position: absolute;
-  inset: -3px 0 auto;
-  z-index: 2;
-  height: 6px;
+  position: relative;
+  flex: none;
+  height: 24px;
+  /* The bar keeps 5 px above its tabs. The grip may use 4 of them. */
+  margin-bottom: -4px;
   cursor: row-resize;
   touch-action: none;
+}
+.rw-term-split:before {
+  content: '';
+  position: absolute;
+  inset: 6px calc(50% - 18px) auto;
+  height: 4px;
+  border-radius: 2px;
+  background: var(--input);
 }
 .rw-term-split:is(:hover, :focus-visible, :active):after {
   content: '';
   position: absolute;
-  inset: 2px 0;
+  inset: -1px 0 auto;
+  height: 2px;
+  background: var(--brand);
+}
+.rw-term-split:is(:hover, :focus-visible, :active):before {
   background: var(--brand);
 }
 .rw-term-split:focus-visible {
@@ -722,10 +699,6 @@
 }
 
 @media (max-width: 759px) {
-  /* The header carries the task title, so the sheet opens with where it runs. */
-  .rw-top-title {
-    display: block;
-  }
   .rw-top-mid {
     justify-content: flex-start;
     padding-left: 4px;
@@ -738,9 +711,6 @@
   .rw-task-sheet {
     gap: 16px;
     padding: 16px 16px 24px;
-  }
-  .rw-task-head h1 {
-    display: none;
   }
   .rw-task-where {
     max-width: 100%;
@@ -800,27 +770,216 @@
     border-radius: 14px 14px 0 0;
     overflow: hidden;
   }
+  /* The bottom sheet has one height, so it shows a grip mark and no resize control. */
   .rw-term-split {
-    position: static;
-    flex: none;
-    height: 18px;
+    display: none;
   }
-  .rw-term-split:before {
+  .rw-term:before {
     content: '';
-    display: block;
+    flex: none;
     width: 36px;
     height: 4px;
     margin: 7px auto;
     border-radius: 2px;
-    background: var(--border);
+    background: var(--input);
   }
-  .rw-term-split:after {
-    content: none;
+  .rw-term-bar {
+    height: auto;
+    min-height: 48px;
   }
   .rw-term-where {
     display: none;
   }
   .rw-diff-goal {
     display: none;
+  }
+}
+
+/* Trial results: facts pinned before a run, reasons, refine, receipt. */
+.rw-pinned {
+  padding-left: 0;
+}
+.rw-card-text {
+  font-size: 14px;
+  line-height: 22px;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+.rw-card-text,
+.rw-card .rw-note,
+.rw-paths,
+.rw-excerpt,
+.rw-reason,
+.rw-refine,
+.rw-card > .rw-more,
+.rw-card > .rw-answer {
+  margin-left: 26px;
+}
+.rw-card-error {
+  color: var(--destructive);
+}
+.rw-paths {
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--text-secondary);
+}
+.rw-paths ul {
+  font: 400 12px/20px var(--font-mono);
+  color: var(--foreground);
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+.rw-excerpt {
+  padding: 8px 12px;
+  border-radius: 6px;
+  background: var(--background);
+  font: 400 12px/18px var(--font-mono);
+  color: var(--destructive);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+.rw-reason {
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--text-secondary);
+  overflow-wrap: anywhere;
+}
+.rw-refine {
+  display: grid;
+  gap: 6px;
+}
+.rw-refine label {
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 16px;
+  color: var(--text-secondary);
+}
+.rw-refine textarea {
+  min-height: 56px;
+  max-height: 30vh;
+  padding: 8px 12px;
+  font-size: 14px;
+  line-height: 20px;
+  field-sizing: content;
+}
+.rw-refine-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+}
+.rw-refine-row .rw-reason {
+  flex: 1 1 240px;
+  margin-left: 0;
+}
+.rw-receipt .rw-facts,
+.rw-receipt .rw-card-files {
+  margin-top: 8px;
+  padding-left: 0;
+}
+.rw-receipt .rw-facts dd,
+.rw-file-facts dd {
+  user-select: text;
+}
+.rw-file-facts {
+  padding-left: 0;
+}
+.rw-more summary {
+  cursor: pointer;
+}
+.rw-trust .rw-card-actions,
+.rw-permission .rw-card-actions {
+  margin-left: 26px;
+}
+.rw-card > .rw-card-actions {
+  margin-left: 26px;
+}
+.rw-term-plain {
+  height: 100%;
+  margin: 0;
+  padding: 10px 14px;
+  overflow: auto;
+  font: 400 12px/18px var(--font-mono);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+.rw-term-hint {
+  flex: none;
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+.rw-term-hint kbd {
+  padding: 0 4px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  font: 500 11px/16px var(--font-mono);
+}
+.rw-review-empty {
+  display: grid;
+  place-items: center;
+}
+.rw-review-empty .rw-empty {
+  display: grid;
+  justify-items: center;
+  gap: 12px;
+  max-width: 420px;
+  padding: 24px;
+  text-align: center;
+}
+@media (max-width: 759px) {
+  .rw-card-text,
+  .rw-card .rw-note,
+  .rw-paths,
+  .rw-excerpt,
+  .rw-reason,
+  .rw-refine,
+  .rw-card > .rw-more,
+  .rw-card > .rw-answer,
+  .rw-card > .rw-card-actions,
+  .rw-trust .rw-card-actions,
+  .rw-permission .rw-card-actions {
+    margin-left: 0;
+  }
+  .rw-term-hint {
+    display: none;
+  }
+}
+
+/* Pointer targets. Every control is at least 24 px, and 44 px on a narrow or
+   touch window. The first rule is weak, so a surface can ask for more. The
+   narrow rule carries `:not([hidden])` only to outrank those surface rules. */
+:where(
+  button,
+  summary,
+  select,
+  [role='tab'],
+  [role='menuitem'],
+  [role='option'],
+  [role='switch']
+) {
+  min-width: var(--control-floor);
+  min-height: var(--control-floor);
+}
+.rw-more summary,
+.rw-disclosure summary {
+  padding-block: calc((var(--control-floor) - 20px) / 2);
+}
+@media (max-width: 759px), (pointer: coarse) {
+  :is(
+    button,
+    select,
+    input:not([type='checkbox'], [type='radio']),
+    [role='tab'],
+    [role='menuitem'],
+    [role='option'],
+    [role='switch'],
+    label:has(> input[type='checkbox'], > input[type='radio'])
+  ):not([hidden]) {
+    min-width: var(--control-floor);
+    min-height: var(--control-floor);
   }
 }

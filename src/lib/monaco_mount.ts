@@ -346,14 +346,19 @@ export function createDiff(api: MonacoApi, node: HTMLElement, initial: Diff) {
     models = null;
   }
   function syncPaneOptions(props: Diff) {
-    // The diff widget resets the original glyph margin on split changes.
+    // The diff widget resets the original glyph margin on split changes. It also
+    // clears each pane's accessible name on its first pass, so set that here.
     const { lineDecorationsWidth } = diffOptions(props);
-    for (const pane of [left, right])
+    for (const [pane, ariaLabel] of [
+      [left, props.originalAriaLabel],
+      [right, props.modifiedAriaLabel],
+    ] as const)
       pane.updateOptions({
         glyphMargin: false,
         lineDecorationsWidth,
         overviewRulerLanes: 0,
         overviewRulerBorder: false,
+        ariaLabel,
       });
   }
   function attach(props: Diff) {

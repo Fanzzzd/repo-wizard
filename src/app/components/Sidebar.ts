@@ -9,8 +9,6 @@ import {
   Files,
   ListFilter,
   BookOpen,
-  Network,
-  Activity,
   Search,
   X,
 } from 'lucide';
@@ -24,13 +22,12 @@ import type { FileNode } from '../../types';
 import { M, type AppModel, type H } from '../types';
 import {
   basename,
-  closedLoop,
-  getOperationTargetPath,
+  picksFiles,
   relative,
-  reviewDelta,
   savings,
   sumTokens,
 } from '../state/domain';
+import { fileStat, inertLine } from '../state/trial';
 import {
   button,
   icon,
@@ -50,83 +47,52 @@ function fileCount(node: FileNode): number {
   return n;
 }
 
-const packedModes: Record<string, string> = {
-  full: 'Full',
-  excerpt: 'Excerpt',
-  skeleton: 'Skeleton',
-};
-/** What the last run read and changed. Edit runs pick their own files. */
+/** What the last run changed. The agent reads the folder with its own tools. */
 function RunFiles(h: H, m: AppModel) {
-  const review = m.review,
-    packed =
-      review?.harnessVerification?.packed ??
-      m.pendingVerification?.packed ??
-      m.harness?.packed ??
-      [],
-    absolute = new Map(m.files.map(path => [relative(m, path), path]));
+  const review = m.review;
   return h.section
     .class('rw-runfiles')
     .attr('aria-label', 'Files in this run')
     .children(
-      h.div
-        .class('rw-side-head')
-        .children(
-          h.strong('Read by the harness'),
-          h.span.class('rw-count').children(String(packed.length))
-        ),
-      packed.length
-        ? h.ul.children(
-            packed.map(file => {
-              const path = absolute.get(file.path);
-              return h.li.key(file.path).children(
-                h.button
-                  .class('rw-file')
-                  .attr('title', file.path)
-                  .disabled(!path)
-                  .on('click', M.ReadFile({ path: path ?? file.path }))
-                  .children(
-                    fileIcon(h, file.path),
-                    h.span.class('truncate').children(file.path)
-                  ),
-                h.small(packedModes[file.mode] ?? file.mode)
-              );
-            })
-          )
-        : h.p('The harness picks the files when the task runs.'),
-      !!review && [
-        h.div.class('rw-side-head').children(
-          h.strong('Changed'),
-          h.span.class('rw-count').children(String(review.changes.length)),
-          h.span.class('grow'),
+      h.div.class('rw-side-head').children(
+        h.strong('Changed'),
+        h.span
+          .class('rw-count')
+          .children(String(review?.receipt.operations.length ?? 0)),
+        h.span.class('grow'),
+        !!review?.files.length &&
           h.button
             .class('rw-link')
             .on('click', M.SetView({ view: 'review' }))
             .children('View diff')
-        ),
-        h.ul.children(
-          review.changes.map(change => {
-            const path = getOperationTargetPath(change.operation),
-              delta = reviewDelta(review, [change]);
-            return h.li
-              .key(change.id)
-              .children(
-                h.span
-                  .class('rw-file')
-                  .attr('title', path)
-                  .children(
-                    fileIcon(h, path),
-                    h.span.class('truncate').children(path)
-                  ),
-                h.small('+' + delta.addedLines + ' -' + delta.removedLines)
-              );
-          })
-        ),
-      ]
+      ),
+      review?.files.length
+        ? h.ul.children(
+            review.files.map(file => {
+              const path = inertLine(file.path),
+                stat = fileStat(file);
+              return h.li
+                .key(file.path)
+                .children(
+                  h.span
+                    .class('rw-file')
+                    .attr('title', path)
+                    .children(
+                      fileIcon(h, path),
+                      h.span.class('truncate').children(path)
+                    ),
+                  h.small('+' + stat.added + ' -' + stat.removed)
+                );
+            })
+          )
+        : h.p(
+            'The agent works in a private copy of this folder. Files it changes are listed here after a run.'
+          )
     );
 }
 
 export function Sidebar(h: H, m: AppModel) {
-  const edit = closedLoop(m);
+  const edit = !picksFiles(m);
   const selected = new Set(m.selectedFilePaths),
     lite = new Set(m.skeletonFilePaths),
     expanded = new Set(m.expanded);
@@ -254,7 +220,9 @@ export function Sidebar(h: H, m: AppModel) {
           h.button
             .attrs({
               'aria-pressed': m.selectedOnly ? 'true' : 'false',
-              title: 'Show selected files only',
+              title: selected.size
+                ? 'Show selected files only'
+                : 'No files are selected yet.',
             })
             .disabled(!selected.size)
             .on('click', M.ToggleSelectedOnly())
@@ -290,24 +258,7 @@ export function Sidebar(h: H, m: AppModel) {
                 )
         ),
       !edit && SelectedFiles(h, m),
-      !rightDrawer(m) && splitter(h, 'explorer'),
-      h.div
-        .class('rw-related')
-        .children(
-          button(
-            h,
-            'Related files',
-            M.SetDrawer({ drawer: 'related' }),
-            Network
-          ).attr(
-            'title',
-            'Files that import, or are imported by, the open file. Add them to the context in one click.'
-          ),
-          button(h, 'Signals', M.SetView({ view: 'tarot' }), Activity).attr(
-            'title',
-            'Hotspots and heavily linked files in this repository, each with a ready goal.'
-          )
-        )
+      !rightDrawer(m) && splitter(h, 'explorer')
     );
 }
 
@@ -443,7 +394,7 @@ function SelectedFiles(h: H, m: AppModel) {
 }
 export function FileViewer(h: H, m: AppModel) {
   const path = m.activeFilePath,
-    edit = closedLoop(m);
+    edit = !picksFiles(m);
   const selected = !!path && m.selectedFilePaths.includes(path);
   const language = path ? getLanguageForFilePath(path) : undefined;
   const outline = !!path && selected && m.skeletonFilePaths.includes(path);
@@ -549,7 +500,7 @@ export function FileViewer(h: H, m: AppModel) {
                       fmt(packed.originalTokens) +
                       ' tokens'
               )
-          : h.span(selected ? 'In context' : 'Not in context')
+          : !edit && h.span(selected ? 'In context' : 'Not in context')
       )
   );
 }

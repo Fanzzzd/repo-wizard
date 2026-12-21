@@ -1,28 +1,28 @@
 import { Schema as S } from 'effect';
 import {
   ThemeName,
-  ViewMode,
   type AppModel,
-  type HarnessVerification,
   type ReviewSessionState,
-  type ReviewItems,
+  type Run,
 } from '../app/types';
+import { idle, initialModel } from '../app/state/domain';
 import {
-  initialModel,
-  compareReviewChanges,
-  getOperationTargetPath,
-  reviewDelta,
-  validateReviewItems,
-} from '../app/state/domain';
+  appliedLocally,
+  totalStat,
+  verdictIds,
+  verdictSentence,
+} from '../app/state/trial';
 import type {
+  CheckClass,
   FileNode,
-  RepoConstellation,
-  ReviewChange,
   SummonedFile,
+  TrialFile,
+  TrialReceipt,
+  VerdictId,
 } from '../types';
 import { estimateTokens } from './token_estimator';
 import { localTree, makeThread, snapshot } from '../app/state/threads';
-import { DEMO_ROOT, SAMPLE_NAME } from './demo_sentinel';
+import { DEMO_ROOT, SAMPLE_NAME, SAMPLE_RUN_ID } from './demo_sentinel';
 // One source of truth, shared with `rw tui --demo`: the sample project, the
 // prepared agent reply, and the run the real binary recorded from them.
 import change from '../../samples/shop-app/change.md?raw';
@@ -77,49 +77,177 @@ const [HERO] = SAMPLE_TASKS;
  * Applies the prepared reply (MODIFY plus SEARCH/REPLACE blocks) to the
  * sample files. Every count on screen derives from this result.
  */
-export function sampleChange(): typeof ReviewItems.Type {
-  const items = [];
+export function sampleFiles(): TrialFile[] {
+  const after = new Map<string, string>();
   const blocks = /^MODIFY[ \t]+([^\n]+)\n```[^\n]*\n([\s\S]*?)^```[ \t]*$/gm;
   for (const block of change.replaceAll('\r\n', '\n').matchAll(blocks)) {
-    const filePath = block[1].trim();
-    if (!Object.hasOwn(DEMO_FILES, filePath))
-      throw Error('The sample change names an unknown file: ' + filePath);
-    let content = DEMO_FILES[filePath];
+    const path = block[1].trim();
+    if (!Object.hasOwn(DEMO_FILES, path))
+      throw Error('The sample change names an unknown file: ' + path);
+    let content = DEMO_FILES[path];
     const hunks =
       /<<<<<<< SEARCH\n([\s\S]*?)=======\n([\s\S]*?)>>>>>>> REPLACE\n?/g;
     for (const [, search, replace] of block[2].matchAll(hunks)) {
       if (!content.includes(search))
-        throw Error('The sample change does not match ' + filePath);
+        throw Error('The sample change does not match ' + path);
       content = content.replace(search, () => replace);
     }
-    items.push({
-      sourceModel: 'Sample agent',
-      operation: {
-        type: 'modify' as const,
-        filePath,
-        content,
-        isNewFile: false,
-      },
-    });
+    after.set(path, content);
   }
-  return items;
+  // The recorded receipt fixes the order, as the engine does for a real run.
+  return run.operations.map(op => {
+    const text = after.get(op.path);
+    if (text === undefined)
+      throw Error('The recorded run names an unprepared file: ' + op.path);
+    return { path: op.path, before: DEMO_FILES[op.path], after: text };
+  });
 }
 
-/** The verdict of the recorded run. The browser replays it and runs nothing. */
-export function recordedVerdict(): HarnessVerification {
+/** The receipt of the recorded run. The browser replays it and runs nothing. */
+export function sampleReceipt(): TrialReceipt {
   return {
-    checked: run.check.executed,
-    verified: run.check.executed && run.check.exit_code === 0,
-    verifyCmd: run.check.command,
-    verifyMs: 0,
-    turns: run.turns,
-    maxTurns: run.max_turns,
-    promptTokens: 0,
-    skeletonTokensSaved: 0,
-    compactOutput: '',
-    packed: run.packed,
-    settledAt: 0,
+    schema: 'repo-wizard.trial.v1',
+    run_id: SAMPLE_RUN_ID,
+    verdict_id: 'passed',
+    verdict_sentence: verdictSentence('passed'),
+    base_commit: null,
+    base_fingerprint: 'sample',
+    diff_sha256: run.diff_sha256,
+    operations: run.operations,
+    check_command: run.check.command,
+    check_source: run.check_source,
+    evidence_class: 'tests',
+    exit_code: run.check.exit_code,
+    tests_run: run.tests_run,
+    setup_command: run.setup_command,
+    protected_edits: run.protected_edits,
+    tries: run.turns,
+    max_tries: run.max_turns,
+    agent_id: run.agent,
+    env: run.env,
+    stale_paths: [],
+    ignored_omitted: 0,
+    refused_reason: null,
+    partial: false,
+    started_at: 0,
+    finished_at: 0,
+    rw_version: 'sample',
+    prior_verdict: null,
+    reason: null,
+    // The recording keeps the check's facts, not its text.
+    check_output: '',
+    green: true,
   };
+}
+
+const FAILED_OUTPUT = [
+  'not ok 2 - cartTotal applies the discount',
+  '  expected: 9000',
+  '  actual: 10000',
+  '',
+  '# tests ' + run.tests_run,
+  '# pass ' + (run.tests_run - 1),
+  '# fail 1',
+  '',
+].join('\n');
+
+/**
+ * One typed receipt per verdict, for the state gallery. `passed` is the
+ * recorded run. The others are examples: they change only the fields that
+ * verdict is made of, word their sentence the way the engine does, and are
+ * labelled as examples on screen.
+ */
+export function verdictFixture(id: VerdictId): ReviewSessionState {
+  const base = sampleReceipt(),
+    files = sampleFiles();
+  const made = (
+    facts: Partial<TrialReceipt>,
+    kept: readonly TrialFile[] = files
+  ): ReviewSessionState => {
+    const receipt: TrialReceipt = {
+      ...base,
+      run_id: 'sample-' + id,
+      verdict_id: id,
+      green: false,
+      ...facts,
+    };
+    return {
+      receipt: {
+        ...receipt,
+        verdict_sentence: verdictSentence(id, {
+          reason: receipt.reason ?? receipt.refused_reason ?? '',
+          protected: receipt.protected_edits,
+          stale: receipt.stale_paths,
+          count: receipt.operations.length,
+          class: receipt.evidence_class,
+          partial: receipt.partial,
+        }),
+      },
+      files: kept,
+      activeId: kept[0]?.path ?? '',
+      sideBySide: false,
+      error: null,
+      answer: '',
+      sample: true,
+    };
+  };
+  const none = {
+    check_command: null,
+    check_source: 'none',
+    evidence_class: 'none' as CheckClass,
+    exit_code: null,
+    tests_run: null,
+    check_output: '',
+  };
+  const empty = { ...none, operations: [], diff_sha256: '', tries: 1 };
+  switch (id) {
+    case 'passed':
+      return made({ run_id: base.run_id, green: true });
+    case 'passed_protected':
+      return made({ protected_edits: ['package.json'] });
+    case 'no_tests_ran':
+      return made({ tests_run: 0, check_output: '# tests 0\n# pass 0\n' });
+    case 'non_test_check':
+      return made({
+        check_command: 'npx tsc --noEmit',
+        evidence_class: 'type_check',
+        tests_run: null,
+        check_output: '',
+      });
+    case 'not_checked':
+      return made(none);
+    case 'check_failed':
+      return made({
+        exit_code: 1,
+        tries: 2,
+        check_output: FAILED_OUTPUT,
+      });
+    case 'check_not_run':
+      return made({
+        exit_code: null,
+        tests_run: null,
+        evidence_class: 'none',
+        check_output: 'sh: npm: command not found\n',
+        reason: 'The check command was not found.',
+      });
+    case 'stale':
+      return made({ stale_paths: ['src/cart.js'] });
+    case 'no_change':
+      return made(empty, []);
+    case 'run_stopped':
+      return made({ ...empty, reason: 'You stopped the run.' }, []);
+    case 'refused':
+      return made({
+        ...none,
+        tries: 1,
+        reason: 'It replaces src/cart.js with a symlink.',
+        refused_reason: 'It replaces src/cart.js with a symlink.',
+      });
+    case 'applied': {
+      const session = verdictFixture('passed');
+      return { ...session, receipt: appliedLocally(session.receipt, null) };
+    }
+  }
 }
 
 export function readDemoFile(path: string) {
@@ -175,75 +303,28 @@ export function demoTree() {
   return root;
 }
 
-export function demoGraph(): RepoConstellation {
-  const edges = Object.entries(DEMO_FILES).flatMap(([source, text]) =>
-    Array.from(text.matchAll(/from '([.][^']+)'/g), match => ({
-      source,
-      target: new URL(match[1], 'file:///' + source).pathname.slice(1),
-      weight: 1,
-    }))
-  );
-  const nodes = Object.entries(DEMO_FILES).map(([path, text], i) => {
-    const fanIn = edges.filter(e => e.target === path).length,
-      fanOut = edges.filter(e => e.source === path).length;
-    const angle = (i * Math.PI) / 4;
-    return {
-      id: path,
-      path: full(path),
-      relativePath: path,
-      name: path.split('/').pop()!,
-      group: path.includes('/') ? path.split('/')[0] : 'root',
-      language: path.endsWith('.js')
-        ? 'javascript'
-        : path.endsWith('.md')
-          ? 'markdown'
-          : 'json',
-      tokens: estimateTokens(text),
-      fanIn,
-      fanOut,
-      x: 500 + 320 * Math.cos(angle),
-      y: 300 + 200 * Math.sin(angle),
-      archetype: fanIn ? 'hub' : fanOut ? 'leaf' : 'hermit',
-    };
-  });
-  const hub = nodes.reduce((a, b) => (a.fanIn > b.fanIn ? a : b));
-  const whale = nodes.reduce((a, b) => (a.tokens > b.tokens ? a : b));
-  return {
-    nodes,
-    edges,
-    totalFiles: nodes.length,
-    totalEdges: edges.length,
-    totalTokens: nodes.reduce((sum, n) => sum + n.tokens, 0),
-    mostHauntedFanIn: hub.fanIn,
-    mostHauntedHub: hub.id,
-    biggestWhale: whale.id,
-    biggestWhaleTokens: whale.tokens,
-    hermitCount: nodes.filter(n => !n.fanIn && !n.fanOut).length,
-  };
-}
-
+/** Files the selected sample files import, for the legacy file picker. */
 export function demoDeps(paths: readonly string[]): SummonedFile[] {
   const selected = new Set(paths.map(relative));
-  const graph = demoGraph();
-  return graph.nodes.flatMap(n => {
-    const edge = graph.edges.find(
-      e => selected.has(e.source) && e.target === n.id
-    );
-    return !edge || selected.has(n.id)
-      ? []
-      : [
-          {
-            path: n.path,
-            relativePath: n.id,
-            score: 1,
-            hopDistance: 1,
-            reason: 'Imported by ' + edge.source,
-            estimatedTokens: n.tokens,
-            skeletonTokens: skeletonizeDemoFile(n.id).skeletonTokens,
-            language: n.language,
-          },
-        ];
-  });
+  const found = new Map<string, string>();
+  for (const source of selected)
+    for (const match of (DEMO_FILES[source] ?? '').matchAll(
+      /from '([.][^']+)'/g
+    )) {
+      const target = new URL(match[1], 'file:///' + source).pathname.slice(1);
+      if (Object.hasOwn(DEMO_FILES, target) && !selected.has(target))
+        if (!found.has(target)) found.set(target, source);
+    }
+  return [...found].map(([path, source]) => ({
+    path: full(path),
+    relativePath: path,
+    score: 1,
+    hopDistance: 1,
+    reason: 'Imported by ' + source,
+    estimatedTokens: estimateTokens(DEMO_FILES[path]),
+    skeletonTokens: skeletonizeDemoFile(path).skeletonTokens,
+    language: path.endsWith('.js') ? 'javascript' : 'json',
+  }));
 }
 
 export function demoContext(prompt: string) {
@@ -265,126 +346,83 @@ export function demoContext(prompt: string) {
   };
 }
 
-export const demoHistory = {
-  isGitRepo: false,
-  commitsScanned: 0,
-  hotspots: [],
-  coChangePairs: [],
-  forgottenTombs: [],
-};
-export const demoEvo = {
-  enabled: false,
-  profile: SAMPLE_NAME,
-  counts: {},
-  records: [],
-};
-
-/** Stages a change over the in-memory sample files. Nothing is written. */
-export function stageDemoReview(
-  items: typeof ReviewItems.Type,
-  verdict: HarnessVerification | null = null
-): ReviewSessionState {
-  validateReviewItems(items);
-  const changes: ReviewChange[] = items.map((item, i) => ({
-    ...item,
-    id: 'demo-staged-' + (i + 1),
-    status: 'pending',
-  }));
-  changes.sort(compareReviewChanges);
-  const originals = changes.map(c => {
-    const op = c.operation;
-    const text =
-      'isNewFile' in op && op.isNewFile
-        ? ''
-        : readDemoFile(getOperationTargetPath(op));
-    if (text === null) throw Error('Sample file unavailable');
-    return [c.id, text] as const;
-  });
-  return {
-    origin: 'task',
-    backupId: 'demo-backup',
-    changes,
-    originals,
-    activeId: changes[0].id,
-    combo: 0,
-    sideBySide: true,
-    error: null,
-    errorChangeId: null,
-    harnessVerification: verdict,
-  };
-}
-
 /**
  * Run in the sample: the recorded result for the recorded goal, or nothing.
  * No progress is faked and no other goal gets a made-up answer.
  */
 export function sampleRun(instructions: string): ReviewSessionState | null {
-  return instructions.trim() === HERO.goal
-    ? stageDemoReview(sampleChange(), recordedVerdict())
-    : null;
+  return instructions.trim() === HERO.goal ? verdictFixture('passed') : null;
 }
 
-const states = ['draft', 'ready', 'applied', 'diff', 'running'] as const;
-type SampleState = (typeof states)[number];
+/** Lines the recorded change adds and removes, derived from the fixture. */
+export const sampleDelta = () => totalStat(sampleFiles());
+
+/** Every state of the task sheet, each at its own URL. */
+export const galleryStates = [
+  'draft',
+  'running',
+  ...verdictIds,
+  'diff',
+] as const;
+export type GalleryState = (typeof galleryStates)[number];
 interface DemoUrlOverrides {
   demo: boolean;
-  view?: ViewMode;
-  state?: SampleState;
+  state?: GalleryState;
   theme?: ThemeName;
   dark?: boolean;
   file?: string;
-  lens?: AppModel['lens'];
 }
 export function parseDemoUrlParams(search: string): DemoUrlOverrides {
   const params = new URLSearchParams(search);
-  const view = params.get('view'),
-    state = states.find(s => s === params.get('state')),
+  const wanted = params.get('state'),
+    // `ready` was the name of the passed result before verdicts had ids.
+    state = galleryStates.find(
+      s => s === (wanted === 'ready' ? 'passed' : wanted)
+    ),
     theme = params.get('theme'),
     scheme = params.get('scheme'),
-    lens = params.get('lens'),
     file = params.get('file');
-  // The running fixture is for QA only and never a public capture.
-  const allowed = state !== 'running' || params.get('qa') === '1';
   return {
     demo: ['1', 'true'].includes(params.get('demo') ?? ''),
-    // Unknown views, including the removed arena, fall back to the task.
-    ...(S.is(ViewMode)(view) && view !== 'review' ? { view } : {}),
-    ...(state && allowed ? { state } : {}),
+    ...(state ? { state } : {}),
     ...(S.is(ThemeName)(theme) ? { theme } : {}),
     ...(scheme === 'light' || scheme === 'dark'
       ? { dark: scheme === 'dark' }
-      : {}),
-    ...(lens === 'gravity' || lens === 'hotspots' || lens === 'ghosts'
-      ? { lens }
       : {}),
     ...(file && Object.hasOwn(DEMO_FILES, file) ? { file } : {}),
   };
 }
 
+/** The frozen frame of a run in its check step. No subscription drives it. */
+const frozenRun = (): Run => ({
+  id: 'sample-frozen-run',
+  target: 'single',
+  rootPath: DEMO_ROOT,
+  config: { id: run.agent, name: 'Sample agent', command: '', args: [] },
+  modelId: '',
+  prompt: HERO.goal,
+  mode: 'edit',
+  label: 'Sample agent',
+  verifyCmd: '',
+  setupCommand: '',
+  autoVerify: true,
+  maxTries: run.max_turns,
+  promptPermissions: true,
+  refineOf: null,
+});
+
 export function createDemoWorkspacePatch(
   options: Partial<DemoUrlOverrides> = {}
 ): Partial<AppModel> {
-  const { state = 'ready', theme, dark, lens, file } = options;
-  const view: ViewMode =
-    state === 'diff' ? 'review' : (options.view ?? 'workspace');
-  const staged =
-    state === 'ready' || state === 'diff' || state === 'applied'
-      ? stageDemoReview(sampleChange(), recordedVerdict())
-      : null;
+  const { state = 'passed', theme, dark, file } = options;
   const review =
-    staged && state === 'applied'
-      ? {
-          ...staged,
-          changes: staged.changes.map(c => ({
-            ...c,
-            status: 'applied' as const,
-          })),
-        }
-      : staged;
+    state === 'draft' || state === 'running'
+      ? null
+      : verdictFixture(state === 'diff' ? 'passed' : state);
   const patch: Partial<AppModel> = {
     rootPath: DEMO_ROOT,
     projectRoot: DEMO_ROOT,
-    view,
+    view: state === 'diff' ? 'review' : 'workspace',
     fileTree: demoTree(),
     files: Object.keys(DEMO_FILES).map(full),
     expanded: ['src', 'test', 'docs'].map(full),
@@ -395,30 +433,24 @@ export function createDemoWorkspacePatch(
     composerMode: 'edit',
     taskMode: 'single',
     autoVerify: true,
-    verifyCmd: run.check.command,
+    verifyCmd: '',
     maxTurns: run.max_turns,
-    constellation: demoGraph(),
-    archaeology: demoHistory,
-    evo: demoEvo,
+    detected: { command: run.check.command, class: 'tests' },
     review,
     ...(state === 'running'
       ? {
-          // QA fixture: a frozen frame of a run in its check step.
-          preparing: 'harness' as const,
+          runs: [frozenRun()],
           harness: {
-            stage: 'verify' as const,
-            turn: run.turns,
-            maxTurns: run.max_turns,
-            files: run.packed.length,
-            skeletonFiles: run.packed.filter(f => f.mode === 'skeleton').length,
-            packed: run.packed,
-            promptTokens: 0,
-            skeletonTokensSaved: 0,
-            command: run.check.command,
-            repairStage: null,
-            diagnostic: '',
-            verified: null,
+            steps: [
+              'Preparing a private copy.',
+              'Agent attempt ' + run.turns + '.',
+              'Check in a fresh copy.',
+            ],
+            pinned: { command: run.check.command, class: 'tests' as const },
+            permissions: [],
+            checking: true,
           },
+          single: { ...idle, streamStatus: 'Check in a fresh copy.' },
         }
       : {}),
     ...(file && Object.hasOwn(DEMO_FILES, file)
@@ -428,7 +460,6 @@ export function createDemoWorkspacePatch(
           fileLoading: false,
         }
       : {}),
-    ...(lens ? { lens } : {}),
     ...(theme ? { theme } : {}),
     ...(dark !== undefined ? { dark } : {}),
   };
@@ -448,7 +479,7 @@ export function createDemoWorkspacePatch(
       projectRoot: DEMO_ROOT,
       expanded: sample.expanded,
       autoVerify: true,
-      verifyCmd: run.check.command,
+      verifyCmd: '',
       instructions: task.goal,
     };
     return snapshot(model, makeThread(model, tree, task.title, task.id));
@@ -499,39 +530,4 @@ export function createDemoWorkspacePatch(
       },
     ],
   };
-}
-
-/** Lines the sample change adds and removes, derived from the fixture. */
-export const sampleDelta = () =>
-  reviewDelta(stageDemoReview(sampleChange(), recordedVerdict()));
-
-// Browser samples deliberately accept only whole-file edits to known fixtures.
-// Real repositories always use the Rust parser and its backup service.
-export function sampleResponse(markdown: string, sourceModel: string) {
-  const input = markdown.replaceAll('\r\n', '\n').trim();
-  const items = [];
-  const blocks =
-    /^(?:REWRITE|#{1,6})[ \t]+([^\n]+)\n```[^\n]*\n([\s\S]*?)^```[ \t]*$/gm;
-  let end = 0;
-  for (const match of input.matchAll(blocks)) {
-    const filePath = match[1].trim();
-    if (
-      input.slice(end, match.index).trim() ||
-      !Object.hasOwn(DEMO_FILES, filePath)
-    )
-      throw Error('Use a whole-file response for an existing sample file.');
-    items.push({
-      sourceModel,
-      operation: {
-        type: 'modify' as const,
-        filePath,
-        content: match[2],
-        isNewFile: false,
-      },
-    });
-    end = match.index + match[0].length;
-  }
-  if (input.slice(end).trim() || !items.length)
-    throw Error('The sample accepts REWRITE path and a fenced code block.');
-  return items;
 }

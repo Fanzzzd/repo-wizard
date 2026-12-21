@@ -15,11 +15,12 @@ import {
   shellIdFor,
   terminalKeys,
 } from '../terminal/sessions';
-import { isDemoPath } from '#lib/demo_sentinel';
+import * as check from '../terminal/check';
+import { galleryStates } from '#lib/demo_workspace';
+import type { VerdictId } from '../../types';
 import { M, Project, type AppModel } from '../types';
 import { projectData, transition } from './AppStore';
-import { harnessIdle } from './acp';
-import { getOperationTargetPath, statusToken } from './domain';
+import { trialIdle } from './acp';
 import { migrateProject } from './migrate';
 import {
   pipeline,
@@ -28,15 +29,20 @@ import {
   sheetState,
   sheetTitle,
   sheetTone,
-  uncheckedReason,
   type SheetState,
   type Tone,
 } from './sheet';
+import { verdictIds } from './trial';
 
-const ready = sampleModel({ state: 'ready' }),
-  review = ready.review!,
-  verdict = review.harnessVerification!;
+const ready = sampleModel({ state: 'passed' }),
+  review = ready.review!;
 const draft = sampleModel();
+/** A result the engine holds, as opposed to the in-memory sample. */
+const real = (r: AppModel['review']): AppModel['review'] => {
+  if (!r) return null;
+  const { sample: _sample, ...rest } = r;
+  return rest;
+};
 /** The same model outside the sample: a real folder on the desktop. */
 const desktop = (m: AppModel): AppModel => ({
   ...m,
@@ -49,280 +55,349 @@ const desktop = (m: AppModel): AppModel => ({
     ...s,
     projectRoot: '/repo',
     worktreePath: s.id === m.activeThreadId ? '/repo' : '/repo-' + s.id,
+    review: real(s.review),
   })),
+  review: real(m.review),
 });
-const judged = (
-  patch: Partial<typeof verdict> | null,
-  base = ready
-): AppModel => ({
-  ...base,
-  review: {
-    ...review,
-    harnessVerification: patch ? { ...verdict, ...patch } : null,
-  },
-});
-const written = (...statuses: ('applied' | 'error' | 'pending')[]) => ({
-  ...ready,
-  review: {
-    ...review,
-    changes: review.changes.map((c, i) => ({ ...c, status: statuses[i] })),
-  },
-});
-const stopped = (stage: 'failed' | 'empty', diagnostic = '') => ({
-  ...draft,
-  harness: { ...harnessIdle(2), stage, diagnostic },
-});
+const shown = (id: VerdictId) => sampleModel({ state: id });
+const names = (m: AppModel) =>
+  pipeline(m).map(s => s.name + ':' + s.state + (s.fact ? ':' + s.fact : ''));
 
 describe('Task sheet state', () => {
-  // The sample writes nothing, so only a real folder can be held.
-  const held = transition(desktop(ready), M.NewThread()).model;
-  const cases: [SheetState, AppModel, string, Tone, Tone][] = [
-    ['Draft', draft, '', 'neutral', 'neutral'],
-    ['Held', held, '', 'neutral', 'neutral'],
-    ['Running', { ...draft, preparing: 'harness' }, '', 'neutral', 'neutral'],
-    // A finished run whose change is still being staged.
-    [
-      'Running',
-      desktop({ ...draft, reviewBusy: true }),
-      '',
-      'neutral',
-      'neutral',
-    ],
-    [
-      'Ready',
-      ready,
-      'Recorded run: the change passed the check.',
-      'neutral',
-      'success',
-    ],
-    [
-      'Unchecked',
-      judged({ checked: false }),
-      'Ready, not checked.',
-      'warning',
-      'warning',
-    ],
-    ['Unchecked', judged(null), 'Ready, not checked.', 'warning', 'warning'],
-    [
-      'Stale',
-      judged({ stale: true }),
-      'Files changed since the check.',
-      'warning',
-      'warning',
-    ],
-    [
-      'CheckFailed',
-      judged({ verified: false, turns: 2 }),
-      'The check still fails after 2 tries.',
-      'danger',
-      'danger',
-    ],
-    [
-      'CheckFailed',
-      judged({ verified: false, turns: 1 }),
-      'The check fails.',
-      'danger',
-      'danger',
-    ],
-    [
-      'Applied',
-      written('applied', 'applied'),
-      'Simulated: 2 files written to main.',
-      'neutral',
-      'neutral',
-    ],
-    [
-      'Partial',
-      written('applied', 'error'),
-      'Some files could not be written.',
-      'danger',
-      'danger',
-    ],
-    ['NoChange', stopped('empty'), 'No change was made.', 'neutral', 'neutral'],
-    [
-      'Failed',
-      stopped('failed', 'agent offline\nstack'),
-      'The run stopped: agent offline',
-      'danger',
-      'danger',
-    ],
-    [
-      'Failed',
-      { ...draft, reviewError: 'Backup failed' },
-      'The run stopped: Backup failed',
-      'danger',
-      'danger',
-    ],
-    [
-      'Answer',
-      {
-        ...draft,
-        taskMode: 'ask',
-        composerMode: 'qa',
-        single: { ...draft.single, rawMarkdown: 'It sums the line totals.' },
-      },
-      '',
-      'neutral',
-      'neutral',
-    ],
-  ];
-
-  it('covers all twelve states', () => {
-    expect(new Set(cases.map(([state]) => state)).size).toBe(12);
-  });
-
-  it('shows no run in progress while the sample loads its recording', () => {
-    expect(sheetState({ ...draft, reviewBusy: true })).toBe('Draft');
-    expect(sheetState(sampleModel({ state: 'running' }))).toBe('Running');
-  });
-
-  it.each(cases)(
-    'reads %s from run facts alone',
-    (state, model, title, sampleTone, desktopTone) => {
-      expect(sheetState(model)).toBe(state);
-      const facts = sheetFacts(model),
-        sample = isDemoPath(model.rootPath);
-      expect(facts.sample).toBe(sample);
-      expect(sheetTitle(state, facts)).toBe(title);
-      expect(sheetTone(state, facts)).toBe(sampleTone);
-      const real = sample ? desktop(model) : model;
-      expect(sheetState(real)).toBe(state);
-      expect(sheetTone(state, sheetFacts(real))).toBe(desktopTone);
-      expect(pipeline(model).map(s => s.name)).toEqual([
-        'Read',
-        'Edit',
-        'Check',
-        'Result',
-      ]);
-    }
-  );
-
-  it('keeps emerald for a check that ran here, passed and is current', () => {
-    const real = desktop(ready);
-    const tone = (m: AppModel) => sheetTone(sheetState(m), sheetFacts(m));
-    expect(tone(real)).toBe('success');
-    expect(sheetTitle('Ready', sheetFacts(real))).toBe(
-      'The change passed your check.'
+  it('shows one state for every gallery URL', () => {
+    const states = galleryStates.map(
+      state => [state, sheetState(sampleModel({ state }))] as const
     );
-    for (const patch of [
-      { checked: false },
-      { verified: false },
-      { stale: true },
-    ])
-      expect(tone(desktop(judged(patch)))).not.toBe('success');
-    // A written change is never emerald: the card reports the write.
-    expect(tone(desktop(written('applied', 'applied')))).toBe('neutral');
-    expect(
-      sheetTitle('Applied', sheetFacts(desktop(written('applied', 'applied'))))
-    ).toBe('2 files written to main.');
-  });
-
-  it('moves Ready to Stale when a file changes outside the run', () => {
-    expect(sheetState(ready)).toBe('Ready');
-    const edited = transition(
-      ready,
-      M.FileChanged({ rootPath: ready.rootPath })
-    ).model;
-    expect(sheetState(edited)).toBe('Stale');
-    expect(edited.review?.harnessVerification).toMatchObject({
-      checked: true,
-      verified: true,
-      stale: true,
-    });
-    expect(pipeline(edited)[2]).toMatchObject({
-      state: 'skipped',
-      fact: 'out of date',
-    });
-    // Files being put back name only the change's own paths. That is not
-    // an outside edit unless a file holds something else, which is read
-    // from disk. No time window decides it.
-    const own = review.changes.map(c => getOperationTargetPath(c.operation));
-    const echo = transition(
-      ready,
-      M.FileChanged({ rootPath: ready.rootPath, paths: own })
-    );
-    expect(sheetState(echo.model)).toBe('Ready');
-    expect(echo.jobs.map(job => job.name)).toContain('VerifyFolder');
-    const verified = (drift: string[]) =>
-      transition(
-        echo.model,
-        M.FolderVerified({
-          backupId: review.backupId,
-          token: statusToken(review),
-          drift,
-        })
-      ).model;
-    expect(sheetState(verified([]))).toBe('Ready');
-    expect(sheetState(verified([own[0]]))).toBe('Stale');
-    // One path outside the change is enough, with no read needed.
-    const mixed = transition(
-      ready,
-      M.FileChanged({ rootPath: ready.rootPath, paths: [...own, 'README.md'] })
-    );
-    expect(sheetState(mixed.model)).toBe('Stale');
-    expect(mixed.jobs.map(job => job.name)).not.toContain('VerifyFolder');
-    // A folder the change created reports as its own.
-    const folder = own[0].split('/')[0];
-    expect(
-      sheetState(
-        transition(
-          ready,
-          M.FileChanged({ rootPath: ready.rootPath, paths: [folder, own[0]] })
-        ).model
-      )
-    ).toBe('Ready');
-    // Another folder changing says nothing about this change.
-    expect(
-      sheetState(transition(ready, M.FileChanged({ rootPath: '/else' })).model)
-    ).toBe('Ready');
-  });
-
-  it('prints only counts the run produced', () => {
-    const facts = sheetFacts(ready);
-    expect(facts).toMatchObject({
-      changed: review.changes.length,
-      command: verdict.verifyCmd,
-      checked: true,
-      verified: true,
-      tries: verdict.turns,
-    });
-    expect(facts.read).toBe(verdict.packed?.length);
-    expect(pipeline(ready).map(s => [s.state, s.fact])).toEqual([
-      ['done', facts.read + ' files'],
-      ['done', '2 files'],
-      ['done', 'passed'],
-      ['pending', 'Ready'],
+    expect(states).toEqual([
+      ['draft', 'Draft'],
+      ['running', 'Running'],
+      ...verdictIds.map(id => [id, 'Result'] as const),
+      ['diff', 'Result'],
     ]);
-    expect(pipeline(judged({ checked: false }))[2]).toMatchObject({
-      state: 'skipped',
-      fact: 'not run',
-    });
-    expect(pipeline(draft).every(s => s.state === 'pending')).toBe(true);
   });
 
-  it('says before the run whether a check will run', () => {
-    const real = { ...desktop(draft), verifyCmd: 'pnpm test' };
-    expect(planLine(real)).toBe(
-      'Your agent reads the repo, makes the change, then runs pnpm test.'
+  it('orders the states: a run hides a result, a result hides the trust notice and an error', () => {
+    const run = sampleModel({ state: 'running' }).runs;
+    const cases: [SheetState, Partial<AppModel>][] = [
+      ['Draft', {}],
+      ['Running', { runs: run }],
+      ['Running', { preparing: 'single' }],
+      ['Running', { runs: run, review, reviewError: 'old' }],
+      ['Result', { review, trustPrompt: '/repo', reviewError: 'old' }],
+      ['Trust', { trustPrompt: '/repo', reviewError: 'old' }],
+      // A notice for another folder is not this task's.
+      ['Draft', { trustPrompt: '/elsewhere' }],
+      ['Failed', { reviewError: 'The agent exited with code 3.' }],
+    ];
+    for (const [state, patch] of cases)
+      expect(sheetState({ ...desktop(draft), ...patch }), state).toBe(state);
+    // Loading the recording is not a run: no agent is at work.
+    expect(sheetState({ ...draft, reviewBusy: true })).toBe('Draft');
+  });
+
+  it('holds a folder another task is working in', () => {
+    const base = desktop(draft);
+    const [, other] = base.threads;
+    const held: AppModel = {
+      ...base,
+      threads: base.threads.map(s =>
+        s.id === other.id
+          ? {
+              ...s,
+              worktreePath: '/repo',
+              runs: sampleModel({ state: 'running' }).runs,
+            }
+          : s
+      ),
+    };
+    expect(sheetState(held)).toBe('Held');
+    // A finished result in a sibling does not hold the folder.
+    const idle: AppModel = {
+      ...base,
+      threads: base.threads.map(s =>
+        s.id === other.id ? { ...s, worktreePath: '/repo', review } : s
+      ),
+    };
+    expect(sheetState(idle)).toBe('Draft');
+  });
+
+  it('prints the sentence of the receipt, unchanged, as the title', () => {
+    for (const id of verdictIds) {
+      const m = shown(id);
+      expect(sheetTitle(m), id).toBe(m.review!.receipt.verdict_sentence);
+    }
+    expect(sheetTitle(shown('passed'))).toBe(
+      'The check passed in a fresh copy.'
     );
-    expect(planLine({ ...real, autoVerify: false })).toMatch(
-      /The check is off, so the result will be unchecked\.$/
+    expect(sheetTitle(shown('passed_protected'))).toBe(
+      'The check passed with protected edits to package.json.'
     );
-    expect(planLine({ ...real, verifyCmd: '  ' })).toMatch(
-      /No check was found, so the result will be unchecked\.$/
+    expect(sheetTitle(shown('stale'))).toBe(
+      'The folder changed. Review src/cart.js and run again.'
     );
-    expect(planLine({ ...real, taskMode: 'ask', composerMode: 'qa' })).toMatch(
-      /No file is changed\.$/
+    expect(sheetTitle(shown('non_test_check'))).toBe(
+      'The type check finished without confirming any tests ran.'
     );
-    expect(uncheckedReason(judged(null))).toBe(
-      'This change came from a pasted reply. No check ran.'
+    expect(sheetTitle(shown('applied'))).toBe(
+      'Applied 2 files. Undo is available.'
     );
-    expect(uncheckedReason(judged({ checked: false }))).toBe(
-      'No check command was found for this project.'
+    // The engine's sentence is text. Control characters in it never reach the page.
+    const hostile = {
+      ...ready,
+      review: {
+        ...review,
+        receipt: {
+          ...review.receipt,
+          verdict_sentence: 'Run stopped. \x1b]0;owned\x07\u202Etxt\nnext',
+        },
+      },
+    };
+    expect(sheetTitle(hostile)).toBe('Run stopped. txt next');
+    expect(sheetTitle(draft)).toBe('');
+    expect(
+      sheetTitle({
+        ...desktop(draft),
+        reviewError: '\n The agent crashed.\nstack',
+      })
+    ).toBe('The agent crashed.');
+  });
+
+  it('keeps emerald for a passed check and for the change applied from it', () => {
+    const tones = Object.fromEntries(
+      verdictIds.map(id => [id, sheetTone(shown(id))])
+    ) as Record<VerdictId, Tone>;
+    expect(tones).toEqual({
+      passed: 'success',
+      passed_protected: 'warning',
+      no_tests_ran: 'warning',
+      non_test_check: 'warning',
+      not_checked: 'warning',
+      check_failed: 'danger',
+      check_not_run: 'warning',
+      stale: 'warning',
+      no_change: 'warning',
+      run_stopped: 'danger',
+      refused: 'danger',
+      applied: 'success',
+    });
+    // Applied is green only through the pass behind it.
+    const forced = transition(shown('check_failed'), M.AcceptTrial()).model;
+    expect(forced.review?.receipt.verdict_id).toBe('applied');
+    expect(sheetTone(forced)).toBe('warning');
+    const part = transition(
+      shown('passed'),
+      M.AcceptFile({ path: 'src/cart.js' })
+    ).model;
+    expect(part.review?.receipt).toMatchObject({
+      verdict_id: 'applied',
+      partial: true,
+      green: false,
+    });
+    expect(sheetTone(part)).toBe('warning');
+    // The flag decides. A verdict word without it is not green.
+    expect(
+      sheetTone({
+        ...ready,
+        review: { ...review, receipt: { ...review.receipt, green: false } },
+      })
+    ).toBe('warning');
+    expect(sheetTone(draft)).toBe('neutral');
+    expect(sheetTone(sampleModel({ state: 'running' }))).toBe('neutral');
+    expect(sheetTone({ ...desktop(draft), reviewError: 'boom' })).toBe(
+      'danger'
+    );
+  });
+
+  it('walks Copy, Agent, Check, Result from the engine step lines', () => {
+    const base = sampleModel({ state: 'running' });
+    const at = (steps: string[], checking = false) =>
+      names({
+        ...base,
+        harness: { ...base.harness!, steps, checking },
+      });
+    expect(at([])).toEqual([
+      'Copy:active:a private copy of the folder',
+      'Agent:pending',
+      'Check:pending:npm test',
+      'Result:pending',
+    ]);
+    expect(at(['Preparing a private copy.', 'Agent attempt 2.'])).toEqual([
+      'Copy:done',
+      'Agent:active:try 2 of 2',
+      'Check:pending:npm test',
+      'Result:pending',
+    ]);
+    expect(at(['Agent attempt 1.', 'Setup in a fresh copy.'])).toEqual([
+      'Copy:done',
+      'Agent:done',
+      'Check:active:setup in a fresh copy',
+      'Result:pending',
+    ]);
+    expect(at(['Agent attempt 1.', 'Check in a fresh copy.'])).toEqual([
+      'Copy:done',
+      'Agent:done',
+      'Check:active:npm test',
+      'Result:pending',
+    ]);
+    // Check output arriving also means the check is the step in progress.
+    expect(at(['Agent attempt 1.'], true)[2]).toBe('Check:active:npm test');
+    expect(names({ ...base, harness: trialIdle() })[2]).toBe('Check:pending');
+  });
+
+  it('leaves the last step to the user until Accept', () => {
+    expect(names(draft)).toEqual([
+      'Copy:pending',
+      'Agent:pending',
+      'Check:pending',
+      'Result:pending',
+    ]);
+    expect(names(shown('passed'))).toEqual([
+      'Copy:done',
+      'Agent:done:2 files',
+      'Check:done:passed',
+      'Result:pending:your decision',
+    ]);
+    expect(names(shown('applied'))).toEqual([
+      'Copy:done',
+      'Agent:done:2 files',
+      'Check:done:passed',
+      'Result:done:in your folder',
+    ]);
+    const check = (id: VerdictId) => names(shown(id))[2];
+    expect(check('passed_protected')).toBe(
+      'Check:skipped:passed, protected edits'
+    );
+    expect(check('no_tests_ran')).toBe('Check:skipped:no tests ran');
+    expect(check('non_test_check')).toBe('Check:skipped:type check');
+    expect(check('not_checked')).toBe('Check:skipped:not run');
+    expect(check('check_failed')).toBe('Check:failed:failed');
+    expect(check('check_not_run')).toBe('Check:failed:could not run');
+    expect(names(shown('stale')).slice(2)).toEqual([
+      'Check:skipped:out of date',
+      'Result:pending:Folder changed',
+    ]);
+    expect(names(shown('no_change'))).toEqual([
+      'Copy:done',
+      'Agent:done:no changes',
+      'Check:pending',
+      'Result:done:No changes',
+    ]);
+    for (const id of ['run_stopped', 'refused'] as const)
+      expect(names(shown(id)), id).toEqual([
+        'Copy:done',
+        'Agent:failed',
+        'Check:pending',
+        'Result:failed:' +
+          (id === 'refused' ? 'Change refused' : 'Run stopped'),
+      ]);
+    expect(names({ ...desktop(draft), reviewError: 'boom' })[3]).toBe(
+      'Result:failed'
+    );
+  });
+
+  it('prints only facts the receipt carries', () => {
+    expect(sheetFacts(ready)).toMatchObject({
+      sample: true,
+      changed: 2,
+      addedLines: 6,
+      removedLines: 1,
+      command: 'npm test',
+      tries: 1,
+      maxTries: 2,
+      error: '',
+    });
+    expect(sheetFacts(draft)).toMatchObject({
+      changed: 0,
+      addedLines: 0,
+      removedLines: 0,
+      command: '',
+      tries: 0,
+    });
+    // While a run is in flight the pinned command is the one on screen.
+    expect(sheetFacts(sampleModel({ state: 'running' })).command).toBe(
+      'npm test'
+    );
+    expect(sheetFacts(shown('not_checked')).command).toBe('');
+    expect(sheetFacts(desktop(ready)).sample).toBe(false);
+  });
+
+  it('says before the run what will run and where', () => {
+    const base: AppModel = {
+      ...desktop(draft),
+      detected: { command: 'cargo test', class: 'tests' },
+    };
+    expect(planLine(base)).toBe(
+      'Your agent works in a private copy of this folder. Then cargo test runs in a second fresh copy.'
+    );
+    // A typed command wins over the detected one.
+    expect(planLine({ ...base, verifyCmd: ' make test ' })).toMatch(
+      /Then make test runs in a second fresh copy\.$/
+    );
+    expect(planLine({ ...base, autoVerify: false })).toMatch(
+      /The check is off, so the result will say no check ran\.$/
     );
     expect(
-      uncheckedReason({ ...judged({ checked: false }), autoVerify: false })
-    ).toBe('The check was turned off for this run.');
+      planLine({ ...base, detected: { command: null, class: 'none' } })
+    ).toMatch(/No check was found, so the result will say no check ran\.$/);
+    expect(planLine({ ...base, taskMode: 'ask', composerMode: 'qa' })).toBe(
+      'Your agent answers in a private copy of this folder. Your folder is not changed.'
+    );
+    expect(planLine(draft)).toMatch(
+      /^The sample agent works in a private copy/
+    );
+    // The command is printed as text.
+    expect(planLine({ ...base, verifyCmd: 'npm\x1b[2J test\u202E' })).toMatch(
+      /Then npm test runs/
+    );
+  });
+});
+
+describe('Check transcript', () => {
+  const read = () => {
+    const seen: string[] = [];
+    const stop = check.subscribe(bytes =>
+      seen.push(bytes === null ? '<clear>' : new TextDecoder().decode(bytes))
+    );
+    stop();
+    return seen.join('');
+  };
+
+  it('belongs to one run and drops output of any other', () => {
+    check.begin('run-1', 'npm test');
+    check.write('run-1', 'ok 1\n');
+    check.write('run-2', 'from another task\n');
+    check.end('run-2', 0);
+    expect(check.owner()).toBe('run-1');
+    expect(read()).toBe('\x1b[2m$ npm test\x1b[0m\r\nok 1\r\n');
+    check.end('run-1', 1);
+    expect(read()).toMatch(/exit 1\x1b\[0m\r\n$/);
+    // The next run starts from an empty screen.
+    check.begin('run-2', 'cargo test');
+    expect(check.owner()).toBe('run-2');
+    expect(read()).toBe('\x1b[2m$ cargo test\x1b[0m\r\n');
+    check.end('run-2', null);
+    expect(read()).toMatch(/no exit code/);
+  });
+
+  it('keeps colour and drops every other control sequence', () => {
+    check.begin('run-3', 'npm\x1b]0;owned\x07 test');
+    check.write(
+      'run-3',
+      '\x1b[31mFAIL\x1b[0m\x1b[2J\x1b]52;c;eA==\x07\x1b[?1049h\u009b1A\x07\b done\n'
+    );
+    const text = read();
+    expect(text).toContain('$ npm test');
+    expect(text).toContain('\x1b[31mFAIL\x1b[0m');
+    expect(text).toMatch(/1A done\r\n$/);
+    for (const hostile of [
+      '\x1b[2J',
+      '\x1b]',
+      '\x1b[?',
+      '\x07',
+      '\b',
+      '\u009b',
+    ])
+      expect(text, JSON.stringify(hostile)).not.toContain(hostile);
   });
 });
 
@@ -340,17 +415,15 @@ describe('Saved compare tasks', () => {
       submittedComparison: { generation: 3, slots: [], selectedWinners: [] },
       terminalOutput: 'old output',
     });
-    Object.assign(thread.review, {
+    // A result from before the trial engine: edits the app itself staged.
+    thread.review = {
       origin: 'compare',
       comparisonGeneration: 3,
-      check: {
-        command: 'npm test',
-        token: 'rw-check-7',
-        state: 'passed',
-        exitCode: 0,
-        appliedIds: [],
-      },
-    });
+      backupId: 'b-1',
+      changes: [{ id: 'c1', status: 'applied' }],
+      activeId: 'c1',
+      check: { command: 'npm test', state: 'passed', exitCode: 0 },
+    };
     thread.rounds[0].mode = 'compare';
     thread.rounds[0].status = 'compared';
     return { ...data, lastEditTaskMode: 'compare' };
@@ -369,15 +442,8 @@ describe('Saved compare tasks', () => {
       view: 'workspace',
       title: ready.threads[0].title,
     });
-    expect(thread.review).toMatchObject({ origin: 'task' });
-    expect(thread.review?.changes).toHaveLength(review.changes.length);
-    // A token-proved exit code cannot be re-read. It stays as a spent record.
-    expect(thread.review?.check).toMatchObject({
-      runId: 'rw-check-7',
-      state: 'passed',
-      invalidated: true,
-      elapsedMs: 0,
-    });
+    // Nothing can vouch for an old staged change, so it is not shown as a result.
+    expect(thread.review).toBeNull();
     expect(thread.rounds[0]).toMatchObject({ mode: 'single', status: 'draft' });
     for (const key of [
       'contestants',
@@ -393,9 +459,14 @@ describe('Saved compare tasks', () => {
 
   it('leaves a current project and unknown input alone', () => {
     const current = JSON.parse(JSON.stringify(projectData(desktop(ready))));
-    expect(Option.getOrThrow(decode(migrateProject(current)))).toEqual(
-      Option.getOrThrow(decode(current))
-    );
+    const loaded = Option.getOrThrow(decode(migrateProject(current)));
+    expect(loaded).toEqual(Option.getOrThrow(decode(current)));
+    // A saved result is a pointer to the engine's receipt, without file text.
+    expect(loaded.threads![0].review).toMatchObject({
+      receipt: { run_id: review.receipt.run_id, verdict_id: 'passed' },
+      files: [],
+    });
+    expect(current.threads[0].review.files).toEqual([]);
     for (const raw of [null, 'text', 3, []])
       expect(migrateProject(raw)).toBe(raw);
     expect(migrateProject({ threads: 'broken' })).toEqual({
@@ -446,6 +517,27 @@ describe('Docked terminal rules', () => {
       'shell'
     );
     expect(terminalKeys(press('Enter'), true)).toBe('shell');
+  });
+
+  it('leaves the terminal on Shift+Escape and keeps Tab and plain Escape for the shell', () => {
+    for (const mac of [true, false]) {
+      expect(terminalKeys(press('Escape', { shift: true }), mac)).toBe('leave');
+      expect(terminalKeys(press('Escape'), mac)).toBe('shell');
+      expect(terminalKeys(press('Tab'), mac)).toBe('shell');
+      expect(terminalKeys(press('Tab', { shift: true }), mac)).toBe('shell');
+      // Only the plain chord leaves: programs may bind the others.
+      for (const extra of ['ctrl', 'meta', 'alt'] as const)
+        expect(
+          terminalKeys(press('Escape', { shift: true, [extra]: true }), mac)
+        ).toBe('shell');
+      expect(terminalKeys(press('Escape', { shift: true }, 'keyup'), mac)).toBe(
+        'shell'
+      );
+    }
+    const panel = readFileSync('src/app/terminal/TerminalPanel.ts', 'utf8');
+    // The way out is named next to the terminal and for a screen reader.
+    expect(panel).toMatch(/h\.kbd\('Shift'\), '\+', h\.kbd\('Esc'\)/);
+    expect(panel).toContain('Press Shift and Escape to leave it.');
   });
 
   it('gives each window its own shell for the same folder', () => {

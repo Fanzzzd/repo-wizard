@@ -1,17 +1,11 @@
-import { ListChecks, RotateCcw } from 'lucide';
 import { Effect } from 'effect';
 import { Mount } from 'effect/ui';
 import { M, type H, type AppModel } from '../types';
-import {
-  basename,
-  getOperationTargetPath,
-  relative,
-  reviewCounts,
-} from '../state/domain';
+import { basename } from '../state/domain';
 import { leftDrawer, rightDrawer } from '../state/threads';
+import { changedLine, fileKind, fileStat, inertLine } from '../state/trial';
 import { fileIcon } from './FileIcon';
 import { button } from './controls';
-import { titleCase } from './CommandPalette';
 
 const centerWidth = (m: AppModel) =>
   m.paneWidth -
@@ -30,6 +24,11 @@ export const filesButton = (h: H, n: number) =>
   );
 export const fileCountLabel = (n: number) => n + (n === 1 ? ' file' : ' files');
 const parent = (path: string) => path.split('/').slice(0, -1).join('/') || '.';
+export const kindWords = {
+  create: 'New file',
+  delete: 'Deleted file',
+  modify: 'Modified',
+} as const;
 export const FocusCurrent = Mount.make('FocusCurrent', {}, (el: HTMLElement) =>
   Effect.sync(() => {
     if (
@@ -43,29 +42,38 @@ export const FocusCurrent = Mount.make('FocusCurrent', {}, (el: HTMLElement) =>
   }).pipe(Effect.andThen(Effect.never))
 );
 
+/** The files of the open result. Picking one shows its diff. */
 export function ReviewNavigator(h: H, m: AppModel) {
-  const s = m.review!,
-    counts = reviewCounts(s);
+  const s = m.review!;
   return h.aside
     .class('rw-change-nav')
     .attr('aria-label', 'Changed files')
     .children(
-      h.h2(
-        fileCountLabel(s.changes.length) + ' · ' + counts.applied + ' applied'
-      ),
+      h.h2(changedLine(s.receipt, s.files)),
       h.div.class('rw-change-list').children(
-        s.changes.map(c => {
-          const path = relative(m, getOperationTargetPath(c.operation)),
-            current = c.id === s.activeId;
+        s.files.map(file => {
+          const path = inertLine(file.path),
+            stat = fileStat(file),
+            kind = kindWords[fileKind(file)],
+            current = file.path === s.activeId;
           const row = h.button
-            .key(c.id)
+            .key(file.path)
             .class('rw-change-row rw-review-file')
             .attrs({
+              type: 'button',
               'aria-current': current ? 'true' : undefined,
-              title: [path, c.sourceModel].filter(Boolean).join(' · '),
-              'aria-label': [path, titleCase(c.status)].join(' · '),
+              title: path,
+              'aria-label':
+                path +
+                ' · ' +
+                kind +
+                ' · ' +
+                stat.added +
+                ' added, ' +
+                stat.removed +
+                ' removed',
             })
-            .on('click', M.SelectChange({ id: c.id }));
+            .on('click', M.SelectChange({ id: file.path }));
           return (
             current && !m.modal && !m.menu && !m.drawer && !m.confirmation
               ? row.onMount(FocusCurrent({}))
@@ -76,48 +84,11 @@ export function ReviewNavigator(h: H, m: AppModel) {
               .class('rw-filename')
               .children(
                 h.strong.class('truncate').children(basename(path)),
-                h.small
-                  .class('truncate')
-                  .children(parent(path) + ' · ' + c.operation.type)
+                h.small.class('truncate').children(parent(path) + ' · ' + kind)
               ),
-            h.span
-              .attr('data-status', c.status)
-              .class(
-                c.status === 'error' ? 'text-destructive' : 'rw-file-status'
-              )
-              .children(titleCase(c.status))
+            deltaMark(h, { addedLines: stat.added, removedLines: stat.removed })
           );
         })
-      ),
-      h.div.class('rw-batch').children(
-        h.div
-          .class('rw-line')
-          .children(
-            h.strong('Written'),
-            h.small(counts.applied + ' of ' + s.changes.length)
-          ),
-        h.progress.attrs({
-          max: String(s.changes.length),
-          value: String(counts.applied + counts.identical),
-          'aria-label': 'Applied or unchanged files',
-        }),
-        button(
-          h,
-          'Apply remaining',
-          M.ApplyAllChanges(),
-          ListChecks,
-          'outline',
-          m.reviewBusy || !(counts.pending + counts.error)
-        ),
-        !!counts.applied &&
-          button(
-            h,
-            'Revert applied files',
-            M.ResetAllChanges(),
-            RotateCcw,
-            'outline',
-            m.reviewBusy
-          )
       )
     );
 }

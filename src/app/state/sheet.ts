@@ -1,55 +1,35 @@
 import { isDemoPath } from '#lib/demo_sentinel';
+import type { VerdictId } from '../../types';
 import type { AppModel } from '../types';
-import {
-  agentConfig,
-  closedLoop,
-  defaultAgentId,
-  reviewCounts,
-  reviewDelta,
-} from './domain';
+import { agentConfig, closedLoop, defaultAgentId } from './domain';
 import { activeThread, siblingWorktreeContention } from './threads';
+import {
+  checkVerdict,
+  classLabels,
+  inertLine,
+  isApplied,
+  toneOf,
+  totalStat,
+  verdictTitles,
+} from './trial';
 
 /**
- * The one state the task sheet shows. Every title, colour and button on the
- * sheet follows from it, and it follows from run facts alone.
+ * The one state the task sheet shows. A result takes its words, colour and
+ * buttons from the engine's receipt. The sheet adds no verdict of its own.
  */
 export type SheetState =
   | 'Draft'
   | 'Held'
+  | 'Trust'
   | 'Running'
-  | 'Ready'
-  | 'Unchecked'
-  | 'Stale'
-  | 'CheckFailed'
-  | 'Applied'
-  | 'Partial'
-  | 'NoChange'
-  | 'Failed'
-  | 'Answer';
+  | 'Result'
+  | 'Failed';
 
 export function sheetState(m: AppModel): SheetState {
-  const review = m.review;
-  if (
-    m.runs.length ||
-    m.preparing === 'harness' ||
-    m.preparing === 'single' ||
-    // The sample only loads a recording. That is not a run in progress.
-    (m.reviewBusy && !review && !isDemoPath(m.rootPath))
-  )
-    return 'Running';
-  if (review) {
-    const counts = reviewCounts(review);
-    if (counts.applied)
-      return counts.error || review.error ? 'Partial' : 'Applied';
-    const verdict = review.harnessVerification;
-    // No executed check, no verdict: a change without one is never "passed".
-    if (!verdict?.checked) return 'Unchecked';
-    if (verdict.stale) return 'Stale';
-    return verdict.verified ? 'Ready' : 'CheckFailed';
-  }
-  if (m.harness?.stage === 'failed' || m.reviewError) return 'Failed';
-  if (m.taskMode === 'ask' && m.single.rawMarkdown.trim()) return 'Answer';
-  if (m.harness?.stage === 'empty') return 'NoChange';
+  if (m.runs.length || m.preparing === 'single') return 'Running';
+  if (m.review) return 'Result';
+  if (m.trustPrompt && m.trustPrompt === m.rootPath) return 'Trust';
+  if (m.reviewError) return 'Failed';
   if (siblingWorktreeContention(m, m.rootPath)) return 'Held';
   return 'Draft';
 }
@@ -60,9 +40,7 @@ export const holdingThread = (m: AppModel) =>
     s =>
       s.id !== m.activeThreadId &&
       s.worktreePath === m.rootPath &&
-      (!!s.review ||
-        s.reviewBusy ||
-        s.runs.some(r => !!r.harness || r.mode === 'edit'))
+      (s.reviewBusy || s.runs.length > 0)
   );
 
 export type Tone = 'success' | 'warning' | 'danger' | 'neutral';
@@ -74,218 +52,158 @@ const firstLine = (text: string) =>
     .map(line => line.trim())
     .find(Boolean) ?? '';
 
-/** Run facts the sheet prints. Counts come from the run, never from literals. */
+/** Run facts the sheet prints. They come from the receipt, never from literals. */
 export function sheetFacts(m: AppModel) {
   const review = m.review,
-    verdict = review?.harnessVerification ?? m.pendingVerification ?? null,
-    harness = m.harness ?? null;
-  const delta = review
-    ? reviewDelta(review)
-    : { addedLines: 0, removedLines: 0 };
-  const applied = review ? reviewCounts(review).applied : 0;
+    receipt = review?.receipt ?? null,
+    progress = m.harness ?? null;
+  const stat = review ? totalStat(review.files) : { added: 0, removed: 0 };
   return {
-    sample: isDemoPath(m.rootPath),
-    read: verdict?.packed?.length ?? harness?.packed.length ?? 0,
-    changed: review?.changes.length ?? 0,
-    applied,
-    ...delta,
-    // After the run the result's command wins over the one shown before it.
-    command: verdict?.verifyCmd || harness?.command || '',
-    checked: !!verdict?.checked,
-    verified: !!verdict?.checked && !!verdict.verified,
-    stale: !!verdict?.stale,
-    tries: verdict?.turns ?? harness?.turn ?? 0,
-    maxTries: verdict?.maxTurns ?? harness?.maxTurns ?? m.maxTurns ?? 2,
-    diagnostic: verdict?.compactOutput ?? '',
-    error: firstLine(
-      (m.harness?.stage === 'failed' ? m.harness.diagnostic : '') ||
-        m.reviewError ||
-        ''
+    sample: isDemoPath(m.rootPath) || !!review?.sample,
+    changed: receipt?.operations.length ?? 0,
+    addedLines: stat.added,
+    removedLines: stat.removed,
+    // After the run the receipt's command wins over the one pinned before it.
+    command: inertLine(
+      receipt?.check_command ?? progress?.pinned?.command ?? ''
     ),
+    tries: receipt?.tries ?? 0,
+    maxTries: receipt?.max_tries ?? m.maxTurns ?? 1,
+    error: firstLine(m.reviewError ?? ''),
     branch: activeThread(m)?.branch ?? '',
   };
 }
-export type SheetFacts = ReturnType<typeof sheetFacts>;
-
-/** Fixed outcome sentences. None of them claims the change is right. */
-export function sheetTitle(state: SheetState, f: SheetFacts) {
-  switch (state) {
-    case 'Ready':
-      return f.sample
-        ? 'Recorded run: the change passed the check.'
-        : 'The change passed your check.';
-    case 'Unchecked':
-      return 'Ready, not checked.';
-    case 'Stale':
-      return 'Files changed since the check.';
-    case 'CheckFailed':
-      return f.tries > 1
-        ? 'The check still fails after ' + f.tries + ' tries.'
-        : 'The check fails.';
-    case 'Applied':
-      return (
-        (f.sample ? 'Simulated: ' : '') +
-        plural(f.applied, 'file') +
-        ' written' +
-        (f.branch ? ' to ' + f.branch : '') +
-        '.'
-      );
-    case 'Partial':
-      return 'Some files could not be written.';
-    case 'NoChange':
-      return 'No change was made.';
-    case 'Failed':
-      return 'The run stopped' + (f.error ? ': ' + f.error : '.');
-    default:
-      return '';
-  }
-}
 
 /**
- * The colour of the card icon. Emerald needs a check that executed here,
- * passed and is still current. The browser sample only shows a recording, so
- * it stays neutral.
+ * The sentence on the card. A result prints the engine's sentence unchanged.
  */
-export function sheetTone(state: SheetState, f: SheetFacts): Tone {
-  switch (state) {
-    case 'Ready':
-      return !f.sample && f.checked && f.verified && !f.stale
-        ? 'success'
-        : 'neutral';
-    case 'Unchecked':
-    case 'Stale':
-      return 'warning';
-    case 'CheckFailed':
-    case 'Partial':
-    case 'Failed':
-      return 'danger';
-    default:
-      return 'neutral';
-  }
+export function sheetTitle(m: AppModel, state = sheetState(m)) {
+  if (state === 'Result' && m.review)
+    return inertLine(m.review.receipt.verdict_sentence);
+  if (state === 'Failed') return firstLine(m.reviewError ?? '');
+  return '';
+}
+
+/** Emerald needs the receipt's own `green`. Nothing else earns it. */
+export function sheetTone(m: AppModel, state = sheetState(m)): Tone {
+  if (state === 'Failed') return 'danger';
+  if (state !== 'Result' || !m.review) return 'neutral';
+  const tone = toneOf(m.review.receipt);
+  return tone === 'good' ? 'success' : tone === 'bad' ? 'danger' : 'warning';
 }
 
 export type StepState = 'pending' | 'active' | 'done' | 'failed' | 'skipped';
 export interface Step {
-  name: 'Read' | 'Edit' | 'Check' | 'Result';
+  name: 'Copy' | 'Agent' | 'Check' | 'Result';
   state: StepState;
   fact: string;
 }
-const resultWord: Partial<Record<SheetState, string>> = {
-  Ready: 'Ready',
-  Unchecked: 'Not checked',
-  Stale: 'Check again',
-  CheckFailed: 'Check failed',
-  Applied: 'Applied',
-  Partial: 'Partly written',
-  NoChange: 'No change',
-  Failed: 'Stopped',
+
+const checkFacts: Partial<Record<VerdictId, [StepState, string]>> = {
+  passed: ['done', 'passed'],
+  passed_protected: ['skipped', 'passed, protected edits'],
+  no_tests_ran: ['skipped', 'no tests ran'],
+  not_checked: ['skipped', 'not run'],
+  check_failed: ['failed', 'failed'],
+  check_not_run: ['failed', 'could not run'],
+  stale: ['skipped', 'out of date'],
 };
 
-/** Read, Edit, Check, Result: the same four steps on every surface. */
+/** Copy, Agent, Check, Result: the same four steps on every surface. */
 export function pipeline(m: AppModel, state = sheetState(m)): Step[] {
-  const f = sheetFacts(m),
-    harness = m.harness;
   const step = (name: Step['name'], s: StepState, fact = ''): Step => ({
     name,
     state: s,
     fact,
   });
-  const files = (n: number) => (n ? plural(n, 'file') : '');
   if (state === 'Running') {
-    const stage = harness?.stage ?? 'pack';
-    // The run is over and its change is being staged for the card.
-    if (!m.runs.length && m.reviewBusy)
+    const progress = m.harness,
+      last = progress?.steps.at(-1) ?? '',
+      command = inertLine(progress?.pinned?.command ?? '');
+    const attempt = /^Agent attempt (\d+)/.exec(last)?.[1];
+    if (/^(Setup|Check) in/.test(last) || progress?.checking)
       return [
-        step('Read', 'done', files(f.read)),
-        step('Edit', 'done'),
-        step('Check', f.checked ? 'done' : 'skipped', f.command),
-        step('Result', 'active', 'staging the change'),
-      ];
-    const tries =
-      'try ' + Math.max(1, harness?.turn ?? 1) + ' of ' + f.maxTries;
-    const edit = harness?.repairStage
-      ? 'fixing what the check found · ' + tries
-      : 'writing the change · ' + tries;
-    if (stage === 'pack')
-      return [
-        step('Read', 'active', files(f.read)),
-        step('Edit', 'pending'),
-        step('Check', 'pending'),
+        step('Copy', 'done'),
+        step('Agent', 'done'),
+        step(
+          'Check',
+          'active',
+          last.startsWith('Setup') ? 'setup in a fresh copy' : command
+        ),
         step('Result', 'pending'),
       ];
-    if (stage === 'verify')
+    if (attempt)
       return [
-        step('Read', 'done', files(f.read)),
-        step('Edit', 'done', tries),
-        step('Check', 'active', harness?.command ?? ''),
+        step('Copy', 'done'),
+        step(
+          'Agent',
+          'active',
+          'try ' + attempt + ' of ' + (m.runs[0]?.maxTries ?? 1)
+        ),
+        step('Check', 'pending', command),
         step('Result', 'pending'),
       ];
     return [
-      step('Read', 'done', files(f.read)),
-      step('Edit', 'active', edit),
-      step('Check', 'pending'),
+      step('Copy', 'active', 'a private copy of the folder'),
+      step('Agent', 'pending'),
+      step('Check', 'pending', command),
       step('Result', 'pending'),
     ];
   }
-  const word = resultWord[state];
-  if (!word)
-    return (['Read', 'Edit', 'Check', 'Result'] as const).map(name =>
-      step(name, 'pending')
+  const receipt = state === 'Result' ? m.review?.receipt : undefined;
+  if (!receipt)
+    return (['Copy', 'Agent', 'Check', 'Result'] as const).map(name =>
+      step(name, state === 'Failed' && name === 'Result' ? 'failed' : 'pending')
     );
-  if (state === 'Failed' || state === 'NoChange')
+  const id = receipt.verdict_id,
+    word = verdictTitles[id],
+    files = plural(receipt.operations.length, 'file');
+  if (id === 'no_change' || id === 'run_stopped' || id === 'refused')
     return [
-      step('Read', f.read ? 'done' : 'pending', files(f.read)),
-      step('Edit', state === 'Failed' ? 'failed' : 'skipped'),
+      step('Copy', 'done'),
+      step(
+        'Agent',
+        id === 'no_change' ? 'done' : 'failed',
+        id === 'no_change' ? 'no changes' : ''
+      ),
       step('Check', 'pending'),
-      step('Result', state === 'Failed' ? 'failed' : 'done', word),
+      step('Result', id === 'no_change' ? 'done' : 'failed', word),
     ];
-  const check: Step = !f.checked
-    ? step('Check', 'skipped', 'not run')
-    : f.stale
-      ? step('Check', 'skipped', 'out of date')
-      : f.verified
-        ? step('Check', 'done', 'passed')
-        : step('Check', 'failed', 'failed');
+  const checked = checkVerdict(receipt);
+  const [checkState, checkFact] =
+    checked === 'non_test_check'
+      ? (['skipped', classLabels[receipt.evidence_class]] as const)
+      : (checkFacts[id === 'stale' ? 'stale' : checked] ?? ['skipped', '']);
   return [
-    step('Read', 'done', files(f.read)),
-    step('Edit', 'done', files(f.changed)),
-    check,
-    step(
-      'Result',
-      state === 'Partial' ? 'failed' : state === 'Applied' ? 'done' : 'pending',
-      word
-    ),
+    step('Copy', 'done'),
+    step('Agent', 'done', files),
+    step('Check', checkState, checkFact),
+    // Until Accept the last step is the user's.
+    isApplied(receipt)
+      ? step('Result', 'done', 'in your folder')
+      : step('Result', 'pending', id === 'stale' ? word : 'your decision'),
   ];
 }
 
 const agentName = (m: AppModel) =>
   agentConfig(m, defaultAgentId(m))?.name ??
   (isDemoPath(m.rootPath) ? 'The sample agent' : 'Your agent');
-const autoVerify = (m: AppModel) => m.autoVerify ?? true;
 
 /** What pressing Run will do, in one sentence, before anything runs. */
 export function planLine(m: AppModel) {
   const agent = agentName(m);
   if (!closedLoop(m))
-    return agent + ' answers from the files you select. No file is changed.';
-  const check = (m.verifyCmd ?? '').trim();
-  if (!autoVerify(m))
     return (
       agent +
-      ' reads the repo and makes the change. The check is off, so the result will be unchecked.'
+      ' answers in a private copy of this folder. Your folder is not changed.'
     );
+  const copy = agent + ' works in a private copy of this folder. ';
+  if (!(m.autoVerify ?? true))
+    return copy + 'The check is off, so the result will say no check ran.';
+  const check = inertLine(
+    (m.verifyCmd ?? '').trim() || (m.detected?.command ?? '')
+  );
   return check
-    ? agent + ' reads the repo, makes the change, then runs ' + check + '.'
-    : agent +
-        ' reads the repo and makes the change. No check was found, so the result will be unchecked.';
-}
-
-/** Why an unchecked change has no verdict. */
-export function uncheckedReason(m: AppModel) {
-  const review = m.review;
-  if (!review?.harnessVerification)
-    return 'This change came from a pasted reply. No check ran.';
-  return autoVerify(m)
-    ? 'No check command was found for this project.'
-    : 'The check was turned off for this run.';
+    ? copy + 'Then ' + check + ' runs in a second fresh copy.'
+    : copy + 'No check was found, so the result will say no check ran.';
 }

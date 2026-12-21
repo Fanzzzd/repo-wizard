@@ -9,16 +9,15 @@ import {
   projectPath,
   restoreThreads,
   rightDrawer,
-  siblingWorktreeContention,
   syncThread,
   updateThreads,
   wideDiff,
 } from './threads';
 import { getSpellById } from '#lib/spellbook';
+import { inertLine } from './trial';
 import type { MetaPromptDefinition } from '../../types';
 import {
   M,
-  Confirmation,
   Preferences,
   Project,
   type AppMessage,
@@ -30,29 +29,16 @@ import { paletteChoice, paletteItems } from '../components/CommandPalette';
 import {
   ignore,
   isIdle,
-  reviewCounts,
-  checkBusy,
-  getOperationTargetPath,
   initialModel,
   starterRules,
-  idle,
   listFiles,
   relative,
-  telemetry,
   toggle,
   unique,
-  appliedIds,
-  checkVerdict,
-  foreignChange,
-  outdated,
-  statusToken,
 } from './domain';
 import * as cmd from './commands';
-import * as review from './review';
-import { compactVerifyOutput, updateTurn } from './turns';
-
-const checkRunId = (serial: number) =>
-  'check-' + crypto.randomUUID() + '-' + serial;
+import * as results from './results';
+import { updateTurn } from './turns';
 
 export interface Transition {
   readonly model: AppModel;
@@ -75,29 +61,23 @@ export const projectData = (m: AppModel) =>
     ...m,
     threads: isDemoPath(m.rootPath)
       ? []
-      : m.threads.filter(
-          s => s.projectRoot === projectPath(m) && !isDemoPath(s.projectRoot)
-        ),
+      : m.threads
+          .filter(
+            s => s.projectRoot === projectPath(m) && !isDemoPath(s.projectRoot)
+          )
+          // A saved result is a pointer to the engine's receipt. The file
+          // text is reloaded from the engine when the folder opens.
+          .map(s =>
+            s.review?.files.length
+              ? { ...s, review: { ...s.review, files: [] } }
+              : s
+          ),
     activeThreadId: isDemoPath(m.rootPath) ? null : m.activeThreadId,
   });
 const prefKeys = Object.keys(Preferences.fields) as (keyof Preferences)[];
 const projectKeys = Object.keys(Project.fields) as (keyof Project)[];
 export const projectChanged = (a: AppModel, b: AppModel) =>
   projectKeys.some(k => a[k] !== b[k]);
-const noVerdict = (
-  o: { cancelled: boolean; timedOut: boolean } | null,
-  error: string | null
-) =>
-  o?.cancelled
-    ? 'Check stopped. No result.'
-    : o?.timedOut
-      ? 'Check timed out. No result.'
-      : error || 'The check did not finish. No result.';
-/** A verdict that still vouches for the files, so their content is worth checking. */
-const vouches = (r: AppModel['review']) =>
-  !!r &&
-  ((!!r.harnessVerification?.checked && !r.harnessVerification.stale) ||
-    (!!r.check && !r.check.invalidated));
 export function transition(previous: AppModel, message: AppMessage) {
   const jobs: cmd.Job[] = [];
   const toasts: ToastItem[] = [];
@@ -121,7 +101,8 @@ export function transition(previous: AppModel, message: AppMessage) {
       if (model.sfxEnabled) jobs.push(cmd.PlaySound.make({ sound, combo }));
     },
     notice: (title, type = 'success') => {
-      toasts.push({ title, type });
+      // Engine and agent sentences reach toasts. Control sequences do not.
+      toasts.push({ title: inertLine(title), type });
     },
   };
   const owner = eventOwner(model, message);
@@ -151,6 +132,7 @@ export function transition(previous: AppModel, message: AppMessage) {
               : result
           )
         ),
+        // Engine commands carry their owner themselves.
       };
     }
   } else t.send(message);
@@ -190,7 +172,7 @@ export function transition(previous: AppModel, message: AppMessage) {
     t.issue(cmd.SaveSettings.make({ preferences: preferences(model) }));
   return { model, jobs, toasts };
 }
-function update(t: Transition, msg: AppMessage, confirmed = false): void {
+function update(t: Transition, msg: AppMessage): void {
   const { model: m, patch, issue, send, notice, sound } = t;
   const {
     rootPath,
@@ -384,20 +366,7 @@ function update(t: Transition, msg: AppMessage, confirmed = false): void {
       const intent = m.confirmation;
       if (!intent) break;
       patch({ confirmation: null });
-      const accept = (action: AppMessage) => update(t, action, true);
-      switch (intent._tag) {
-        case 'ReplaceInstructions':
-          return accept(
-            M.CastTarot({
-              path: intent.path,
-              mode: intent.mode,
-              instructions: intent.instructions,
-            })
-          );
-        case 'Discard':
-          return accept(M.FinishReview());
-      }
-      break;
+      return update(t, M.DiscardTrial());
     }
     case 'Initialized':
       patch({ ...msg.preferences });
@@ -405,7 +374,7 @@ function update(t: Transition, msg: AppMessage, confirmed = false): void {
       else send(M.DiscoverAcp());
       break;
     case 'LoadDemoWorkspace':
-      if (!isIdle(m) || session || m.checkRun || hasPendingSessions(m))
+      if (!isIdle(m) || session || hasPendingSessions(m))
         return warn('Finish the run or settle the change first.');
       if (!m.loading) {
         patch({
@@ -422,7 +391,7 @@ function update(t: Transition, msg: AppMessage, confirmed = false): void {
       // Nothing real runs in the sample, so it can always be reset.
       if (
         !isDemoPath(rootPath) &&
-        (!isIdle(m) || session || m.checkRun || hasPendingSessions(m))
+        (!isIdle(m) || session || hasPendingSessions(m))
       )
         break;
       const prefs = msg.preferences ?? preferences(m);
@@ -444,7 +413,6 @@ function update(t: Transition, msg: AppMessage, confirmed = false): void {
         savedTheme: msg.patch.theme === undefined ? null : prefs.theme,
         savedDark: msg.patch.dark === undefined ? null : prefs.dark,
         review: msg.patch.review ?? null,
-        pendingVerification: null,
         harness: msg.patch.harness ?? null,
         // The sample shows the recorded check command. Nothing runs here.
         verifyCmd: msg.patch.verifyCmd ?? '',
@@ -453,7 +421,7 @@ function update(t: Transition, msg: AppMessage, confirmed = false): void {
         serial,
         log: m.log,
         workspaceVersion: serial,
-        graphVersion: serial,
+        loadVersion: serial,
         contextVersion: serial,
         fileVersion: serial,
         loading: false,
@@ -466,13 +434,9 @@ function update(t: Transition, msg: AppMessage, confirmed = false): void {
       break;
     case 'OpenProject': {
       if (m.loading) return warn('A repository is loading.');
-      if (
-        m.reviewBusy ||
-        session ||
-        m.threads.some(s => s.review || s.reviewBusy)
-      )
-        return warn('Accept or discard the change before changing folders.');
-      if (!isIdle(m) || m.checkRun || hasPendingSessions(m))
+      // An open result stays with the engine and comes back when its folder
+      // is opened again. Only work in flight blocks the switch.
+      if (!isIdle(m) || hasPendingSessions(m))
         return warn('Stop the active run before changing folders.');
       if (rootPath && !isDemoPath(rootPath))
         issue(
@@ -487,7 +451,7 @@ function update(t: Transition, msg: AppMessage, confirmed = false): void {
         openError: '',
         menu: null,
         modal: null,
-        graphVersion: serial,
+        loadVersion: serial,
       });
       issue(
         cmd.RefreshFiles.make({
@@ -499,71 +463,10 @@ function update(t: Transition, msg: AppMessage, confirmed = false): void {
       break;
     }
     case 'FileChanged': {
-      // Our own writes echo back through the watcher, so the paths decide. A
-      // path the change does not write is an outside edit and ends the
-      // verdict at once, even while we are writing. A path we do write is
-      // ours only if the file holds what its status says, which the folder
-      // check reads from disk once no write is in flight.
-      const touch = (r: AppModel['review']): AppModel['review'] => {
-        if (!r) return r;
-        const check =
-          r.check && !r.check.invalidated
-            ? { ...r.check, invalidated: true }
-            : r.check;
-        const verdict = r.harnessVerification;
-        const stale =
-          !!verdict?.checked && !verdict.stale && foreignChange(r, msg.paths);
-        if (check === r.check && !stale) return r;
-        return {
-          ...r,
-          ...(check ? { check } : {}),
-          ...(stale && verdict
-            ? { harnessVerification: { ...verdict, stale: true } }
-            : {}),
-        };
-      };
-      const recheck = (r: AppModel['review'], busy: boolean) =>
-        !!r && !busy && vouches(touch(r)) && !foreignChange(r, msg.paths);
-      if (rootPath === msg.rootPath && session) {
-        const next = touch(session);
-        if (next !== session) patch({ review: next });
-        // A trial that saw an outside edit cannot end with a current verdict.
-        const run = m.checkRun;
-        if (
-          run?.kind === 'trial' &&
-          run.rootPath === msg.rootPath &&
-          !run.spoiled &&
-          foreignChange(session, msg.paths)
-        )
-          patch({ checkRun: { ...run, spoiled: true } });
-        if (recheck(session, m.reviewBusy))
-          issue(review.VerifyFolder.make({ rootPath: msg.rootPath, session }));
-      }
-      if (
-        m.threads.some(
-          s => s.worktreePath === msg.rootPath && touch(s.review) !== s.review
-        )
-      )
-        patch({
-          threads: m.threads.map(s =>
-            s.worktreePath === msg.rootPath
-              ? { ...s, review: touch(s.review) }
-              : s
-          ),
-        });
-      for (const s of m.threads)
-        if (
-          s.id !== m.activeThreadId &&
-          s.worktreePath === msg.rootPath &&
-          s.review &&
-          recheck(s.review, s.reviewBusy)
-        )
-          issue(
-            review.VerifyFolder.make({
-              rootPath: msg.rootPath,
-              session: s.review,
-            })
-          );
+      // The engine decides whether an edit made a result out of date: it
+      // compares the folder with the fingerprint the result was checked on.
+      // Our own Accept and Undo echo back here too and come back unchanged.
+      if (rootPath === msg.rootPath) send(M.RecheckTrial());
       if (
         rootPath !== msg.rootPath ||
         m.loading ||
@@ -572,28 +475,6 @@ function update(t: Transition, msg: AppMessage, confirmed = false): void {
       )
         return;
       send(M.RefreshFiles());
-      break;
-    }
-    case 'FolderVerified': {
-      // A result for statuses that have moved on, or one that raced a write,
-      // is dropped: the write that follows asks again.
-      const settle = (r: AppModel['review'], busy: boolean) =>
-        r &&
-        r.backupId === msg.backupId &&
-        !busy &&
-        msg.drift.length &&
-        statusToken(r) === msg.token
-          ? outdated(r, true)
-          : r;
-      if (session && settle(session, m.reviewBusy) !== session)
-        patch({ review: settle(session, m.reviewBusy) });
-      if (m.threads.some(s => settle(s.review, s.reviewBusy) !== s.review))
-        patch({
-          threads: m.threads.map(s => ({
-            ...s,
-            review: settle(s.review, s.reviewBusy),
-          })),
-        });
       break;
     }
     case 'ReloadThreadFiles':
@@ -615,11 +496,11 @@ function update(t: Transition, msg: AppMessage, confirmed = false): void {
     case 'RefreshFiles':
       if (!rootPath) return send(M.OpenFolder());
       if (m.loading) break;
-      patch({ loading: true, menu: null, graphVersion: serial });
+      patch({ loading: true, menu: null, loadVersion: serial });
       issue(cmd.RefreshFiles.make({ ...scan, restore: false }));
       break;
     case 'LoadedWorkspace': {
-      if (msg.version !== m.graphVersion) break;
+      if (msg.version !== m.loadVersion) break;
       const files = listFiles(msg.tree);
       if (msg.project) {
         const switched = !!m.rootPath && m.rootPath !== msg.rootPath;
@@ -643,7 +524,7 @@ function update(t: Transition, msg: AppMessage, confirmed = false): void {
           log: m.log,
           rootPath: msg.rootPath,
           workspaceVersion: nextWorkspaceVersion,
-          graphVersion: serial,
+          loadVersion: serial,
           contextVersion: serial,
           fileVersion: serial,
           recentProjects: [
@@ -656,27 +537,23 @@ function update(t: Transition, msg: AppMessage, confirmed = false): void {
           verifyCmd: '',
           autoVerify: true,
           harness: null,
-          pendingVerification: null,
+          trusted: m.trusted ?? [],
+          trustNotice: m.trustNotice ?? '',
         });
         restoreThreads(t, msg.project, msg.worktrees ?? []);
         send(M.DiscoverAcp());
+        // Recover interrupted sessions and bring back the open results of
+        // every folder this project's tasks work in.
+        issue(
+          results.Reclaim.make({ folders: results.reclaimTargets(t.model) })
+        );
         if (t.model.rootPath !== msg.rootPath) {
           patch({ loading: false, workspaceVersion: serial });
           send(M.RefreshFiles());
-          issue(
-            cmd.DetectVerify.make({
-              rootPath: t.model.rootPath,
-              version: serial,
-            })
-          );
+          issue(cmd.DetectCheck.make({ rootPath: t.model.rootPath }));
           break;
         }
-        issue(
-          cmd.DetectVerify.make({
-            rootPath: msg.rootPath,
-            version: nextWorkspaceVersion,
-          })
-        );
+        issue(cmd.DetectCheck.make({ rootPath: msg.rootPath }));
       }
       if (!msg.project && msg.worktrees?.length && !isDemoPath(rootPath)) {
         const trees = msg.worktrees;
@@ -697,85 +574,10 @@ function update(t: Transition, msg: AppMessage, confirmed = false): void {
         loading: false,
       });
       send(M.ReloadThreadFiles());
-      send(M.LoadConstellation());
       break;
     }
-    case 'VerifyDetected':
-      // Never overwrite a command the user typed while detection ran.
-      if (
-        msg.version === m.workspaceVersion &&
-        msg.rootPath === rootPath &&
-        !(m.verifyCmd ?? '').trim() &&
-        msg.command
-      )
-        patch({ verifyCmd: msg.command });
-      break;
-    case 'LoadConstellation':
-      if (rootPath && !m.loading) {
-        patch({ graphVersion: serial, graphError: '', graphLoading: true });
-        issue(
-          cmd.LoadConstellation.make(scan),
-          cmd.LoadArchaeology.make({ rootPath, version: serial }),
-          cmd.LoadEvoKit.make({ rootPath, version: serial })
-        );
-      }
-      break;
-    case 'LoadedConstellation':
-      if (msg.version === m.graphVersion)
-        patch({
-          constellation: msg.graph,
-          graphError: '',
-          graphLoading: false,
-        });
-      break;
-    case 'LoadedArchaeology':
-      if (msg.version === m.graphVersion) patch({ archaeology: msg.data });
-      break;
-    case 'LoadedEvoKit':
-      if (msg.version === m.graphVersion) patch({ evo: msg.evo });
-      break;
-    case 'ReadEvo':
-      if (m.evo?.records.some(r => r.relativePath === msg.path)) {
-        patch({
-          evoPath: msg.path,
-          evoText: '',
-          evoLoading: true,
-          evoVersion: serial,
-        });
-        issue(cmd.ReadEvo.make({ rootPath, path: msg.path, version: serial }));
-      }
-      break;
-    case 'ReadEvoResult':
-      if (
-        msg.path === m.evoPath &&
-        (msg.version === undefined || msg.version === m.evoVersion)
-      )
-        patch({ evoText: msg.text, evoLoading: false });
-      break;
-    case 'SetLens':
-      patch({ lens: msg.lens });
-      break;
-    case 'SelectStar':
-      patch({ starPath: msg.path });
-      break;
-    case 'ShuffleTarot':
-      patch({ tarotSeed: m.tarotSeed + 1 });
-      sound('summon');
-      break;
-    case 'CastTarot':
-      patch({
-        instructions: msg.instructions,
-        ...modePatch(msg.mode),
-        view: 'workspace',
-        panel: 'compose',
-      });
-      send(M.AddContext({ paths: [msg.path], skeleton: false }));
-      if (m.files.includes(msg.path)) send(M.ReadFile({ path: msg.path }));
-      notice('File added to your task');
-      sound('summon');
-      break;
-    case 'ExportTarotPoster':
-      issue(cmd.ExportTarotPoster.make({ input: msg.input }));
+    case 'CheckDetected':
+      if (msg.rootPath === rootPath) patch({ detected: msg.check });
       break;
     case 'ReadFile': {
       const path = msg.path;
@@ -1326,33 +1128,12 @@ function update(t: Transition, msg: AppMessage, confirmed = false): void {
     case 'ShellClosed':
       patch({ shells: m.shells.filter(x => x.id !== msg.id) });
       break;
-    case 'ShellEnter': {
-      // Conservative: a command typed in this folder may change the files a
-      // completed check vouched for. One more check run settles it.
-      const spoil = (r: AppModel['review']) =>
-        r?.check && r.check.state !== 'running' && !r.check.invalidated
-          ? { ...r, check: { ...r.check, invalidated: true } }
-          : r;
-      if (rootPath === msg.cwd && session && spoil(session) !== session)
-        patch({ review: spoil(session) });
-      if (
-        m.threads.some(
-          s => s.worktreePath === msg.cwd && spoil(s.review) !== s.review
-        )
-      )
-        patch({
-          threads: m.threads.map(s =>
-            s.worktreePath === msg.cwd ? { ...s, review: spoil(s.review) } : s
-          ),
-        });
-      break;
-    }
     case 'TerminalAction': {
       if (isDemoPath(rootPath)) break;
       if (m.terminalTab === 'check' && msg.action !== 'evict') {
-        if (msg.action === 'stop') send(M.StopCheck());
-        else if (msg.action === 'clear')
-          issue(cmd.TerminalAction.make({ action: 'clear', target: 'check' }));
+        // The check belongs to the trial, so stopping it stops the run.
+        if (msg.action === 'stop' && m.runs[0])
+          send(M.CancelAcpRun({ id: m.runs[0].id }));
         break;
       }
       const target =
@@ -1366,186 +1147,15 @@ function update(t: Transition, msg: AppMessage, confirmed = false): void {
         );
       break;
     }
-    case 'StopCheck':
-      if (m.checkRun) issue(cmd.StopCheck.make({ runId: m.checkRun.runId }));
-      break;
-    case 'RunReviewCheck': {
-      if (!session) break;
-      if (isDemoPath(rootPath))
-        return warn('Checks run in the desktop app. Nothing ran here.');
-      if (m.checkRun || m.reviewBusy)
-        return warn('Wait for the current operation to finish.');
-      if (
-        m.runs.length ||
-        m.threads.some(
-          s => s.worktreePath === rootPath && s.runs.some(r => !!r.harness)
-        )
-      )
-        return warn('A task is editing this folder.');
-      const command = (m.verifyCmd ?? '').trim();
-      if (!command) {
-        // No check command: the docked shell lets the user run their own.
-        patch({ terminalOpen: true, terminalTab: 'shell' });
-        return warn(
-          'No check command is set. Set one under Change…, or run your own in the terminal.'
-        );
-      }
-      const runId = checkRunId(serial);
-      patch({
-        checkRun: {
-          runId,
-          rootPath,
-          command,
-          kind: 'review',
-          owner: m.activeThreadId ?? '',
-        },
-        terminalTab: 'check',
-        review: {
-          ...session,
-          check: {
-            command,
-            runId,
-            state: 'running',
-            exitCode: null,
-            elapsedMs: 0,
-            appliedIds: appliedIds(session),
-          },
-        },
-      });
-      issue(cmd.RunCheck.make({ runId, rootPath, command }));
-      break;
-    }
-    case 'CheckAgain': {
-      if (!session) break;
-      if (isDemoPath(rootPath))
-        return warn('Checks run in the desktop app. Nothing ran here.');
-      // Written files are checked where they are. A staged change is tried
-      // in the folder for the check, then put back.
-      if (reviewCounts(session).applied) return send(M.RunReviewCheck());
-      if (m.checkRun || m.reviewBusy)
-        return warn('Wait for the current operation to finish.');
-      const command = (
-        (m.verifyCmd ?? '').trim() ||
-        session.harnessVerification?.verifyCmd ||
-        ''
-      ).trim();
-      if (!command) {
-        patch({ menu: 'change', view: 'workspace' });
-        return warn('No check command is set. Set one under Change….');
-      }
-      const runId = checkRunId(serial);
-      patch({
-        checkRun: {
-          runId,
-          rootPath,
-          command,
-          kind: 'trial',
-          owner: m.activeThreadId ?? '',
-        },
-        terminalTab: 'check',
-        reviewBusy: true,
-        reviewError: '',
-      });
-      issue(review.TrialCheck.make({ rootPath, session, runId, command }));
-      break;
-    }
-    case 'CheckFinished': {
-      const run = m.checkRun;
-      if (!run || run.runId !== msg.runId) break;
-      patch({ checkRun: null });
-      const check = session?.check;
-      if (!session || check?.runId !== msg.runId || check.state !== 'running')
-        break;
-      // The verdict is the typed outcome. A stopped, timed-out or broken
-      // check has none and stays unknown.
-      const o = msg.outcome;
-      const exit = o && !o.cancelled && !o.timedOut ? o.exitCode : null;
-      patch({
-        review: {
-          ...session,
-          check: {
-            ...check,
-            state: exit === null ? 'unknown' : exit === 0 ? 'passed' : 'failed',
-            exitCode: exit,
-            elapsedMs: o?.elapsedMs ?? 0,
-            ...(o?.timedOut ? { timedOut: true } : {}),
-          },
-        },
-      });
-      if (exit !== null)
-        notice(
-          checkVerdict(exit, check.appliedIds.length) +
-            (check.invalidated ? ' (files changed)' : '') +
-            ' · ' +
-            check.command,
-          exit !== 0
-            ? 'error'
-            : check.appliedIds.length && !check.invalidated
-              ? 'success'
-              : 'info'
-        );
-      else notice(noVerdict(o, msg.error), 'warning');
-      break;
-    }
-    case 'TrialChecked': {
-      const run = m.checkRun;
-      if (run?.runId === msg.runId) patch({ checkRun: null });
-      if (!session || !m.reviewBusy || msg.review.backupId !== session.backupId)
-        break;
-      const o = msg.outcome;
-      const exit = o && !o.cancelled && !o.timedOut ? o.exitCode : null;
-      // The verdict counts only when the folder is back as it was.
-      const restored =
-        !msg.review.error && reviewCounts(msg.review).applied === 0;
-      const old = session.harnessVerification;
-      // An outside edit during the trial is not undone by the trial ending:
-      // the result is recorded and is already out of date.
-      const spoiled = run?.runId === msg.runId && !!run.spoiled;
-      const verdict =
-        exit !== null && restored && run
-          ? {
-              turns: 0,
-              promptTokens: 0,
-              skeletonTokensSaved: 0,
-              ...old,
-              verified: exit === 0,
-              checked: true,
-              stale: spoiled,
-              verifyCmd: run.command,
-              verifyMs: o!.elapsedMs,
-              compactOutput: exit === 0 ? '' : compactVerifyOutput(o!.tail),
-            }
-          : old?.checked && (!restored || spoiled)
-            ? { ...old, stale: true }
-            : old;
-      const next = {
-        ...msg.review,
-        ...(session.check
-          ? { check: { ...session.check, invalidated: true } }
-          : {}),
-        ...(verdict ? { harnessVerification: verdict } : {}),
-      };
-      patch({ review: next, reviewBusy: false });
-      // The files we put back echo through the watcher after this. Read them
-      // once now, so an edit made to one of them during the check is caught.
-      if (vouches(next))
-        issue(review.VerifyFolder.make({ rootPath, session: next }));
-      if (msg.review.error) notice(msg.review.error, 'error');
-      else if (exit === null) notice(noVerdict(o, msg.error), 'warning');
-      else if (exit === 0 && spoiled)
-        notice('The check passed, but files changed while it ran.', 'warning');
-      else if (exit === 0) notice('The change passed your check.');
-      else notice('The check failed (exit ' + exit + ').', 'error');
-      break;
-    }
     case 'CopyText':
       if (!m.legacyClipboardEnabled) break;
       issue(cmd.CopyText.make({ text: msg.text }));
       break;
-    case 'CopyAnswer':
-      if (m.single.rawMarkdown.trim())
-        issue(cmd.CopyText.make({ text: m.single.rawMarkdown }));
+    case 'CopyAnswer': {
+      const text = m.review?.answer || m.single.rawMarkdown;
+      if (text.trim()) issue(cmd.CopyText.make({ text }));
       break;
+    }
     case 'CheckCli':
     case 'InstallCli':
       issue(cmd.Cli.make({ install: msg._tag === 'InstallCli' }));
@@ -1554,15 +1164,8 @@ function update(t: Transition, msg: AppMessage, confirmed = false): void {
       patch({ cliStatus: msg.status });
       break;
     case 'CloseWindow':
-      if (
-        !rootPath ||
-        m.loading ||
-        !isIdle(m) ||
-        session ||
-        m.checkRun ||
-        hasPendingSessions(m)
-      )
-        return warn('Finish the run or settle the change before closing.');
+      if (!rootPath || m.loading || !isIdle(m) || hasPendingSessions(m))
+        return warn('Wait for the run to finish before closing.');
       patch({ menu: null });
       issue(
         cmd.CloseWindow.make({ rootPath: projectPath(m), data: projectData(m) })
@@ -1571,200 +1174,6 @@ function update(t: Transition, msg: AppMessage, confirmed = false): void {
     case 'NewWindow':
       issue(cmd.NewWindow.make());
       break;
-    case 'ReviewAgentResponse':
-    case 'StartReviewFromMarkdown': {
-      if (msg._tag === 'StartReviewFromMarkdown' && !m.legacyClipboardEnabled)
-        break;
-      const response =
-        msg._tag === 'ReviewAgentResponse'
-          ? { markdown: m.single.rawMarkdown, sourceModel: m.singleLabel }
-          : msg._tag === 'StartReviewFromMarkdown'
-            ? msg
-            : null;
-      if (!rootPath) return send(M.OpenFolder());
-      if (m.loading && msg._tag !== 'ReviewAgentResponse')
-        return warn('A repository is loading.');
-      if (!isIdle(m) || session)
-        return warn('Accept or discard the current change first.');
-      if (siblingWorktreeContention(m, rootPath))
-        return warn('Another task is working in this folder.');
-      if (!response || !response.markdown.trim())
-        return warn('No response to review.');
-      patch({ reviewBusy: true, reviewError: '', pendingVerification: null });
-      issue(
-        review.StartReviewFromMarkdown.make({
-          rootPath,
-          markdown: response.markdown,
-          sourceModel: response.sourceModel,
-        })
-      );
-      break;
-    }
-    case 'ReviewReady': {
-      if (!m.reviewBusy || session) break;
-      // Run facts come from the run that produced the change. The sample
-      // carries its recording, and a pasted reply has none.
-      const verdict =
-        m.pendingVerification ?? msg.review.harnessVerification ?? null;
-      const files = msg.review.changes.length;
-      patch({
-        review: {
-          ...msg.review,
-          ...(verdict ? { harnessVerification: verdict } : {}),
-        },
-        pendingVerification: null,
-        reviewBusy: false,
-        modal: null,
-        view: verdict ? 'workspace' : 'review',
-        drawer: null,
-        reviewError: '',
-      });
-      if (isDemoPath(rootPath))
-        notice('Sample: recorded result. Nothing ran here.', 'info');
-      else if (!verdict)
-        notice('Change ready · ' + files + (files === 1 ? ' file' : ' files'));
-      else if (verdict.verified) notice('The change passed your check.');
-      else if (verdict.checked)
-        notice('The check still fails. The change is staged.', 'warning');
-      else notice('Ready, not checked.', 'info');
-      break;
-    }
-    case 'SelectChange': {
-      patch({ drawer: null });
-      const c = session?.changes.find(x => x.id === msg.id);
-      if (session && c && !m.reviewBusy) {
-        patch({ review: { ...session, activeId: msg.id } });
-        if (telemetry(c.operation)?.entropy?.curseLevel === 'cursed')
-          sound('curse');
-      }
-      break;
-    }
-    case 'StepReviewChange': {
-      if (!session || m.reviewBusy || !session.changes.length) break;
-      const idx = Math.max(
-        0,
-        session.changes.findIndex(x => x.id === session.activeId)
-      );
-      const next =
-        session.changes[
-          (idx + msg.delta + session.changes.length) % session.changes.length
-        ];
-      if (next && next.id !== session.activeId)
-        send(M.SelectChange({ id: next.id }));
-      break;
-    }
-    case 'ToggleDiff':
-      if (session)
-        patch({ review: { ...session, sideBySide: !session.sideBySide } });
-      break;
-    case 'ApplyChange':
-    case 'RevertChange':
-    case 'ApplyAllChanges':
-    case 'ResetAllChanges':
-    case 'FinishReview': {
-      if (!session || m.reviewBusy) break;
-      if (checkBusy(m))
-        return warn(
-          'Wait for the check to finish, or stop it in the terminal.'
-        );
-      // Accept and Undo are reversible while the undo copy exists. Only
-      // deleting a change that was never written asks first.
-      if (
-        !confirmed &&
-        msg._tag === 'FinishReview' &&
-        !reviewCounts(session).applied
-      )
-        return patch({ confirmation: Confirmation.Discard() });
-      if (msg._tag === 'ApplyChange' || msg._tag === 'RevertChange') {
-        const change = session.changes.find(c => c.id === msg.id);
-        if (
-          !change ||
-          change.status === 'identical' ||
-          (change.status === 'applied') !== (msg._tag === 'RevertChange')
-        )
-          break;
-      }
-      patch({ reviewBusy: true, reviewError: '' });
-      const args = { rootPath, session };
-      if (msg._tag === 'ApplyChange' || msg._tag === 'RevertChange')
-        issue(review[msg._tag].make({ ...args, id: msg.id }));
-      else if (msg._tag === 'FinishReview')
-        issue(review.FinishReview.make({ backupId: session.backupId }));
-      else issue(review[msg._tag].make(args));
-      break;
-    }
-    case 'ReviewUpdated': {
-      if (!session || !m.reviewBusy || msg.review.backupId !== session.backupId)
-        break;
-      // The file commands carry the session they started with. Keep the check
-      // recorded since then, and permanently invalidate it once any file status
-      // changes so reverting and reapplying never resurrects an older pass.
-      const mutated =
-        !!msg.review.error ||
-        msg.review.changes.some(
-          (c, i) => c.status !== session.changes[i]?.status
-        );
-      const nextCheck = session.check
-        ? mutated
-          ? { ...session.check, invalidated: true }
-          : session.check
-        : undefined;
-      // A failed write with nothing written means the folder no longer
-      // matches what was staged.
-      const before = session.harnessVerification;
-      const verdict = before && {
-        ...before,
-        ...(msg.review.error &&
-        before.checked &&
-        !reviewCounts(msg.review).applied
-          ? { stale: true }
-          : {}),
-      };
-      const next = {
-        ...msg.review,
-        ...(nextCheck ? { check: nextCheck } : {}),
-        ...(verdict ? { harnessVerification: verdict } : {}),
-      };
-      patch({ review: next, reviewBusy: false });
-      // Watcher events for these paths were held back while we wrote. Read
-      // the files once now, so an outside edit to one of them is not missed.
-      if (!isDemoPath(rootPath) && vouches(next))
-        issue(review.VerifyFolder.make({ rootPath, session: next }));
-      const delta =
-        reviewCounts(msg.review).applied - reviewCounts(session).applied;
-      if (msg.review.error) notice(msg.review.error, 'error');
-      else if (delta) {
-        const file = msg.review.changes.find(
-          (c, i) => c.status !== session.changes[i]?.status
-        );
-        const target =
-          Math.abs(delta) === 1 && file
-            ? getOperationTargetPath(file.operation)
-            : Math.abs(delta) + ' files';
-        notice((delta > 0 ? 'Applied ' : 'Reverted ') + target);
-      }
-      break;
-    }
-    case 'ReviewFinished': {
-      if (!session || !m.reviewBusy) break;
-      const applied = reviewCounts(session).applied;
-      const rerun = !!m.rerunAfterDiscard && !applied;
-      patch({
-        review: null,
-        reviewBusy: false,
-        view: 'workspace',
-        legacy: '',
-        pendingVerification: null,
-        harness: null,
-        single: idle,
-        drawer: null,
-        confirmation: null,
-        rerunAfterDiscard: false,
-      });
-      if (applied) send(M.RefreshFiles());
-      if (rerun) send(M.RunAcpSingle());
-      break;
-    }
     case 'Notice':
       notice(msg.title);
       break;
@@ -1777,9 +1186,7 @@ function update(t: Transition, msg: AppMessage, confirmed = false): void {
             ? m.contextVersion
             : scope === 'file'
               ? m.fileVersion
-              : scope === 'evo'
-                ? m.evoVersion
-                : m.graphVersion)
+              : m.loadVersion)
       )
         break;
       if (scope === 'create-worktree' || scope === 'remove-worktree')
@@ -1794,27 +1201,27 @@ function update(t: Transition, msg: AppMessage, confirmed = false): void {
       if (scope === 'file') patch({ fileLoading: false, fileError: msg.error });
       if (['workspace', 'demo', 'open', 'init'].includes(scope))
         patch({ openError: msg.error });
-      if (scope === 'graph' && !m.constellation)
-        patch({ graphLoading: false, graphError: msg.error });
-      if (scope === 'evo') patch({ evoLoading: false });
       if (scope === 'review')
+        patch({ reviewBusy: false, reviewError: msg.error });
+      if (scope === 'trial')
+        // An engine call for the open result failed. The card says why.
         patch({
           reviewBusy: false,
-          pendingVerification: null,
-          reviewError: msg.error,
-          rerunAfterDiscard: false,
-          ...(m.checkRun?.kind === 'trial' ? { checkRun: null } : {}),
+          recheck: 'idle',
+          ...(m.review
+            ? { review: { ...m.review, error: msg.error } }
+            : { reviewError: msg.error }),
         });
+      if (scope === 'trust') patch({ preparing: null });
       if (scope === 'context')
         patch({ contextBusy: false, contextPending: false });
-      if (scope === 'prompt')
-        patch({ preparing: null, pendingVerification: null });
+      if (scope === 'prompt') patch({ preparing: null });
       if (scope === 'discover') patch({ discovering: false });
       if (scope === 'init') send(M.DiscoverAcp());
       notice(msg.error, 'error');
       break;
     }
     default:
-      updateTurn(t, msg);
+      if (!results.updateResult(t, msg)) updateTurn(t, msg);
   }
 }
