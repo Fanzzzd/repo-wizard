@@ -64,6 +64,9 @@ pub enum Effect {
     Quit,
 }
 
+pub const QUIT_DURING_RECHECK: &str =
+    "Cancel the check, keep the change, and remove the undo copy?";
+
 #[derive(Default)]
 pub struct Goal {
     pub text: String,
@@ -313,7 +316,9 @@ impl App {
         None
     }
     fn quit(&mut self) -> Option<Effect> {
-        if self.busy() {
+        if self.turn.phase == Phase::Applied && self.busy() {
+            self.ask(Effect::Quit, QUIT_DURING_RECHECK)
+        } else if self.busy() {
             self.ask(Effect::Quit, "Cancel the run and quit?")
         } else if self.turn.phase == Phase::Applied {
             self.ask(Effect::Quit, "Keep the change and remove the undo copy?")
@@ -771,9 +776,32 @@ mod tests {
                 assert_eq!(app.confirm, Some((Cancel, "Cancel this run?")));
                 assert_eq!(app.key(Enter.into()), Some(Cancel));
             }
-            app.turn.goal = Goal::default();
-            app.key(ctrl('d'));
-            assert_eq!(app.confirm, Some((Quit, "Cancel the run and quit?")));
+            if phase != Applied {
+                app.turn.goal = Goal::default();
+                app.key(ctrl('d'));
+                assert_eq!(app.confirm, Some((Quit, "Cancel the run and quit?")));
+            }
         }
+    }
+
+    #[test]
+    fn quitting_during_recheck_confirms_keep_and_loss_of_undo() {
+        let mut app = state(Applied);
+        assert_eq!(app.key(Char('c').into()), Some(Effect::Check));
+        app.turn.run_id = Some("recheck".into());
+        for key in [Char('q').into(), ctrl('d')] {
+            assert_eq!(app.key(key), None);
+            assert_eq!(
+                app.confirm,
+                Some((
+                    Effect::Quit,
+                    "Cancel the check, keep the change, and remove the undo copy?"
+                ))
+            );
+            assert_eq!(app.key(Char('n').into()), None);
+            assert!(app.busy() && app.turn.phase == Applied);
+        }
+        app.key(Char('q').into());
+        assert_eq!(app.key(Char('y').into()), Some(Effect::Quit));
     }
 }

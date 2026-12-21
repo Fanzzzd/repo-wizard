@@ -120,6 +120,12 @@ impl Canvas<'_> {
         let available = self.w - 2;
         let y = self.h - 1;
         if let Some((_, question)) = app.confirm {
+            let question = match question {
+                QUIT_DURING_RECHECK if question.width() + 6 > usize::from(available) => {
+                    "Cancel check, keep change, remove undo copy?"
+                }
+                _ => question,
+            };
             self.bold(1, y, available, &format!("{question} [y/n]"), Violet);
             return;
         }

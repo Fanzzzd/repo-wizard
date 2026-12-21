@@ -102,6 +102,75 @@ impl Drop for FolderLock {
     }
 }
 
+#[cfg(unix)]
+fn current_uid() -> u32 {
+    unsafe extern "C" {
+        fn geteuid() -> u32;
+    }
+    // SAFETY: geteuid takes no arguments and returns the effective user ID.
+    unsafe { geteuid() }
+}
+
+#[cfg(unix)]
+fn open_lock_file(temp: &Path, name: &str) -> Result<File> {
+    use std::{
+        fs::DirBuilder,
+        io::ErrorKind,
+        os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt},
+    };
+
+    let uid = current_uid();
+    let dir = temp.join(format!("rw-tui-locks-{uid}"));
+    if let Err(err) = DirBuilder::new().mode(0o700).create(&dir) {
+        if err.kind() != ErrorKind::AlreadyExists {
+            return Err(err.into());
+        }
+    }
+    let meta = dir.symlink_metadata()?;
+    ensure!(
+        meta.is_dir() && !meta.is_symlink() && meta.uid() == uid && meta.mode() & 0o777 == 0o700,
+        "Unsafe lock directory {}. Expected a real directory owned by UID {uid} with mode 0700.",
+        dir.display()
+    );
+    let path = dir.join(name);
+    match path.symlink_metadata() {
+        Ok(meta) => ensure!(
+            meta.is_file() && meta.uid() == uid && meta.nlink() == 1 && meta.mode() & 0o077 == 0,
+            "Unsafe lock file: {}",
+            path.display()
+        ),
+        Err(err) if err.kind() == ErrorKind::NotFound => (),
+        Err(err) => return Err(err.into()),
+    }
+
+    // O_NOFOLLOW protects the final component even if it changes after the check.
+    // Its value depends on both the OS and the Linux architecture.
+    let no_follow = match (std::env::consts::OS, std::env::consts::ARCH) {
+        ("macos" | "ios" | "freebsd" | "openbsd" | "netbsd" | "dragonfly", _) => 0x0100,
+        ("linux" | "android", "arm" | "aarch64" | "powerpc" | "powerpc64" | "m68k") => 0x8000,
+        ("linux" | "android" | "solaris" | "illumos", _) => 0x20000,
+        (os, _) => anyhow::bail!("Cannot safely open a lock file on {os}."),
+    };
+    Ok(File::options()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .mode(0o600)
+        .custom_flags(no_follow)
+        .open(path)?)
+}
+
+#[cfg(not(unix))]
+fn open_lock_file(temp: &Path, name: &str) -> Result<File> {
+    Ok(File::options()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(temp.join(name))?)
+}
+
 fn lock_folder(root: &Path) -> Result<FolderLock> {
     // FNV-1a keeps the filename stable across processes and Rust versions.
     let root = root.canonicalize()?;
@@ -112,14 +181,8 @@ fn lock_folder(root: &Path) -> Result<FolderLock> {
         .fold(0xcbf29ce484222325_u64, |hash, byte| {
             (hash ^ u64::from(*byte)).wrapping_mul(0x100000001b3)
         });
-    let path = std::env::temp_dir().join(format!("rw-tui-{key:016x}.lock"));
     // Keep the file in place. Unlinking it could let two sessions lock different inodes.
-    let file = File::options()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(path)?;
+    let file = open_lock_file(&std::env::temp_dir(), &format!("rw-tui-{key:016x}.lock"))?;
     match file.try_lock() {
         Ok(()) => Ok(FolderLock(file)),
         Err(TryLockError::WouldBlock) => anyhow::bail!(
@@ -507,7 +570,7 @@ impl Engine for LiveEngine {
             }
             Cancel => cancel(turn),
             Quit => {
-                if turn.phase == Phase::Applied && !app.busy() {
+                if turn.phase == Phase::Applied {
                     keep(app);
                 }
                 app.quitting = true;
@@ -586,12 +649,72 @@ mod tests {
 
     const BUSY: &str = "Another rw session is running in this folder. Try rw tui --repo WORKTREE.";
 
+    #[cfg(unix)]
+    #[test]
+    fn lock_directory_and_file_are_private() -> Result<()> {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
+        let temp = tempfile::tempdir()?;
+        let file = open_lock_file(temp.path(), "test.lock")?;
+        let dir = temp.path().join(format!("rw-tui-locks-{}", current_uid()));
+        let meta = dir.symlink_metadata()?;
+        assert!(meta.is_dir() && !meta.is_symlink());
+        assert_eq!(meta.uid(), current_uid());
+        assert_eq!(meta.mode() & 0o777, 0o700);
+        assert_eq!(file.metadata()?.mode() & 0o777, 0o600);
+
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755))?;
+        let err = open_lock_file(temp.path(), "new.lock").unwrap_err();
+        assert!(err.to_string().contains("0700"));
+        assert!(!dir.join("new.lock").exists());
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn lock_rejects_symlinked_directory_and_file() -> Result<()> {
+        use std::os::unix::fs::{symlink, DirBuilderExt};
+
+        let temp = tempfile::tempdir()?;
+        let target = temp.path().join("target");
+        std::fs::DirBuilder::new().mode(0o700).create(&target)?;
+        let dir = temp.path().join(format!("rw-tui-locks-{}", current_uid()));
+        symlink(&target, &dir)?;
+        let err = open_lock_file(temp.path(), "test.lock").unwrap_err();
+        assert!(err.to_string().contains("Unsafe lock directory"));
+        assert!(target.read_dir()?.next().is_none());
+
+        std::fs::remove_file(&dir)?;
+        std::fs::DirBuilder::new().mode(0o700).create(&dir)?;
+        symlink(target.join("absent"), dir.join("test.lock"))?;
+        let err = open_lock_file(temp.path(), "test.lock").unwrap_err();
+        assert!(err.to_string().contains("Unsafe lock file"));
+        assert!(target.read_dir()?.next().is_none());
+        Ok(())
+    }
+
     #[test]
     fn folder_lock_excludes_a_second_session_until_drop() -> Result<()> {
+        const PROBE: &str = "RW_TEST_LOCK_FOLDER";
+        if let Some(root) = std::env::var_os(PROBE) {
+            assert_eq!(lock_folder(Path::new(&root)).unwrap_err().to_string(), BUSY);
+            return Ok(());
+        }
         let root = tempfile::tempdir()?;
         let lock = lock_folder(root.path())?;
         let err = lock_folder(&root.path().join(".")).unwrap_err();
         assert_eq!(err.to_string(), BUSY);
+        // Run this assertion in an independent process as well.
+        let child = Command::new(std::env::current_exe()?)
+            .args(["--exact", std::thread::current().name().unwrap()])
+            .env(PROBE, root.path())
+            .output()?;
+        assert!(
+            child.status.success(),
+            "{}",
+            String::from_utf8_lossy(&child.stdout)
+        );
+        assert!(String::from_utf8_lossy(&child.stdout).contains("1 passed"));
         assert!(root.path().read_dir()?.next().is_none());
         let _duplicate = lock.0.try_clone()?;
         drop(lock);
@@ -619,6 +742,64 @@ mod tests {
         engine.close(&mut app).await?;
         assert_eq!(app.turn.notice, "Cancelled.");
         let _again = lock_folder(&app.folder.root)?;
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn quit_during_recheck_keeps_applied_files_and_releases_undo() -> Result<()> {
+        use crossterm::event::KeyCode::Char;
+        use tokio::time::{timeout, Duration};
+
+        let args = crate::tui::parse(["--demo".to_owned()].into_iter(), true)?.unwrap();
+        let (mut engine, mut app) = LiveEngine::init(&args).await?;
+        let ops = review::process_markdown_changes(
+            include_str!("../../../samples/shop-app/change.md"),
+            app.folder.root.to_str().unwrap(),
+        )
+        .await?;
+        finish(
+            &mut app,
+            HarnessRunResult {
+                operations: ops,
+                verify_cmd: Some("touch checking && sleep 30".into()),
+                verify_output: Some("previous check".into()),
+                success: true,
+                verified: true,
+                ..Default::default()
+            },
+        )
+        .await?;
+        assert!(app.turn.outcome.passed());
+        engine.execute(&mut app, Effect::Accept).await?;
+        let check = app.key(Char('c').into()).unwrap();
+        engine.execute(&mut app, check).await?;
+        timeout(Duration::from_secs(5), async {
+            while !app.folder.root.join("checking").exists() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await?;
+        assert!(app.busy() && app.turn.outcome.staged.is_some());
+        assert_eq!(app.key(Char('q').into()), None);
+        let quit = app.key(Char('y').into()).unwrap();
+        engine.execute(&mut app, quit).await?;
+        assert!(app.quitting);
+        timeout(Duration::from_secs(5), engine.close(&mut app)).await??;
+        assert!(!app.busy() && engine.folder_lock.is_none());
+        assert_eq!(app.turn.notice, "Cancelled.");
+        assert!(app.turn.outcome.staged.is_none());
+        assert_eq!(app.receipts.len(), 1);
+        assert_eq!(app.receipts[0].goal, demo::GOAL);
+        assert_eq!(app.receipts[0].check, Kept::NotChecked);
+        assert!(
+            std::fs::read_to_string(app.folder.root.join("src/cart.js"))?
+                .contains("discountFor(subtotal)")
+        );
+        let mut ledger = vec![];
+        crate::tui::ledger(&app, &args.theme, &mut ledger)?;
+        assert!(String::from_utf8(ledger)?
+            .contains("○ 10% off orders over $100 · 2 files +6 -1 · not checked"));
         Ok(())
     }
 }
