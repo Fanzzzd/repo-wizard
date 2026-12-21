@@ -9,7 +9,12 @@ use repo_wizard::{
     },
     types::*,
 };
-use std::{path::Path, process::Command, time::Instant};
+use std::{
+    fs::{File, TryLockError},
+    path::Path,
+    process::Command,
+    time::Instant,
+};
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
 
 /// The harness records verified and raw output, but no numeric failure code.
@@ -64,6 +69,7 @@ pub struct LiveEngine {
     tx: UnboundedSender<Message>,
     pub rx: UnboundedReceiver<Message>,
     start: Option<Instant>,
+    folder_lock: Option<FolderLock>,
     _temp: Option<demo::Sample>,
 }
 
@@ -83,6 +89,43 @@ fn branch(root: &Path) -> String {
         Ok(out) if out.status.success() => String::from_utf8_lossy(&out.stdout).trim().into(),
         Ok(out) if out.status.code() == Some(1) => "detached".into(),
         _ => "local".into(),
+    }
+}
+
+#[derive(Debug)]
+struct FolderLock(File);
+
+impl Drop for FolderLock {
+    fn drop(&mut self) {
+        // A concurrent fork can briefly retain a duplicate descriptor until exec.
+        let _ = self.0.unlock();
+    }
+}
+
+fn lock_folder(root: &Path) -> Result<FolderLock> {
+    // FNV-1a keeps the filename stable across processes and Rust versions.
+    let root = root.canonicalize()?;
+    let key = root
+        .as_os_str()
+        .as_encoded_bytes()
+        .iter()
+        .fold(0xcbf29ce484222325_u64, |hash, byte| {
+            (hash ^ u64::from(*byte)).wrapping_mul(0x100000001b3)
+        });
+    let path = std::env::temp_dir().join(format!("rw-tui-{key:016x}.lock"));
+    // Keep the file in place. Unlinking it could let two sessions lock different inodes.
+    let file = File::options()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(path)?;
+    match file.try_lock() {
+        Ok(()) => Ok(FolderLock(file)),
+        Err(TryLockError::WouldBlock) => anyhow::bail!(
+            "Another rw session is running in this folder. Try rw tui --repo WORKTREE."
+        ),
+        Err(TryLockError::Error(err)) => Err(err.into()),
     }
 }
 
@@ -178,6 +221,7 @@ impl LiveEngine {
                 tx,
                 rx,
                 start: None,
+                folder_lock: None,
                 _temp: sample,
             },
             app,
@@ -213,6 +257,7 @@ impl LiveEngine {
         let max_turns = Some(app.max_turns);
         let turn = &mut app.turn;
         ensure!(!turn.goal.text.trim().is_empty(), "Enter a goal first.");
+        let lock = lock_folder(&app.folder.root)?;
         release(turn).await?;
         let run_id = uuid::Uuid::new_v4().to_string();
         let request = HarnessRunRequest {
@@ -249,6 +294,7 @@ impl LiveEngine {
         turn.elapsed = 0;
         turn.packed.clear();
         turn.notice.clear();
+        self.folder_lock = Some(lock);
         self.start = Some(Instant::now());
         let tx = self.tx.clone();
         tokio::spawn(async move {
@@ -436,6 +482,7 @@ impl Engine for LiveEngine {
                     .command
                     .clone()
                     .context("No check command. Start with --verify CMD.")?;
+                let lock = lock_folder(&app.folder.root)?;
                 if turn.phase == Phase::Applied {
                     invalidate(turn);
                     staged(turn)?.verify(true)?;
@@ -452,6 +499,7 @@ impl Engine for LiveEngine {
                 turn.run_id = Some(req.run_id.clone());
                 turn.elapsed = 0;
                 let tx = self.tx.clone();
+                self.folder_lock = Some(lock);
                 self.start = Some(Instant::now());
                 tokio::spawn(async move {
                     let _ = tx.send(Message::Check(check_service::run_check(req, |_| {}).await));
@@ -477,6 +525,8 @@ impl Engine for LiveEngine {
             turn.progress(event);
             return;
         }
+        // Even a cancelled run must finish restoring files before another session starts.
+        let _lock = self.folder_lock.take();
         self.start = None;
         turn.run_id = None;
         app.confirm = None;
@@ -527,5 +577,48 @@ impl Engine for LiveEngine {
             Message::Check(Err(err)) => turn.notice = err.to_string(),
             Message::Progress(..) => unreachable!(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const BUSY: &str = "Another rw session is running in this folder. Try rw tui --repo WORKTREE.";
+
+    #[test]
+    fn folder_lock_excludes_a_second_session_until_drop() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let lock = lock_folder(root.path())?;
+        let err = lock_folder(&root.path().join(".")).unwrap_err();
+        assert_eq!(err.to_string(), BUSY);
+        assert!(root.path().read_dir()?.next().is_none());
+        let _duplicate = lock.0.try_clone()?;
+        drop(lock);
+        let _again = lock_folder(root.path())?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn run_and_check_observe_the_lock_through_cancellation() -> Result<()> {
+        let args = crate::tui::parse(["--demo".to_owned()].into_iter(), true)?.unwrap();
+        let (mut engine, mut app) = LiveEngine::init(&args).await?;
+        app.folder.command = Some("exit 0".into());
+        let lock = lock_folder(&app.folder.root)?;
+        for effect in [Effect::Run, Effect::Check] {
+            let err = engine.execute(&mut app, effect).await.unwrap_err();
+            assert_eq!(err.to_string(), BUSY);
+            assert!(!app.busy());
+            assert_eq!(app.turn.phase, Phase::Draft);
+        }
+        drop(lock);
+
+        engine.execute(&mut app, Effect::Check).await?;
+        engine.execute(&mut app, Effect::Cancel).await?;
+        assert_eq!(lock_folder(&app.folder.root).unwrap_err().to_string(), BUSY);
+        engine.close(&mut app).await?;
+        assert_eq!(app.turn.notice, "Cancelled.");
+        let _again = lock_folder(&app.folder.root)?;
+        Ok(())
     }
 }

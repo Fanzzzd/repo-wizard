@@ -10,7 +10,10 @@ use anyhow::{bail, ensure, Result};
 use app::{App, Effect};
 use crossterm::{
     cursor::{Hide, Show},
-    event::{self, DisableBracketedPaste, EnableBracketedPaste, Event, KeyEventKind},
+    event::{
+        self, DisableBracketedPaste, EnableBracketedPaste, Event, KeyEventKind,
+        KeyboardEnhancementFlags, PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
+    },
     execute,
     terminal::{self, EnterAlternateScreen, LeaveAlternateScreen},
 };
@@ -207,6 +210,8 @@ fn ledger(app: &App, theme: &Theme, mut out: impl io::Write) -> io::Result<()> {
     Ok(())
 }
 
+static KEYBOARD_ENHANCED: AtomicBool = AtomicBool::new(false);
+
 struct TerminalGuard;
 impl TerminalGuard {
     fn enter() -> io::Result<Self> {
@@ -218,9 +223,21 @@ impl TerminalGuard {
             Hide,
             EnableBracketedPaste
         )?;
+        // The capability probe reads terminal replies. It must precede Reader::start,
+        // including when re-entering the alternate screen after a shell.
+        if terminal::supports_keyboard_enhancement().unwrap_or(false) {
+            execute!(
+                io::stdout(),
+                PushKeyboardEnhancementFlags(KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES)
+            )?;
+            KEYBOARD_ENHANCED.store(true, Ordering::Release);
+        }
         Ok(guard)
     }
     fn restore() {
+        if KEYBOARD_ENHANCED.swap(false, Ordering::AcqRel) {
+            let _ = execute!(io::stdout(), PopKeyboardEnhancementFlags);
+        }
         let _ = execute!(
             io::stdout(),
             DisableBracketedPaste,
