@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/assets/banner.png" alt="Repo Wizard. A new kind of coding harness. Your agent edits a private copy of your folder. Your check runs in a second, fresh copy. Your folder changes only when you accept. The verdict comes only from what the check did. Desktop app, terminal UI and CLI. The desktop window shows a recorded run of the bundled shop-app sample. The terminal window in front shows rw tui --demo on the same sample, with a scripted agent step and a real npm test.">
+  <img src="docs/assets/banner.png" alt="Repo Wizard. Desktop replays three recorded shop-app edits in memory. rw tui runs the three scripted edits with real npm test checks in fresh copies.">
 </p>
 
 <p align="center">
@@ -14,15 +14,15 @@
 
 **A new kind of coding harness.** Your agent edits a private copy of your folder. Your check runs in a second, fresh copy. Your folder changes only when you accept. The verdict comes only from what the check did.
 
-You describe a change in plain words. Repo Wizard copies your folder, starts your agent in that copy with the agent's own tools, captures the change, and runs your check command on the change in another copy that no agent touched. One card states the result in a fixed sentence taken from the exit code, the parsed check output and the diff. Agent text never affects it. **Accept** writes the change, every file or none. **Undo** restores the exact previous bytes. The same engine runs in the desktop app, the terminal UI (`rw tui`) and the CLI (`rw run`).
+You describe a change in plain words. Repo Wizard copies your folder, starts your agent in that copy with the agent's own tools, captures the change, and runs your check command on the change in another copy that no agent touched. The current sheet gives a fixed verdict based on the exit code, parsed check output, diff and folder fingerprint. Agent text never affects it. **Accept** writes the change, every file or none. **Undo write** restores the exact previous bytes. The same engine runs in the desktop app, the terminal UI (`rw tui`) and the CLI (`rw run`).
 
 A passed check means your check passed. It is not proof that the change is correct, so the diff is one key away. A trial copy is not a sandbox: the agent, the setup command and the check run with your OS permissions and can affect things outside the folder, and Undo cannot reverse those effects. See [Trust and limits](#trust-and-limits).
 
 [Download Repo Wizard](https://github.com/Fanzzzd/repo-wizard/releases) for macOS, Windows or Linux. These screenshots show this checkout. For features newer than the latest release, [build from source](CONTRIBUTING.md#local-development).
 
-![The task sheet for "10% off orders over $100". Four steps read Copy, Agent 2 files, Check passed and Result your decision. The result card says "The check passed in a fresh copy." Under it are the line "Sample · recorded run of the bundled shop-app. Nothing ran here and nothing is written.", the facts Changed 2 files +6 -1, Check npm test · 5 tests · exit 0 and Tries 1 of 2, and the buttons Accept, View diff, Refine (off, with the reason "The sample has no agent.") and Discard. The header carries the chip "Sample · nothing runs here". The left rail lists three tasks in the shop-app project.](docs/assets/workspace.png)
+![Desktop in-memory replay. The step ladder shows the discount, its cap and the gift card exception. Nine tests passed, four files await Accept and two changed in the last step.](docs/assets/workspace.png)
 
-The desktop app on the bundled `shop-app` sample. This is a recorded run. The agent step is a replay, the check facts were recorded from the real `rw` binary, and nothing executes in the browser sample. Its buttons act in memory.
+The desktop sample replays the three recorded steps in memory. The check results came from `rw`. The browser runs no agent or check and writes no files.
 
 ## How a task runs
 
@@ -30,7 +30,7 @@ The desktop app on the bundled `shop-app` sample. This is a recorded run. The ag
 2. **Copy.** The harness makes a private copy of your folder as it is now: the current commit plus staged, unstaged and untracked files that Git does not ignore. Ignored dependency directories that a check usually needs (`node_modules`, `.venv`, `target` and similar) are cloned into the copy, copy-on-write where the filesystem supports it. Copies live outside your folder, under `~/.repo-wizard/state`, in a directory with mode 0700.
 3. **Agent.** Your agent runs in that copy over the Agent Client Protocol (ACP). It never starts in your folder.
 4. **Check.** The harness captures the change and applies it to a second, fresh copy that no agent process used. The setup command runs there first when you set one, then your check. With **Try again once if the check fails** on, a failed check goes back to the agent for one more try.
-5. **Result.** One card states the verdict. **Accept** writes the change to your folder. **Refine** sends a follow-up to the agent on top of the change and checks again. **Discard** drops the change. After Accept, **Undo** puts the files back exactly as they were and **Done** removes the undo copy.
+5. **Review.** Read the verdict, then inspect the files or type another instruction. **Accept** writes the current change to your folder. **Undo write** restores the previous bytes and modes.
 
 From Run until Accept, Repo Wizard writes nothing in your folder. If the folder changes during or after the run, whoever changed it, the result becomes `stale` and names the paths.
 
@@ -40,35 +40,44 @@ Every result is one of these 12 states. The desktop app, `rw tui` and `rw run` u
 
 | Id | The card says | When | Green | What you can do |
 | --- | --- | --- | --- | --- |
-| `passed` | The check passed in a fresh copy. | The check ran in the fresh copy on exactly this change and exited 0. The change edits no protected path and your folder did not change. A detected test command must report at least one executed test. A command you typed passes by its exit code, unless its output is a recognized zero-test summary. | yes | **Accept**, **View diff**, **Refine**, **Discard** |
-| `passed_protected` | The check passed with protected edits to `<paths>`. | As `passed`, but the change edits test files or check configuration that already existed. The card lists them. | no | **View diff**, **Accept anyway**, **Refine**, **Discard** |
-| `no_tests_ran` | The check finished without running any tests. | The check exited 0 and a recognized summary reports 0 executed tests. Skipped, deselected and filtered tests count as 0. | no | **View diff**, **Accept anyway**, **Refine**, **Discard** |
-| `non_test_check` | The `<class>` finished without confirming any tests ran. | A detected command exited 0, but it is a type check, build, lint or syntax check, or its output has no recognizable test summary. `<class>` is the evidence class. | no | **View diff**, **Accept anyway**, **Refine**, **Discard** |
-| `not_checked` | No check ran. | No check was found, or the check was turned off. | no | **View diff**, **Accept anyway**, **Refine**, **Discard** |
-| `check_failed` | The check failed. | The check exited non-zero after the pinned number of tries. The first lines of its output are on the card. | no | **View diff**, **Accept anyway**, **Refine**, **Discard** |
-| `check_not_run` | The check could not run. `<reason>` | The check or setup command was not found, was not executable, timed out, or the setup command failed. | no | **View diff**, **Accept anyway**, **Refine**, **Discard** |
-| `stale` | The folder changed. Review `<paths>` and run again. | Your folder no longer matches the state the verdict was computed on. Accept is off and says why. | no | **Run again**, **View diff**, **Discard** |
-| `no_change` | The agent made no changes. | The agent finished without changing a file. | no | **Edit goal**, **Run again** |
-| `run_stopped` | Run stopped. `<reason>` | The agent or the harness failed, timed out or was cancelled. | no | **Run again**, **Edit goal**, **Discard** |
-| `refused` | Cannot import this change. `<reason>` | The change holds an entry the harness will not import. Accept is off and says why. See [Trust and limits](#trust-and-limits). | no | **Edit goal**, **Discard** |
-| `applied` | Applied `<n>` files. Undo is available. | Accept wrote the files and the undo copy exists. After accepting only some files the sentence is "Applied `<n>` files without checking this subset. Undo is available." | as before | **Done**, **Undo**, **View diff** |
+| `passed` | The check passed in a fresh copy. | The check ran in the fresh copy on exactly this change and exited 0. The change edits no protected path and your folder did not change. A detected test command must report at least one executed test. A command you typed passes by its exit code, unless its output is a recognized zero-test summary. | yes | **Accept N files**, **View diff** |
+| `passed_protected` | The check passed with protected edits to `<paths>`. | As `passed`, but the change edits test files or check configuration that already existed. The card lists them. | no | **View diff**, **Accept anyway** |
+| `no_tests_ran` | The check finished without running any tests. | The check exited 0 and a recognized summary reports 0 executed tests. Skipped, deselected and filtered tests count as 0. | no | **View diff**, **Accept anyway** |
+| `non_test_check` | The `<class>` finished without confirming any tests ran. | A detected command exited 0, but it is a type check, build, lint or syntax check, or its output has no recognizable test summary. `<class>` is the evidence class. | no | **View diff**, **Accept anyway** |
+| `not_checked` | No check ran. | No check was found, or the check was turned off. | no | **View diff**, **Accept anyway** |
+| `check_failed` | The check failed. | The check exited non-zero after the pinned number of tries. The first lines of its output are on the card. | no | **View diff**, **Accept anyway** |
+| `check_not_run` | The check could not run. `<reason>` | The check or setup command was not found, was not executable, timed out, or the setup command failed. | no | **View diff**, **Accept anyway** |
+| `stale` | The folder changed. Review `<paths>` and run again. | Your folder no longer matches the state the verdict was computed on. Accept is off and says why. | no | **Run again** |
+| `no_change` | The agent made no changes. | The agent finished without changing a file. | no | **Run** |
+| `run_stopped` | Run stopped. `<reason>` | The agent or the harness failed, timed out or was cancelled. | no | **Run again** |
+| `refused` | Cannot import this change. `<reason>` | The change holds an entry the harness will not import. Accept is off and says why. See [Trust and limits](#trust-and-limits). | no | **Run** |
+| `applied` | Applied `<n>` files. Undo is available. | Accept wrote the files and the undo copy exists. After accepting only some files the sentence is "Applied `<n>` files without checking this subset. Undo is available." | as before | **View written files**, **Undo write** |
 
 `applied` keeps the mark of the verdict it came from. A subset of a change was never checked as a subset, so it never shows the green mark.
 
 ## The desktop app
 
 - **Start.** With no folder open, the window offers **Open repository** and the recent repositories.
-- **Task sheet.** One task, one sheet: the goal, four steps (Copy, Agent, Check, Result) and one result card. There is no chat transcript. Every card has exactly one filled button. **Receipt** opens the facts behind the verdict. The caret next to **Run** offers **Ask a question (no check)**, which runs the agent once without a check and shows its answer.
-- **Change…** One popover holds the agent, the model, the check command, the optional setup command, **Run the check**, **Try again once if the check fails** and **Ask me before the agent uses a tool**. A command you type is judged by its exit code unless a recognized summary reports zero executed tests. Set **Agent timeout (s)** and **Check timeout (s)** per task in whole seconds from 1 to 86,400. Defaults are 900 seconds per agent attempt and 600 seconds each for setup and check. The plan shows custom limits and **Receipt** records both. The settings are fixed while a task is working.
+- **Step ladder.** Each numbered row shows your instruction, the recorded verdict and the line counts relative to its parent. On a narrow screen expand the current row, such as **Step 3 of 3**. The folder line separates earlier writes from pending work. **Back one** (`⌘[`) moves to the parent and stops at that line. **Redo** restores the step until you fork. Neither runs the agent or changes files.
+- **History.** **View** opens a read-only snapshot. **Continue from here** selects a usable step on the same folder base. Sending another instruction creates a branch. Only its parent chain supplies files and instructions. **Retry differently** starts from the original parent. Older branches stay in History until you choose **⋯ → Discard pending** or delete the task. Discard removes all unwritten branches after confirmation. Steps across a write or undo boundary are read-only.
+- **Current sheet.** **Check** quotes the receipt. Expand **Check output** or **Receipt** for details. **Changed** uses the stored file operations and lists which steps touched each path. The marks `+`, `~` and `-` mean added, modified and deleted since the parent. **Requested** shows the instructions and amendments in order, including the count omitted from the 16 KiB brief. **Agent says** holds unverified agent output, separate from the verdict.
+- **Prompt.** Type the next instruction at any time, including after Accept. `Enter` inserts a newline. `⌘Enter` sends text and never writes files. A draft disables every Accept action, including single-file writes, until sent or cleared. During a run, **Stop and retry** ends the attempt, waits for cleanup and starts over from the clean parent with your amendment. Another attempt may incur charges. **Stop** or `Esc` cancels. Use **⋯ → Ask a question (no check)** for a single answer without a check.
+- **Settings** One popover holds the agent, the model, the check command, the optional setup command, **Run the check**, **Try again once if the check fails** and **Ask me before the agent uses a tool**. A check command you type is judged by its exit code unless a recognized summary reports zero executed tests. Set **Agent timeout (s)** and **Check timeout (s)** per task in whole seconds from 1 to 86,400. Defaults are 900 seconds per agent attempt and 600 seconds each for setup and check. The plan shows custom limits and **Receipt** records both. The settings are fixed while a task is working.
 - **Trust prompt.** The first connection or run in a folder asks **Run an agent in this folder?** and states the limits in [Trust and limits](#trust-and-limits). It names the folder and the commands. You are asked once per folder. **Not now** starts nothing.
 - **Tool requests.** With **Ask me before the agent uses a tool** on, the sheet shows each request with **Allow once** and **Deny**. A request that names a path outside the trial copy is denied without asking.
-- **View diff.** Monaco shows each changed file as **Your file** against **Change**. **Changes** lists the files and **Details** shows the facts of the open file. Leave with `Esc` or **Back to task**. A green result offers **Accept** here, and any other result leads back to the card. **Accept only this file** writes one file and the result is recorded as an unchecked subset.
+- **View diff.** Click a path to open Monaco. **Whole change** compares the folder at run time with the selected step. **This step** compares its parent with that step, including paths it restored. The first step after a write starts at the updated folder. **Changes** selects a file, **Details** shows its hashes and mode, and `Esc` returns with your draft and focus intact.
+- **Writing.** Only the current **Whole change** can be accepted. **Accept anyway** and **Accept only this file** require confirmation. A subset loses the green mark and its full proposal becomes read-only. After either write, type directly to continue from the files actually written. Only a full write carries earlier requests forward as accepted context. **Undo write** applies to the latest write only. Return to the folder line first and confirm. External edits can make the result stale or prevent undo.
+- **Run check again** in **⋯** checks the current proposal in a fresh copy without adding a step. A stopped attempt leaves the parent available. **Run again** on stale work starts from the current folder.
 - **Files.** The right pane is closed until you open it. After a run it lists the changed files. For the legacy prompt copy it is the file picker.
 - **Terminal.** A docked panel under the task with a **Shell** tab and a **Check** tab that holds the check output. Open it with **Terminal** in the header, `` Ctrl+` `` or `⌘J`. `Shift+Esc` moves focus out of the shell. Shell sessions end with the window.
 - **Tasks.** The left rail lists the tasks of one project. **+** starts a task in the current folder. **New task in a worktree** gives a task its own branch and folder. One folder runs one trial at a time. While the desktop app runs, accepts or undoes a trial in a folder, while `rw run` works there, or while an `rw tui` session is open there, a second run in that folder is refused and names the holder. Settle, pin, archive, rename or delete a task from its row, and narrow the list with the filter icon.
-- **Commands and settings.** `⌘K` opens the command palette: tasks, files, goal templates, agents, models and themes. `⌘P` finds a file and `⌘O` opens a repository. The **More** menu holds **Settings**, **Task history** (earlier goals) and **Dark mode**. Settings cover the theme, sounds, the review letter shortcuts, the desktop launcher and the legacy prompt options.
+- **Commands and settings.** `⌘K` opens the command palette: tasks, files, goal templates, agents, models and themes. `⌘P` finds a file and `⌘O` opens a repository. The **More** menu holds **Settings**, **Task history** (steps, branches and earlier goals) and **Dark mode**. Settings cover the theme, sounds, the review letter shortcuts, the desktop launcher and the legacy prompt options.
 
 On Windows and Linux, use Ctrl for `⌘`. In the diff view, `j` / `k` move between files and `d` toggles split and inline. Letters never write to your folder. You can turn the letter shortcuts off in Settings.
+![Desktop in-memory replay of step 3. Monaco compares the folder with step 3. This step switches to step 2 versus step 3.](docs/assets/diff.png)
+
+The in-memory desktop replay shows four files in **Whole change** and two in **This step**. Neither view runs a check.
+
 
 ## Try the sample
 
@@ -76,35 +85,53 @@ Use Node 22+ and pnpm 10+ from the repository root.
 
 ```sh
 pnpm install
-pnpm web:dev --open "?demo=1"
+pnpm web:dev --open "?demo=1&state=steps3"
 ```
 
-[Open the local sample](http://localhost:1420/?demo=1) while the server runs. The project is `samples/shop-app`, a small cart with one pricing rule. The task **10% off orders over $100** opens on its result. Click **Accept** to see the applied state, then **Undo** to put the sample back to its draft. **View diff** opens the two changed files, where **Accept only this file** takes one file.
+[Open the three-step replay](http://localhost:1420/?demo=1&state=steps3). Try **Back one**, **Redo**, both diff scopes, **Accept 4 files** and **Undo write**. The desktop sample reads `samples/shop-app/demo_task.json`. Its buttons act in memory. Other instructions need a real agent in the desktop app.
 
-The header says **Sample · nothing runs here**. The browser replays a run that the real `rw` binary recorded in `samples/shop-app/run.json`. No agent runs, no check runs and no file is written: the buttons act in memory. **Refine** is off because the sample has no agent. The terminal panel says that the shell runs in the desktop app.
+To replay from the start, open `?demo=1&state=draft` or run `rw tui --demo`. Submit the prefilled first instruction, then enter the next two exactly.
+
+1. `Give customers 10% off when their order is over $100.`
+2. `Now also cap discount at $50.`
+3. `Actually keep the old behavior for gift cards.`
 
 ## rw tui
 
 The same engine in a terminal. `rw tui` is part of the `rw` binary. One terminal is one session, in the folder you start it in, on that folder's branch. For a second session, open another terminal in another folder (`rw tui --repo ../other-worktree`).
 
-![A terminal screen with one column. The top line reads Repo Wizard, shop-app · main, check npm test and SAMPLE · sample-agent. Below it are the goal, the line Check passed with the diff id b421c338181f, and a card titled Ready. The card says "The check passed in a fresh copy." with the facts Changed 2 files +6 -1, Check npm test · 5 tests · exit 0 and Tries 1 of 2, the line "Accept writes the change to your folder." and the keys Enter Accept, e Refine and u Discard. The bottom line reads "Scripted agent. Real check." and lists d Diff, f Files, c Check, t Shell, ? Help and q Quit.](docs/assets/tui.png)
+![rw tui --demo after three scripted edits with real npm test checks. Nine tests passed. Four files are pending. The last step changed two files.](docs/assets/tui.png)
 
-Rendered from `rw tui --demo` on the bundled `shop-app` sample. The agent step replays a scripted change. The check (`npm test`) ran for real in a fresh copy.
+The terminal demo runs scripted edits in a temporary project with a real `npm test` in a fresh copy at each step. The checks ran 5, 7 and 9 tests. To capture that frame, run `rw tui --demo --color truecolor --snapshot-json 100x28 --until steps3`.
 
 ```sh
 rw tui --demo
+rw tui --new
 rw tui --repo . --verify "pnpm test:ui"
 ```
 
 `--demo` copies the sample into a temporary folder and needs Node for its check. Without it, `rw tui` works on your folder with the first installed agent it finds, skipping agents that launch through `npx`, or with the one you name with `--agent`. It takes the same `--verify`, `--no-verify`, `--setup`, `--agent-timeout`, `--check-timeout` and `--trust` flags as `rw run`, and tries a failed check twice by default (`--max-tries 1|2`).
 
-Type the goal at the `›` prompt and press Enter. `Esc` or `Ctrl+C` cancels a run. On a result, `Enter` accepts a passed change, `a` is Accept anyway for any other change, `e` refines, `u` discards, `d` opens the diff (`Tab` and `Shift+Tab` change the file), `f` lists the files, `c` runs the check again and `t` opens your shell. After Accept, `u` undoes and `Enter` finishes. In a view, `j` / `k` scroll and `Esc` or `q` goes back. `?` lists every key and `q` quits. At the prompt, `/diff`, `/files`, `/check`, `/undo`, `/clear`, `/shell`, `/help` and `/quit` do the same jobs, `Ctrl+J` or `Shift+Enter` adds a line, `Ctrl+C` clears the prompt and quits on the second press, and `Ctrl+D` quits.
+`rw tui` resumes the last task in this folder. `rw tui --new`, `--goal` or `--goal-file` starts another. The prompt stays live. Printable keys including `q`, `t` and `?` enter text. Enter commands as single lines. A pasted command cannot run. Unknown commands keep their text.
+
+| Key or command | Action |
+| --- | --- |
+| `Enter`, `Ctrl+J`, `Shift+Enter` | Send text or stop and retry from the clean parent. Empty Enter does nothing. Ctrl+J and Shift+Enter insert a newline. |
+| `↑` / `↓`, `Tab`, `Esc` | With an empty prompt, preview steps. Tab completes a command or opens the diff. Esc returns or stops a run. |
+| `/history`, `/use N`, `/back`, `/redo`, `/retry` | Inspect branches, select a usable step, move back or forward, or retry the instruction. |
+| `/diff`, `/diff step`, `/latest` | Whole change or This step. In the diff, switch files with `←` / `→`, scope with `Tab`, scroll with arrows or `PgUp` / `PgDn`, and return with `Esc`. |
+| `/files`, `/output`, `/check` | List files, read recorded output or run the check again in a fresh copy. |
+| `/accept`, `/accept anyway` | Request a write. Use the second for a non-green proposal. Clear the draft and return to the current step before requesting a write. |
+| `/undo`, `/undo-write`, `/clear` | Undo the latest write at the folder line, or clear pending steps and branches. Clear keeps undo backups. |
+| `Ctrl+P`, `y`, `n` | Review a tool request. Only a fresh `y` confirms a prompt. `n`, `Esc` and `Enter` cancel. Pasted and repeated keys cannot confirm. |
+| `/shell`, `/help`, `//` | Open a shell in the real folder, list commands or start an instruction with a slash. |
+| `Ctrl+U`, `Ctrl+C`, `Ctrl+D`, `/quit`, `/exit` | Clear the draft. Ctrl+C stops or clears, twice quits. The last three quit. |
 
 The minimum size is 60 x 16. Below it the screen shows one line: "Resize to at least 60 x 16." `--color never`, `NO_COLOR` and `--ascii` remove colour and box-drawing characters. In an interactive terminal, `rw` alone opens `rw tui`. `rw tui` needs a real terminal. Use `rw run` in scripts.
 
 ## Connect a coding agent
 
-Open a repository in the desktop app. Until an agent is connected, the run button reads **Connect** plus the agent name, for example **Connect OpenCode ACP**. Click it to list the agent's models. Under **Change…**, choose **Set up** to add any Agent Client Protocol (ACP) command, such as `opencode acp`, or to change the default agent.
+Open a repository in the desktop app. Until an agent is connected, the run button reads **Connect** plus the agent name, for example **Connect OpenCode ACP**. Acknowledge the trust prompt before the first connection. Connect starts the agent in an empty private directory to list its models. Under **Settings**, choose **Set up** to add any Agent Client Protocol (ACP) command, such as `opencode acp`, or to change the default agent.
 
 Repo Wizard looks for these ACP launch commands on your machine: OpenCode, Claude Agent, Codex, Gemini CLI and Goose. `rw doctor` lists which ones it found. Each agent is a separate program. The automated tests of this repository drive the engine with a stub ACP agent and do not run these products.
 

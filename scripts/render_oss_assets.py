@@ -35,7 +35,8 @@ QA = Path(os.environ.get("RW_CAPTURE_DIR") or "/tmp/rw-v2-qa")
 CHROME = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
 RW = ROOT / "src-tauri/target/release/rw"
 # The recording the desktop sample reads. The binary must reproduce it.
-RUN = json.loads((ROOT / "samples/shop-app/run.json").read_text())
+STEPS = json.loads((ROOT / "samples/shop-app/demo_task.json").read_text())["steps"]
+RUN = STEPS[-1]["run"]
 SAMPLE = "/?demo=1&state={}&theme=paper&scheme={}"
 PUBLIC = ("workspace", "diff", "tui", "banner", "social-preview", "social-preview-zh-square")
 QA_VIEWS = (
@@ -45,10 +46,10 @@ QA_VIEWS = (
     "passed-narrow-390x844",
     "diff-narrow-390x844",
 )
-BANNED = ("Compare", "Patch Arena", "Format", "Attach", "Turns", "Auto-verify", "Simulate")
+BANNED = ("Compare", "Patch Arena", "Format", "Attach", "Turns", "Auto-verify", "Simulate", "Refine", "Done", "Round ")
 CHIP = "Sample · nothing runs here"
 PASSED = "The check passed in a fresh copy."
-RECORDED = "Sample · recorded run of the bundled shop-app. Nothing ran here and nothing is written."
+RECORDED = "Recorded shop-app run · in-memory replay."
 # The banner and both cards name the category first, then the rule that makes it one:
 # where the agent works, where the check runs, when the folder changes and what
 # decides the verdict. Threads and worktrees stay out of the headline.
@@ -65,20 +66,20 @@ HERO = {
 # Layout rectangles in CSS px: x0, y0, x1, y1.
 BANNER = {
     "hero": (56, 114, 424, 538),
-    "desktop": (440, 36, 1131, 525),
-    "terminal": (924, 308, 1420, 632),
+    "desktop": (440, 36, 1131, 611),
+    "terminal": (1122, 308, 1618, 632),
 }
-# On both cards the whole desktop window is visible. The terminal starts right of the
-# result card's buttons and below its last sentence. Gate 1 checks both.
+# On both cards the whole desktop window is visible. The windows overlap only
+# along the frame, clear of the ladder, evidence and prompt.
 SOCIAL = {
     "hero": (28, 0, 250, 320),
-    "desktop": (262, 8, 520, 198),
-    "terminal": (446, 170, 634, 304),
+    "desktop": (260, 126, 474, 314),
+    "terminal": (444, 2, 632, 136),
 }
 SQUARE = {
     "hero": (30, 28, 510, 228),
-    "desktop": (30, 240, 414, 514),
-    "terminal": (302, 380, 528, 534),
+    "desktop": (20, 260, 302, 502),
+    "terminal": (301, 380, 527, 534),
 }
 # The terminal in front must stay this far, in CSS px, from every desktop word and control.
 CLEARANCE = 6
@@ -356,16 +357,16 @@ def provenance():
 
 
 def snapshot(size):
-    """Run the real TUI on the bundled sample and return its Ready frame."""
+    """Replay all three instructions and run each check."""
     cols, rows = map(int, size.split("x"))
-    command = ["tui", "--demo", "--color", "truecolor", "--snapshot-json", size, "--until", "ready"]
+    command = ["tui", "--demo", "--color", "truecolor", "--snapshot-json", size, "--until", "steps3"]
     env = {k: v for k, v in os.environ.items() if k != "NO_COLOR"}
     out = subprocess.run(
         [RW.resolve(), *command], capture_output=True, text=True, timeout=300, env=env
     )
     assert out.returncode == 0, (out.returncode, out.stderr[-600:])
     snap = json.loads(out.stdout)
-    assert snap["schema"] == "rw.tui.snapshot/1" and snap["screen"] == "ready", snap["schema"]
+    assert snap["schema"] == "rw.tui.snapshot/1" and snap["screen"] == "steps3", snap["schema"]
     assert snap["color"] == "truecolor", snap["color"]
     assert snap["size"] == {"cols": cols, "rows": rows} and len(snap["text"]) == rows
     assert snap["sample"] is True and snap["run"] == RUN, snap["run"]
@@ -375,7 +376,11 @@ def snapshot(size):
     check = snap["run"]["check"]
     # Honesty: a frame may say the check passed only when the check ran and exited 0.
     assert check["executed"] is True and check["exit_code"] == 0, check
-    assert "Check passed" in frame and "SAMPLE" in frame, frame
+    assert PASSED in " ".join(frame.split()) and "SAMPLE" in frame, frame
+    assert [s["run"] for s in snap["steps"]] == [s["run"] for s in STEPS]
+    assert [s["ask"] for s in snap["steps"]] == [s["ask"] for s in STEPS]
+    assert [s["run"]["tests_run"] for s in snap["steps"]] == [5, 7, 9]
+    assert all(s["run"]["check"]["executed"] and s["run"]["check"]["exit_code"] == 0 for s in snap["steps"])
     assert not re.search(r"/(Users|home|private|tmp|var)/", out.stdout), "A path leaked"
     return snap
 
@@ -556,6 +561,7 @@ def open_sample(page, base, state, width=1200, height=800, scheme="light"):
         page.settle(diff, keys)
     else:
         page.settle(".rw-task-sheet")
+        page.js("document.activeElement.blur()")
 
 
 # True when every removed line that holds more than one word has more than one colour.
@@ -569,16 +575,19 @@ def passed_facts(page):
     """The result card must show exactly what the recording says, and that it is one."""
     facts = page.assert_sample("Result", "passed")
     assert RUN["verdict_id"] == "passed" and facts["title"] == PASSED, facts["title"]
-    assert facts["primary"] == ["Accept"], facts["primary"]
+    assert facts["primary"] == ["Accept 4 files"], facts["primary"]
     check = RUN["check"]
+    delta = STEPS[-1]["delta"]
+    assert len(delta) == 2
     for fact in (
         RECORDED,
-        f"Agent, done {RUN['files_changed']} files",
-        "Check, done passed",
-        f"{RUN['files_changed']} files +{RUN['added']} -{RUN['removed']}",
+        *[s["ask"] for s in STEPS],
+        f"In your folder · {RUN['files_changed']} files pending",
+        f"{RUN['files_changed']} files · +{RUN['added']} -{RUN['removed']}",
+        f"this step {len(delta)} files · +{sum(f['added'] for f in delta)} -{sum(f['removed'] for f in delta)}",
         f"{check['command']} · {RUN['tests_run']} tests · exit {check['exit_code']}",
         f"{RUN['turns']} of {RUN['max_turns']}",
-        "Sample: the buttons act in memory. Your disk is untouched.",
+        "steps 1 3", "steps 1 2", "step 2", "step 3", "Back one",
     ):
         # Flex items join without spaces in innerText, so compare without whitespace.
         assert re.sub(r"\s+", "", fact) in re.sub(r"\s+", "", facts["text"]), fact
@@ -586,20 +595,21 @@ def passed_facts(page):
 
 
 def sample_views(page, base, work):
-    open_sample(page, base, "passed")
+    open_sample(page, base, "steps3")
     passed_facts(page)
     page.capture().save(work / "workspace-raw.png")
 
     open_sample(page, base, "diff")
     facts = page.assert_sample()
-    head = f"Diff · {RUN['files_changed']} files +{RUN['added']} -{RUN['removed']}"
+    head = f"Changed {RUN['files_changed']} files +{RUN['added']} -{RUN['removed']}"
     assert head in facts["text"] and "Back to task" in facts["text"], facts["text"][:300]
     assert "Sample · recorded: " + PASSED in facts["text"], facts["text"][-300:]
-    assert facts["primary"] == ["Accept"] and "Accept only this file" in facts["text"]
+    assert "This step" in facts["text"] and "Whole change" in facts["text"]
+    assert facts["primary"] == ["Accept 4 files"] and "Accept only this file" in facts["text"]
     page.capture().save(work / "diff-raw.png")
 
     # The window both cards and the banner show. Rects are kept for the overlap gate.
-    open_sample(page, base, "passed", 960, 640)
+    open_sample(page, base, "steps3", 960, 760)
     passed_facts(page)
     kept = page.js("""(() => {
         const box = el => { const r = el.getBoundingClientRect();
@@ -621,20 +631,23 @@ def sample_views(page, base, work):
             r[0] < innerWidth && r[1] < innerHeight && r[2] > 0 && r[3] > 0;
         return {
             rects: {
-                goal: all('.rw-goal-text', text),
-                receipt: all('.rw-steps li', text),
+                goal: all('.rw-ladder-wide .rw-ask', text),
+                boundary: all('.rw-ladder-wide .rw-folder', text),
+                prompt: all('.rw-prompt-dock textarea', box),
+                requested: all('.rw-requests p', text),
+                receipt: all('.rw-evidence-line', text),
                 title: [...all('.rw-card-title h2', text), ...all('.rw-card-icon', box)],
-                facts: all('.rw-facts dt, .rw-facts dd', text),
+                facts: all('.rw-stats, .rw-file-row', text),
                 note: all('.rw-card', text),
-                buttons: all('.rw-card-actions button', box),
+                buttons: all('.rw-prompt-dock button,.rw-step-row button', box).filter(shown),
                 // Everything else in the window: top bar, thread list, task heading.
                 words: all('body', text).filter(shown),
                 controls: [...document.querySelectorAll('button, a, summary, svg')]
                     .filter(e => e.checkVisibility()).flatMap(box).filter(shown),
             },
-            card: box(document.querySelector('.rw-card'))[0],
-            fonts: {goal: size('.rw-goal-text'), title: size('.rw-card-title h2'),
-                facts: size('.rw-facts')},
+            card: box(document.querySelector('.rw-center'))[0],
+            fonts: {goal: size('.rw-ladder-wide .rw-ask'), title: size('.rw-card-title h2'),
+                facts: size('.rw-evidence-line')},
         };
     })()""")
     assert all(kept["rects"].values()), kept["rects"]
@@ -645,21 +658,21 @@ def sample_views(page, base, work):
 def walkthrough(page, base):
     """Click through the sample once. Every step must say that nothing ran or was written."""
     verdict = "document.querySelector('.rw-card')?.dataset.verdict"
-    open_sample(page, base, "passed")
-    page.click("Accept")
+    open_sample(page, base, "steps3")
+    page.click("Accept 4 files")
     wait_for(lambda: page.js(verdict) == "applied")
     page.settle(".rw-task-sheet")
     applied = page.assert_sample("Result", "applied")
     files = RUN["files_changed"]
     assert applied["title"] == f"Applied {files} files. Undo is available.", applied["title"]
-    assert applied["primary"] == ["Done"] and RECORDED in applied["text"], applied["primary"]
-    page.click("Undo")
-    toast = "[...document.querySelectorAll(\"[class*='group/toasts']\")].map(e => e.innerText).join(' ')"
-    wait_for(lambda: "Sample: undone in memory. Your disk is untouched." in page.js(toast))
-    # Undo closes the result. The task is a draft again, with its goal kept.
+    assert applied["primary"] == ["View written files"] and RECORDED in applied["text"], applied["primary"]
+    page.click("Undo write")
+    wait_for(lambda: page.js("!!document.querySelector('.rw-confirmation')"))
+    page.js("document.querySelector('.rw-confirmation button:last-child').click()")
+    wait_for(lambda: page.js("document.querySelector('.rw-task-sheet')?.dataset.state") == "Draft")
     page.settle(".rw-task-sheet")
     page.assert_sample("Draft")
-    open_sample(page, base, "passed")
+    open_sample(page, base, "steps3")
     page.click("View diff")
     page.settle(".rw-review .monaco-diff-editor", ["export function cartTotal(items) {"])
     page.assert_sample()
@@ -672,9 +685,9 @@ def walkthrough(page, base):
 def qa_views(page, base):
     for name, state, width, height, scheme, sheet, verdict in (
         ("draft-1200x800", "draft", 1200, 800, "light", "Draft", None),
-        ("applied-1200x800", "applied", 1200, 800, "light", "Result", "applied"),
-        ("passed-dark-1200x800", "passed", 1200, 800, "dark", "Result", "passed"),
-        ("passed-narrow-390x844", "passed", 390, 844, "light", "Result", "passed"),
+        ("applied-1200x800", "applied_continue", 1200, 800, "light", "Result", "applied"),
+        ("passed-dark-1200x800", "steps3", 1200, 800, "dark", "Result", "passed"),
+        ("passed-narrow-390x844", "steps3", 390, 844, "light", "Result", "passed"),
         ("diff-narrow-390x844", "diff", 390, 844, "light", None, None),
     ):
         open_sample(page, base, state, width, height, scheme)
@@ -757,7 +770,7 @@ h1,p{margin:0}
 .wand{display:block;overflow:visible}
 .banner .hero{left:56px;width:368px}
 .banner .wand{top:114px;width:112px;height:112px}
-.banner h1{top:250px;font-size:56px;line-height:60px;letter-spacing:-1.7px}
+.banner h1{top:250px;font-size:62px;line-height:66px;letter-spacing:-1.7px}
 .banner .kind{top:326px;width:368px;font-size:30px;line-height:36px;letter-spacing:-.8px}
 .banner .how{top:414px;width:368px;font-size:16px;line-height:24px;letter-spacing:-.1px}
 .banner .surfaces{top:520px;font-size:13px;line-height:18px}
@@ -852,6 +865,7 @@ def check_overlap(page, kept, layout, label):
     # The two windows still read as a stack.
     assert intersects(desktop, term), (label, desktop, term)
     count = sum(len(rects) for rects in kept["rects"].values())
+    assert count >= 135, (label, count)
     print(f"{label} overlap gate passed: {count} rects, scale {scale:.4f}, nearest {nearest[1]} at {nearest[0]:.1f} px")
     return scale, placed(kept["card"])
 
@@ -860,7 +874,7 @@ def check_banner(page, kept):
     """Gates 1, 6 and 8, measured on the laid-out banner."""
     scale, card = check_overlap(page, kept, BANNER, "banner")
     assert abs(scale - 0.72) < 0.001, scale
-    assert intersects(card, BANNER["terminal"]), "The overlap is meant to fall on the card's empty corner"
+    assert intersects(card, BANNER["terminal"]), "The overlap is meant to fall on the desktop gutter"
     measured = page.js("""(() => {
         const rect = e => { const r = e.getBoundingClientRect(); return [r.left, r.top, r.right, r.bottom]; };
         const text = e => { const range = document.createRange(); range.selectNodeContents(e);
@@ -897,7 +911,7 @@ def check_banner(page, kept):
 
 def check_thumbnail(image, cap):
     """Gate 7: at 320 px the name and both window shapes still read."""
-    scale = 320 / 1440
+    scale = 320 / 1632
     assert cap * scale >= 8, cap * scale
     thumb = image.resize((320, round(image.height * 320 / image.width)), Image.Resampling.LANCZOS)
     gray = thumb.convert("L")
@@ -992,7 +1006,7 @@ def render_cards(page, work, snaps, advances, kept):
     desktop, term = BANNER["desktop"], BANNER["terminal"]
     banner = render(
         "banner",
-        1440,
+        1632,
         656,
         hero(HERO["kind"].replace("of coding", "of<br>coding"), HERO["how"], HERO["surfaces"])
         + window("desktop", desktop, clear=term[0] - desktop[0])
@@ -1066,6 +1080,9 @@ def main():
             check_chart(page)
             advances, fallback = measure_glyphs(page, work, snaps)
             render_cards(page, work, snaps, advances, kept)
+        shutil.copyfile(work / "workspace-raw.png", QA / "desktop-1200x800.png")
+        shutil.copyfile(QA / "passed-narrow-390x844.png", QA / "desktop-390x844.png")
+        shutil.copyfile(work / "tui.png", QA / "tui-100x28.png")
         published = {}
         for name in (*PUBLIC, *QA_VIEWS):
             path = (work if name in PUBLIC else QA) / (name + ".png")
