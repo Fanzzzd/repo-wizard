@@ -23,7 +23,7 @@ Repo Wizard runs a coding agent and a check command for the user. The desktop ap
 
 ### What the engine does
 
-- **Trial isolation.** The agent process starts in a private copy of the folder, never in the folder itself. The check, and the optional setup command before it, run in a second, fresh copy that no agent process used and that holds the base files plus the captured change. Copies live outside the folder under `~/.repo-wizard` (or `RW_STATE_DIR`), in a directory owned by the user with mode 0700.
+- **Trial isolation.** The agent process starts in a private copy of the folder, never in the folder itself. The check, and the optional setup command before it, run in a second, fresh copy that no agent process used and that holds the base files plus the captured change. Copies live outside the folder under `~/.repo-wizard/state` (or `RW_STATE_DIR`), in a directory owned by the user with mode 0700.
 - **Folder untouched until Accept.** From Run until Accept, Repo Wizard writes nothing in the user's folder. Accept writes every file of the change or none. Undo restores the exact previous bytes and modes.
 - **Pinned check.** The check command and the setup command are fixed before the agent starts. The agent and the change cannot replace them.
 - **Verdict from observed facts.** The verdict is one of the 12 states in the [verdict table](README.md#verdict-table). It is computed from the exit code, the parsed check output, the diff and the folder fingerprint. Agent text does not affect it. Only `passed` shows the green mark. A change that edits existing test files or check configuration never gets `passed`.
@@ -37,7 +37,7 @@ The first agent run in a folder requires the user's acknowledgment of this notic
 
 > A trial copy is not a sandbox. Agent, setup and check commands run with your OS permissions. They can affect things outside this folder. Undo cannot reverse those effects.
 
-The desktop app and `rw tui` ask once per folder. `rw run` needs `--trust`. Without a recorded acknowledgment a non-interactive run starts no agent and exits 14. Acknowledgments are stored in `~/.repo-wizard/trust.json`.
+The desktop app and `rw tui` ask once per folder. `rw run` needs `--trust`. Without a recorded acknowledgment a non-interactive run starts no agent and exits 14. Acknowledgments are stored in `~/.repo-wizard/state/trust.json`.
 
 ### Permission boundary
 

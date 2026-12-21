@@ -609,3 +609,53 @@ async fn rechecks_use_clean_copies_and_preserve_applied_undo() -> Result<()> {
     assert_eq!(fs::read_to_string(root.join("a"))?, "original");
     Ok(())
 }
+
+#[tokio::test]
+async fn default_managed_worktree_can_run_accept_and_finish() -> Result<()> {
+    use crate::services::git_service;
+    if std::env::var_os("RW_TEST_HOME").is_none() {
+        let home = tempfile::tempdir()?;
+        let output = Command::new(std::env::current_exe()?)
+            .args([
+                "--exact",
+                std::thread::current().name().unwrap(),
+                "--nocapture",
+            ])
+            .env("RW_TEST_HOME", home.path())
+            .env("HOME", home.path())
+            .env_remove("RW_STATE_DIR")
+            .output()?;
+        assert!(
+            output.status.success(),
+            "{} {}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return Ok(());
+    }
+    let project = fixture(true)?;
+    let tree = git_service::create_worktree(project.path(), "task", None).await?;
+    let root = Path::new(&tree.path);
+    assert!(tree.is_managed);
+    let home = PathBuf::from(std::env::var_os("HOME").unwrap()).canonicalize()?;
+    let parent = home.join(".repo-wizard");
+    assert!(root.starts_with(parent.join("worktrees")));
+    assert!(state(Some(&home)).is_err());
+    assert!(state(Some(&parent)).is_err());
+    let legacy = HashMap::from([(root.canonicalize()?, TRUST_NOTICE)]);
+    save(&parent.join("trust.json"), &legacy)?;
+    assert!(get_folder_trust(root)?);
+    let r = run_trial(req(root, EDIT, "echo '1 passed'"), "desktop", |_| {}).await?;
+    assert!(bundle_path(&parent.join("state"), &r.run_id)?.exists());
+    assert!(r.green);
+    assert_eq!(accept_trial(&r.run_id, false, None)?.verdict_id, Applied);
+    let lock = TrialLock::acquire(root, "finish")?;
+    finish_trial(&lock, &r.run_id)?;
+    assert!(reclaim_locked(&lock)?.is_none());
+    assert_eq!(fs::read_to_string(root.join("a"))?, "new");
+    assert_eq!(fs::read_to_string(project.path().join("a"))?, "original");
+    drop(lock);
+    git_service::remove_worktree(project.path(), root, true).await?;
+    assert_eq!(git_service::list_worktrees(project.path()).await?.len(), 1);
+    Ok(())
+}

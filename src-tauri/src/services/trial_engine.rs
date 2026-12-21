@@ -197,12 +197,11 @@ fn save(path: &Path, data: &impl Serialize) -> Result<()> {
     Ok(())
 }
 fn state_location() -> Result<PathBuf> {
-    let dir = match std::env::var_os("RW_STATE_DIR") {
-        Some(path) => PathBuf::from(path),
-        None => PathBuf::from(
-            std::env::var_os("HOME").context("Set RW_STATE_DIR to a private directory.")?,
-        )
-        .join(".repo-wizard"),
+    let Some(dir) = std::env::var_os("RW_STATE_DIR") else {
+        let home = std::env::var_os("HOME").context("Set RW_STATE_DIR to a private directory.")?;
+        return Ok(PathBuf::from(home)
+            .canonicalize()?
+            .join(".repo-wizard/state"));
     };
     let dir = std::path::absolute(dir)?;
     let parent = dir
@@ -219,7 +218,49 @@ fn state(root: Option<&Path>) -> Result<PathBuf> {
             "Choose an RW_STATE_DIR outside this folder."
         );
     }
-    private_dir(&target)
+    if std::env::var_os("RW_STATE_DIR").is_some() {
+        return private_dir(&target);
+    }
+    let parent = target.parent().context("Invalid state location")?;
+    fs::create_dir_all(parent)?;
+    ensure!(
+        parent.symlink_metadata()?.is_dir(),
+        "State parent must not be a symlink."
+    );
+    let dir = private_dir(&target)?;
+    migrate_state(parent, &dir)?;
+    Ok(dir)
+}
+
+// Publish trust last so an interrupted move can resume. Worktrees, CLI shims
+// and other files in the shared parent stay where they are.
+fn migrate_state(old: &Path, dir: &Path) -> Result<()> {
+    let trust = dir.join("trust.json");
+    let legacy = old.join("trust.json");
+    if trust.try_exists()? || !legacy.try_exists()? {
+        return Ok(());
+    }
+    let lock = private_file(&dir.join("trust.lock"))?;
+    lock.lock()?;
+    if trust.try_exists()? {
+        return Ok(());
+    }
+    let folders: HashMap<PathBuf, String> = read(&legacy)?;
+    let journals: BTreeSet<_> = folders.keys().map(|root| key(root)).collect();
+    for entry in fs::read_dir(old)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else { continue };
+        let kind = entry.file_type()?;
+        if (kind.is_dir() && journals.contains(name))
+            || (kind.is_file() && name.starts_with("trial-") && name.ends_with(".json"))
+        {
+            let target = dir.join(name);
+            ensure!(!target.try_exists()?, "Conflicting trial state: {name}");
+            fs::rename(entry.path(), target)?;
+        }
+    }
+    save(&trust, &folders)
 }
 
 fn trust(root: &Path, ack: bool) -> Result<bool> {
@@ -411,10 +452,13 @@ impl Folder {
 /// lock and finishes its own session.
 pub fn recover_interrupted() -> Result<()> {
     let location = state_location()?;
-    if !location.try_exists()? {
+    if !location.try_exists()?
+        && (std::env::var_os("RW_STATE_DIR").is_some()
+            || !location.with_file_name("trust.json").try_exists()?)
+    {
         return Ok(());
     }
-    let dir = private_dir(&location)?;
+    let dir = state(None)?;
     let trust_file = dir.join("trust.json");
     if !trust_file.try_exists()? {
         return Ok(());

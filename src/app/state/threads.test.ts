@@ -432,6 +432,33 @@ describe('Thread workbench', () => {
     expect(gone.review).toBeNull();
     expect(sheetState(gone)).toBe('Draft');
   });
+  it('runs and settles a task in the default managed worktree', () => {
+    const worktreePath =
+      '/home/user/.repo-wizard/worktrees/project-12345678/task';
+    const task = step(
+      {
+        ...desktop(),
+        worktrees: [main, localTree(worktreePath, 'task', true)],
+      },
+      M.NewThreadInWorktree({ worktreePath })
+    );
+    const running = step(
+      connected({ ...task, loading: false }),
+      M.RunAcpSingle()
+    );
+    expect(running.runs[0].rootPath).toBe(worktreePath);
+    const finished = step(running, ended(running.runs[0].id, 'passed'));
+    const settled = step(
+      finished,
+      M.SettleThread({ id: finished.activeThreadId!, settled: true })
+    );
+    expect(activeThread(settled)).toMatchObject({
+      worktreePath,
+      settled: true,
+      review: { receipt: { verdict_id: 'passed' } },
+    });
+  });
+
   it('lets one task at a time work in a folder and frees it when the receipt arrives', () => {
     const a = connected(desktop());
     const aId = a.activeThreadId!;

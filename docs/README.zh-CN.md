@@ -27,7 +27,7 @@
 ## 一个任务怎么跑
 
 1. **说出要改什么**　在任务页写下目标。运行之前，任务页会写明 agent、检查命令、尝试次数，以及你设置的 setup 命令。它们在 agent 启动前就定下来，agent 和改动都换不掉。然后点 **Run**（`⌘↵`）。
-2. **Copy**　harness 按目录当前的样子做一份私有副本：当前提交，加上已暂存、未暂存和未被 Git 忽略的未跟踪文件。检查通常要用的被忽略依赖目录（`node_modules`、`.venv`、`target` 等）会克隆进副本，文件系统支持时用写时复制。副本放在你的目录之外，位于 `~/.repo-wizard` 下权限为 0700 的目录里。
+2. **Copy**　harness 按目录当前的样子做一份私有副本：当前提交，加上已暂存、未暂存和未被 Git 忽略的未跟踪文件。检查通常要用的被忽略依赖目录（`node_modules`、`.venv`、`target` 等）会克隆进副本，文件系统支持时用写时复制。副本放在你的目录之外，位于 `~/.repo-wizard/state` 下权限为 0700 的目录里。
 3. **Agent**　agent 通过 Agent Client Protocol（ACP）在这份副本里运行，不会在你的目录里启动。
 4. **Check**　harness 取出改动，应用到另一份没有 agent 进程用过的全新副本上。设置了 setup 命令就先在那里跑它，再跑你的检查。打开 **Try again once if the check fails** 后，检查失败会交回 agent 再试一次。
 5. **Result**　一张卡片写明结论。**Accept** 把改动写进你的目录。**Refine** 在这份改动的基础上给 agent 追加要求，然后重新检查。**Discard** 丢弃改动。写入之后，**Undo** 把文件原样放回，**Done** 删除撤销用的备份。
@@ -169,7 +169,7 @@ rw undo --repo .
 | 15 | `run_stopped` |
 | 130 | SIGINT |
 
-每个结果都有一份 JSON 回执：运行 id、结论 id 和句子、基准提交和指纹、`diff_sha256`、每个文件操作及其 `before_sha256` 和 `after_sha256`、检查命令及其来源（`pinned` 或 `detected`）、证据类别、退出码、执行的测试数、setup 命令、受保护路径上的改动、尝试次数、agent id、`env`、时间戳和 `rw` 版本。回执和撤销用的备份存在 `~/.repo-wizard` 下。设置 `RW_STATE_DIR` 可以换位置，但必须在你的目录之外。
+每个结果都有一份 JSON 回执：运行 id、结论 id 和句子、基准提交和指纹、`diff_sha256`、每个文件操作及其 `before_sha256` 和 `after_sha256`、检查命令及其来源（`pinned` 或 `detected`）、证据类别、退出码、执行的测试数、setup 命令、受保护路径上的改动、尝试次数、agent id、`env`、时间戳和 `rw` 版本。回执和撤销用的备份存在 `~/.repo-wizard/state` 下。设置 `RW_STATE_DIR` 可以换位置，但必须在你的目录之外。
 
 `rw run --responses-url` 以及配套的参数（`--hybrid`、`--terminal-mode`、`--dry-run`、`--max-turns`）是只用于可信容器的评测模式。它们走另一套流程，见 [`rw run` 的各种模式](./BENCHMARKS.md#cli-modes)。不属于所选模式的参数会被拒绝，退出码为 2。
 
@@ -206,7 +206,7 @@ npm 的占位脚本（`echo "Error: no test specified" && exit 1`）视为没有
 - **试跑副本不是沙箱。** 副本隔开的是文件，约束不了进程。
 - **命令以你的权限运行。** agent、setup 命令和检查都以你的身份运行，带着你的系统权限、环境变量和网络，可以读写目录之外的东西。
 - **目录之外的影响不会被撤销。** Accept 和 Undo 只管你目录里属于这份改动的文件。
-- **每个目录只问一次信任。** 一个目录里第一次运行 agent 前，需要你确认上面几条：桌面应用和 `rw tui` 里是信任提示，`rw run` 用 `--trust`。确认记录在 `~/.repo-wizard/trust.json`。
+- **每个目录只问一次信任。** 一个目录里第一次运行 agent 前，需要你确认上面几条：桌面应用和 `rw tui` 里是信任提示，`rw run` 用 `--trust`。确认记录在 `~/.repo-wizard/state/trust.json`。
 - **工具请求。** ACP 权限请求里出现试跑副本之外的路径时会被拒绝。其他请求会被允许，打开 **Ask me before the agent uses a tool** 后则交给你决定。这只管得到 agent 主动发来的请求，拦不住不打招呼就动手的 agent。
 - **哪些内容不会导入。** Accept 不会写 `.git/` 下的任何东西。指向目录之外的符号链接、特殊文件和超过 10 MiB 的文件会得到 `refused`。带子模块或嵌套仓库的目录，在 agent 启动前就会被拒绝。对 Git 忽略文件的改动会被略过，回执里记录略过的数量。
 - **Accept 和 Undo。** Accept 要么写入全部文件，要么一个都不写。只要有一个文件写入失败，已经写入的文件会放回原样，卡片上会写明原因。Accept 之后目录又有变化时，Undo 会被拒绝。

@@ -27,7 +27,7 @@ The desktop app on the bundled `shop-app` sample. This is a recorded run. The ag
 ## How a task runs
 
 1. **Describe the change.** Write the goal on the task sheet. Before anything runs, the sheet states the agent, the check command, the number of tries and, when you set one, the setup command. They are fixed before the agent starts, and neither the agent nor the change can replace them. Press **Run** (`⌘↵`).
-2. **Copy.** The harness makes a private copy of your folder as it is now: the current commit plus staged, unstaged and untracked files that Git does not ignore. Ignored dependency directories that a check usually needs (`node_modules`, `.venv`, `target` and similar) are cloned into the copy, copy-on-write where the filesystem supports it. Copies live outside your folder, under `~/.repo-wizard`, in a directory with mode 0700.
+2. **Copy.** The harness makes a private copy of your folder as it is now: the current commit plus staged, unstaged and untracked files that Git does not ignore. Ignored dependency directories that a check usually needs (`node_modules`, `.venv`, `target` and similar) are cloned into the copy, copy-on-write where the filesystem supports it. Copies live outside your folder, under `~/.repo-wizard/state`, in a directory with mode 0700.
 3. **Agent.** Your agent runs in that copy over the Agent Client Protocol (ACP). It never starts in your folder.
 4. **Check.** The harness captures the change and applies it to a second, fresh copy that no agent process used. The setup command runs there first when you set one, then your check. With **Try again once if the check fails** on, a failed check goes back to the agent for one more try.
 5. **Result.** One card states the verdict. **Accept** writes the change to your folder. **Refine** sends a follow-up to the agent on top of the change and checks again. **Discard** drops the change. After Accept, **Undo** puts the files back exactly as they were and **Done** removes the undo copy.
@@ -169,7 +169,7 @@ rw undo --repo .
 | 15 | `run_stopped` |
 | 130 | SIGINT |
 
-Every result has a JSON receipt: the run id, the verdict id and sentence, the base commit and fingerprint, `diff_sha256`, each file operation with `before_sha256` and `after_sha256`, the check command and its source (`pinned` or `detected`), the evidence class, the exit code, the tests run, the setup command, the protected edits, the tries, the agent id, `env`, the timestamps and the `rw` version. Receipts and undo copies are stored under `~/.repo-wizard`. Set `RW_STATE_DIR` to move them. The directory must be outside the folder.
+Every result has a JSON receipt: the run id, the verdict id and sentence, the base commit and fingerprint, `diff_sha256`, each file operation with `before_sha256` and `after_sha256`, the check command and its source (`pinned` or `detected`), the evidence class, the exit code, the tests run, the setup command, the protected edits, the tries, the agent id, `env`, the timestamps and the `rw` version. Receipts and undo copies are stored under `~/.repo-wizard/state`. Set `RW_STATE_DIR` to move them. The directory must be outside the folder.
 
 `rw run --responses-url` and the flags that go with it (`--hybrid`, `--terminal-mode`, `--dry-run`, `--max-turns`) are benchmark modes for trusted containers. They use a different loop, described in [`rw run` modes](docs/BENCHMARKS.md#cli-modes). A flag that does not belong to the selected mode is rejected with exit 2.
 
@@ -206,7 +206,7 @@ Protected paths are test files and check configuration that existed before the r
 - **A trial copy is not a sandbox.** The copy separates files. It does not confine a process.
 - **Commands run with your permissions.** The agent, the setup command and the check run as you, with your OS permissions, your environment and your network. They can read and change things outside the folder.
 - **Effects outside the folder are not undone.** Accept and Undo cover the files of the change inside your folder and nothing else.
-- **Trust is asked once per folder.** The first agent run in a folder needs your acknowledgment of the lines above: the trust prompt in the desktop app and `rw tui`, `--trust` for `rw run`. It is recorded in `~/.repo-wizard/trust.json`.
+- **Trust is asked once per folder.** The first agent run in a folder needs your acknowledgment of the lines above: the trust prompt in the desktop app and `rw tui`, `--trust` for `rw run`. It is recorded in `~/.repo-wizard/state/trust.json`.
 - **Tool requests.** An ACP permission request that names a path outside the trial copy is denied. Other requests are allowed, or shown to you when **Ask me before the agent uses a tool** is on. This covers requests the agent chooses to send. It does not stop an agent that acts without asking.
 - **What is not imported.** Accept never writes under `.git/`. A symlink that points outside the folder, a special file and a file over 10 MiB give `refused`. A folder with submodules or a nested repository is refused before the agent starts. Changes to files that Git ignores are left out, and the receipt records how many.
 - **Accept and Undo.** Accept writes every file or none. If one write fails, the files already written are put back and the card says why. Undo is refused when the folder changed after Accept.
