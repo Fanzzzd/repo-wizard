@@ -15,7 +15,8 @@ edition = "2021"
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 
 [features]
-default = ["desktop"]
+default = ["desktop", "custom-protocol"]
+custom-protocol = ["tauri/custom-protocol"]
 desktop = [
     "dep:tauri-build",
     "dep:tauri",

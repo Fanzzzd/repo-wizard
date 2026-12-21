@@ -140,6 +140,13 @@ jobs:
       - name: Compile desktop binary
         run: cargo build --release --locked --manifest-path src-tauri/Cargo.toml --bin repo-wizard
 
+      - name: Verify the desktop binary embeds the built frontend
+        run: |
+          for asset in dist/assets/index-*.js; do
+            test -f "$asset"
+            LC_ALL=C grep -aFq "$(basename "$asset")" src-tauri/target/release/repo-wizard
+          done
+
       - name: Confirm a clean tree
         run: test -z "$(git status --short)"
 

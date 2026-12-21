@@ -15,7 +15,7 @@
     "#lib/*": "./src/lib/*.ts"
   },
   "scripts": {
-    "dev": "cross-env RUST_BACKTRACE=1 tauri dev --config src-tauri/tauri.dev.conf.json",
+    "dev": "cross-env RUST_BACKTRACE=1 tauri dev --config src-tauri/tauri.dev.conf.json -- --no-default-features --features desktop",
     "build": "cross-env RUST_BACKTRACE=1 tauri build",
     "tauri": "tauri",
     "web:dev": "vite",
