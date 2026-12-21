@@ -17,6 +17,7 @@ fn isolated() -> Result<bool> {
         .args(["--exact", &name, "--nocapture"])
         .env("RW_TEST_CHILD", "1")
         .env("RW_STATE_DIR", dir.path().join("state"))
+        .env("DEMO_VALUE", "12 passed")
         .env("RW_SECRET_NONCE", "rw-unique-value-49ac")
         .output()?;
     assert!(
@@ -692,5 +693,30 @@ for line in sys.stdin:
     let cwd = PathBuf::from(fs::read_to_string(log)?);
     assert!(!cwd.starts_with(root.canonicalize()?));
     assert!(!cwd.exists());
+    Ok(())
+}
+
+#[tokio::test]
+async fn neutral_check_value_is_evidence_but_never_displayed_or_saved() -> Result<()> {
+    if isolated()? {
+        return Ok(());
+    }
+    let d = fixture(false)?;
+    let root = d.path();
+    acknowledge_folder_trust(root)?;
+    let q = req(root, EDIT, r#"printf "12 pa"; sleep 0.1; printf "ssed\n""#);
+    let streamed = Arc::new(Mutex::new(String::new()));
+    let output = streamed.clone();
+    let receipt = run_trial(q, "test", move |e| {
+        if let TrialEvent::Check(s) = e {
+            output.lock().unwrap().push_str(&s);
+        }
+    })
+    .await?;
+    assert_eq!(receipt.tests_run, Some(12));
+    assert_eq!(receipt.check_output, "[redacted]");
+    assert_eq!(*streamed.lock().unwrap(), "[redacted]\n");
+    let saved = fs::read_to_string(bundle_path(&state(None)?, &receipt.run_id)?)?;
+    assert!(!saved.contains("12 passed"));
     Ok(())
 }

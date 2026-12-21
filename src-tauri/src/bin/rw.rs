@@ -18,7 +18,7 @@ use repo_wizard::{
         trial_check::VerdictId,
         trial_engine::{self, TrialEvent, TrialRequest},
         trial_lock::TrialLock,
-        trial_sanitize::sanitize_filename,
+        trial_sanitize::{redact, sanitize_filename},
     },
     types::*,
 };
@@ -962,7 +962,7 @@ async fn run_product(opts: Options, positional: Option<String>) -> Result<(u8, O
     };
     let id = req.run_id.clone();
     if let Some(cmd) = &req.setup_command {
-        eprintln!("Setup  {}", sanitize_filename(cmd));
+        eprintln!("Setup  {}", sanitize_filename(&redact(cmd)));
     }
     let run = trial_engine::run_locked(
         req,

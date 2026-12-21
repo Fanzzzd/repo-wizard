@@ -7,7 +7,7 @@ use super::{
     trial_check::{self, CheckClass, DetectedCheck, VerdictContext, VerdictId},
     trial_diff::{self as diff, ChangeOp, EnvMode, Fingerprint, Operation, MAX_IMPORT_FILE_BYTES},
     trial_lock::{key, now, private_dir, private_file, TrialLock},
-    trial_sanitize::{sanitize_check_sgr, sanitize_filename, sanitize_plain},
+    trial_sanitize::{redact, sanitize_check_sgr, sanitize_filename, sanitize_plain, Redactor},
 };
 use crate::types::{AcpAgentConfig, AcpStreamEvent};
 use anyhow::{bail, ensure, Context, Result};
@@ -731,7 +731,10 @@ pub async fn run_locked(
     }
     let mut b = new_bundle(&req, &check, base, started_at);
     f.begin(&b)?;
-    emit(TrialEvent::Pinned(check.clone()));
+    emit(TrialEvent::Pinned(DetectedCheck {
+        command: b.receipt.check_command.clone(),
+        class: check.class,
+    }));
     let result = tokio::select! {
         biased;
         _=stop.notified()=>Ok((VerdictId::RunStopped,"Cancelled.".into())),
@@ -820,43 +823,31 @@ fn new_bundle(
     }
 }
 
-fn redact(text: &str) -> String {
-    let mut text = text.to_owned();
-    for (name, val) in std::env::vars_os() {
-        let name = name.to_string_lossy().to_ascii_uppercase();
-        let Some(val) = val.to_str().filter(|v| v.len() >= 4) else {
-            continue;
-        };
-        if [
-            "TOKEN",
-            "KEY",
-            "SECRET",
-            "PASSWORD",
-            "NONCE",
-            "CANARY",
-            "CREDENTIAL",
-            "AUTH",
-        ]
-        .iter()
-        .any(|p| name.contains(p))
-        {
-            text = text.replace(val, "[redacted]");
-        }
-    }
-    text
-}
-fn clean_agent(event: AcpStreamEvent) -> AcpStreamEvent {
+fn agent_output(emit: &Emit) -> impl FnMut(AcpStreamEvent) + '_ {
     use AcpStreamEvent::*;
-    let clean = |s: &str| sanitize_plain(&redact(s));
-    match event {
-        Status(s) => Status(clean(&s)),
-        TextDelta(s) => TextDelta(clean(&s)),
-        ThoughtDelta(s) => ThoughtDelta(clean(&s)),
-        Error(_) => Error("Agent error.".into()),
-        Done { stop_reason, .. } => Done {
-            stop_reason: clean(&stop_reason),
-            full_text: String::new(),
-        },
+    let mut text = Redactor::inherited();
+    let mut thought = Redactor::inherited();
+    move |event| {
+        let send = |event| emit(TrialEvent::Agent(event));
+        let delta = |bytes: Vec<u8>, kind: fn(String) -> AcpStreamEvent| {
+            if !bytes.is_empty() {
+                send(kind(sanitize_plain(&String::from_utf8_lossy(&bytes))));
+            }
+        };
+        match event {
+            TextDelta(s) => delta(text.push(s.as_bytes()), TextDelta),
+            ThoughtDelta(s) => delta(thought.push(s.as_bytes()), ThoughtDelta),
+            Status(s) => send(Status(sanitize_plain(&redact(&s)))),
+            Error(_) => send(Error("Agent error.".into())),
+            Done { stop_reason, .. } => {
+                delta(text.finish(), TextDelta);
+                delta(thought.finish(), ThoughtDelta);
+                send(Done {
+                    stop_reason: sanitize_plain(&redact(&stop_reason)),
+                    full_text: String::new(),
+                });
+            }
+        }
     }
 }
 
@@ -898,7 +889,7 @@ async fn attempts(
             req.model_id.clone(),
             req.prompt_permissions
                 .then(|| permission_prompt(emit.clone())),
-            |e| emit(TrialEvent::Agent(clean_agent(e))),
+            agent_output(emit),
         );
         match tokio::time::timeout(Duration::from_secs(req.agent_timeout_secs), run).await {
             Err(_) => return Ok((RunStopped, "Agent timed out.".into())),
@@ -977,8 +968,6 @@ async fn check_copy(
         let name = if setup { "Setup" } else { "Check" };
         emit(TrialEvent::Step(format!("{name} in a fresh copy.")));
         let send = emit.clone();
-        let output = Arc::new(Mutex::new(Vec::new()));
-        let buf = output.clone();
         let outcome = check_service::run_check(
             CheckRequest {
                 run_id: req.run_id.clone(),
@@ -987,30 +976,16 @@ async fn check_copy(
                 timeout_secs: Some(req.check_timeout_secs),
             },
             move |CheckEvent::Output(bytes)| {
-                send(TrialEvent::Check(sanitize_check_sgr(&redact(
+                send(TrialEvent::Check(sanitize_check_sgr(
                     &String::from_utf8_lossy(&bytes),
-                ))));
-                let mut out = buf.lock().unwrap();
-                let n = bytes
-                    .len()
-                    .min((4 * 1024 * 1024usize).saturating_sub(out.len()));
-                out.extend_from_slice(&bytes[..n]);
+                )));
             },
         )
         .await;
         let Ok(outcome) = outcome else {
             return Ok((CheckNotRun, format!("{name} could not start.")));
         };
-        let raw = output.lock().unwrap();
-        let text = redact(&String::from_utf8_lossy(&raw));
-        r.check_output = sanitize_plain(&text)
-            .lines()
-            .take(12)
-            .collect::<Vec<_>>()
-            .join("\n")
-            .chars()
-            .take(4096)
-            .collect();
+        r.check_output = outcome.excerpt;
         if outcome.cancelled {
             return Ok((RunStopped, "Cancelled.".into()));
         }
@@ -1024,12 +999,8 @@ async fn check_copy(
             continue;
         }
         r.exit_code = outcome.exit_code;
-        *tail = sanitize_plain(&redact(&outcome.tail));
-        let summary = trial_check::parse_summary(if raw.len() == 4 * 1024 * 1024 {
-            tail
-        } else {
-            &text
-        });
+        *tail = sanitize_plain(&outcome.tail);
+        let summary = outcome.summary;
         r.tests_run = summary.tests_run;
         let (id, class) = trial_check::classify(
             req.verify_cmd.is_some(),
@@ -1108,7 +1079,10 @@ pub async fn recheck_locked(
     r.check_output.clear();
     r.set(RunStopped, "Check interrupted.");
     f.begin(&b)?;
-    emit(TrialEvent::Pinned(check.clone()));
+    emit(TrialEvent::Pinned(DetectedCheck {
+        command: b.receipt.check_command.clone(),
+        class: check.class,
+    }));
     let r = &mut b.receipt;
     let run = async {
         let fresh = private_dir(&f.copies())?.join(format!("check-{}", Uuid::new_v4()));

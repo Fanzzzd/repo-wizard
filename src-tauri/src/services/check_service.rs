@@ -32,6 +32,10 @@ pub struct CheckOutcome {
     pub timed_out: bool,
     pub cancelled: bool,
     pub tail: String,
+    #[serde(skip)]
+    pub(crate) summary: super::trial_check::CheckSummary,
+    #[serde(skip)]
+    pub(crate) excerpt: String,
 }
 
 static RUNS: LazyLock<Mutex<HashMap<String, Arc<Notify>>>> = LazyLock::new(Default::default);
@@ -111,42 +115,60 @@ pub async fn run_check<F: Fn(CheckEvent) + Send + Sync + 'static>(
         .spawn()?;
 
     let _group = super::trial_process::ProcessGroup::watch(&child)?;
+    // Only the parser sees raw bytes. Bound its input independently of the
+    // redacted stream so a value resembling a test count cannot change evidence.
+    const LIMIT: usize = 4 * 1024 * 1024;
+    const TAIL: usize = 16 * 1024;
+    let mut raw = Vec::new();
+    let mut raw_tail = Vec::new();
     let mut tail = Vec::new();
-    let drain = async {
-        let mut buf = [0; 8192];
-        loop {
-            let count = reader.read(&mut buf).await?;
-            if count == 0 {
-                return std::io::Result::Ok(());
-            }
-            tail.extend_from_slice(&buf[..count]);
-            tail.drain(..tail.len().saturating_sub(16 * 1024));
-            on_event(CheckEvent::Output(buf[..count].to_vec()));
+    let mut excerpt = Vec::new();
+    let mut redactor = super::trial_sanitize::Redactor::inherited();
+    let mut publish = |bytes: Vec<u8>| {
+        if bytes.is_empty() {
+            return;
         }
-    };
-    let wait = async {
-        let cancelled = tokio::select! {
-            status = child.wait() => return status.map(|s| (Some(s), false)),
-            _ = cancel.notified() => true,
-            _ = sleep(Duration::from_secs(req.timeout_secs.unwrap_or(600))) => false,
-        };
-        if let Some(pgid) = child
-            .id()
-            .and_then(|p| i32::try_from(p).ok())
-            .filter(|p| *p > 1)
-        {
-            unsafe extern "C" {
-                fn kill(pid: i32, sig: i32) -> i32;
-            }
-            // SAFETY: process_group(0) created this child's own group and -pgid is below -1.
-            unsafe {
-                kill(-pgid, 9);
-            }
-        }
-        let _ = child.kill().await;
-        Ok((None, cancelled))
+        tail.extend_from_slice(&bytes);
+        tail.drain(..tail.len().saturating_sub(TAIL));
+        excerpt.extend_from_slice(&bytes[..bytes.len().min(LIMIT - excerpt.len())]);
+        on_event(CheckEvent::Output(bytes));
     };
     let (status, cancelled) = {
+        let drain = async {
+            let mut buf = [0; 8192];
+            loop {
+                let count = reader.read(&mut buf).await?;
+                if count == 0 {
+                    return std::io::Result::Ok(());
+                }
+                raw.extend_from_slice(&buf[..count.min(LIMIT - raw.len())]);
+                raw_tail.extend_from_slice(&buf[..count]);
+                raw_tail.drain(..raw_tail.len().saturating_sub(TAIL));
+                publish(redactor.push(&buf[..count]));
+            }
+        };
+        let wait = async {
+            let cancelled = tokio::select! {
+                status = child.wait() => return status.map(|s| (Some(s), false)),
+                _ = cancel.notified() => true,
+                _ = sleep(Duration::from_secs(req.timeout_secs.unwrap_or(600))) => false,
+            };
+            if let Some(pgid) = child
+                .id()
+                .and_then(|p| i32::try_from(p).ok())
+                .filter(|p| *p > 1)
+            {
+                unsafe extern "C" {
+                    fn kill(pid: i32, sig: i32) -> i32;
+                }
+                // SAFETY: process_group(0) created this child's own group and -pgid is below -1.
+                unsafe {
+                    kill(-pgid, 9);
+                }
+            }
+            let _ = child.kill().await;
+            Ok((None, cancelled))
+        };
         tokio::pin!(drain, wait);
         tokio::select! {
             result = &mut wait => {
@@ -157,7 +179,19 @@ pub async fn run_check<F: Fn(CheckEvent) + Send + Sync + 'static>(
             drained = &mut drain => { drained?; wait.await? }
         }
     };
+    publish(redactor.finish());
+    let evidence = if raw.len() == LIMIT { &raw_tail } else { &raw };
+    let summary = super::trial_check::parse_summary(&String::from_utf8_lossy(evidence));
     Ok(CheckOutcome {
+        summary,
+        excerpt: super::trial_sanitize::sanitize_plain(&String::from_utf8_lossy(&excerpt))
+            .lines()
+            .take(12)
+            .collect::<Vec<_>>()
+            .join("\n")
+            .chars()
+            .take(4096)
+            .collect(),
         passed: status.is_some_and(|s| s.success()),
         exit_code: status.and_then(|s| s.code()),
         elapsed_ms: started.elapsed().as_millis() as u64,
@@ -187,7 +221,11 @@ mod tests {
             crate::services::harness_service::run_verify_command(&req.root_path, &req.command, 5)
                 .await?;
         let check = run_check(req, |_| {}).await?;
-        assert_eq!(check.tail, original.raw_output);
+        // A PATH component may itself be the value of another variable.
+        assert_eq!(
+            check.tail,
+            crate::services::trial_sanitize::redact(&original.raw_output)
+        );
         assert_eq!(check.exit_code, original.exit_code);
         assert_eq!(check.exit_code, Some(7));
         Ok(())
