@@ -438,3 +438,21 @@ export const trialId = () =>
   typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
     ? crypto.randomUUID()
     : `rw-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+
+export function outcomeNote(r: TrialReceipt, sample: boolean) {
+  if (r.verdict_id === 'stale') {
+    const paths = r.stale_paths.map(inertLine).join(', ');
+    return `The folder changed${paths ? ' (' + paths + ')' : ''}. Accept is disabled until you run again.`;
+  }
+  if (r.verdict_id === 'refused') {
+    const reason = r.refused_reason || r.reason || r.verdict_sentence;
+    return 'Accept is disabled. ' + inertLine(reason);
+  }
+  if (sample)
+    return 'Sample: the buttons act in memory. Your disk is untouched.';
+  if (isApplied(r))
+    return 'These files are in your folder. Undo puts them back exactly as they were. Done keeps them.';
+  return r.operations.length
+    ? 'Your folder is unchanged. Accept writes the change.'
+    : 'Your folder is unchanged.';
+}

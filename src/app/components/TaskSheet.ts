@@ -54,6 +54,7 @@ import {
 } from '../state/sheet';
 import { activeRound, activeThread, projectPath } from '../state/threads';
 import {
+  outcomeNote,
   cardActions,
   changedLine,
   checkLine,
@@ -975,17 +976,14 @@ function result(h: H, m: AppModel) {
                 classLabels[r.evidence_class] +
                 '. It exited 0, which does not show that tests ran.'
             ),
-        r.verdict_id === 'refused' &&
-          !!r.refused_reason &&
-          h.p
-            .class('rw-card-sub')
-            .children('Reason: ' + inertLine(r.refused_reason)),
         pathList(h, 'Protected paths this change edits:', r.protected_edits),
-        pathList(h, 'Changed in your folder since the run:', r.stale_paths),
+
         failed &&
           !!output &&
           h.pre.class('rw-excerpt').children(excerpt(output)),
         !!setup &&
+          r.verdict_id !== 'stale' &&
+          r.verdict_id !== 'refused' &&
           h.p
             .class('rw-card-sub rw-setup')
             .children(
@@ -1018,17 +1016,7 @@ function result(h: H, m: AppModel) {
                 )
               )
           ),
-        h.p
-          .class('rw-note')
-          .children(
-            sample
-              ? 'Sample: the buttons act in memory. Your disk is untouched.'
-              : applied
-                ? 'These files are in your folder. Undo puts them back exactly as they were. Done keeps them.'
-                : r.operations.length
-                  ? 'Your folder is unchanged. Accept writes the change.'
-                  : 'Your folder is unchanged.'
-          ),
+        h.p.class('rw-note').children(outcomeNote(r, sample)),
         h.div
           .class('rw-card-actions')
           .children(

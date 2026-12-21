@@ -5,6 +5,7 @@ import type { TrialReceipt, VerdictId } from '../../types';
 import {
   appliedLocally,
   canAccept,
+  outcomeNote,
   cardActions,
   changedLine,
   checkLine,
@@ -363,4 +364,16 @@ describe('Card facts', () => {
       'npm test  · 5 tests · exit 0'
     );
   });
+});
+
+it('explains changed paths and disabled Accept for stale results and names refusals', () => {
+  for (const sample of [false, true]) {
+    const note = outcomeNote(receipt('stale'), sample);
+    expect(note).not.toContain('unchanged');
+    expect(note).toContain('src/cart.js');
+    expect(note).toContain('Accept is disabled');
+    expect(
+      outcomeNote(receipt('refused', { refused_reason: 'Unsafe link' }), sample)
+    ).toContain('Unsafe link');
+  }
 });
