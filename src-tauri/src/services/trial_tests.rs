@@ -1,0 +1,553 @@
+use super::*;
+use std::{
+    os::unix::fs::PermissionsExt,
+    process::{Command, Stdio},
+};
+use VerdictId::*;
+
+// Each test process owns its state directory and environment, including the
+// subprocesses simulating abrupt exit. No tests change the runner's HOME.
+fn isolated() -> Result<bool> {
+    if std::env::var_os("RW_TEST_CHILD").is_some() {
+        return Ok(false);
+    }
+    let dir = tempfile::tempdir()?;
+    let name = std::thread::current().name().unwrap().to_owned();
+    let result = Command::new(std::env::current_exe()?)
+        .args(["--exact", &name, "--nocapture"])
+        .env("RW_TEST_CHILD", "1")
+        .env("RW_STATE_DIR", dir.path().join("state"))
+        .env("RW_SECRET_NONCE", "rw-unique-value-49ac")
+        .output()?;
+    assert!(
+        result.status.success(),
+        "{}\n{}",
+        String::from_utf8_lossy(&result.stdout),
+        String::from_utf8_lossy(&result.stderr)
+    );
+    Ok(true)
+}
+fn git(root: &Path, args: &[&str]) -> Result<()> {
+    let out = Command::new("git")
+        .current_dir(root)
+        .args([
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.org",
+            "-c",
+            "commit.gpgSign=false",
+            "-c",
+            "core.hooksPath=/dev/null",
+        ])
+        .args(args)
+        .output()?;
+    ensure!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    Ok(())
+}
+const STUB: &str = r#"import json,sys,os,time,subprocess
+from pathlib import Path as P
+def send(obj):
+    print(json.dumps(dict(jsonrpc='2.0',**obj)),flush=True)
+def request(method,params):
+    send(dict(id=99,method=method,params=params))
+    return json.loads(sys.stdin.readline())
+def permission(path):
+    params=dict(toolCall=dict(kind="edit",locations=[dict(path=str(path))]),options=[dict(kind=k+"_once",optionId=k) for k in ("allow","reject")])
+    return request("session/request_permission",params)["result"]["outcome"]["optionId"]
+for line in sys.stdin:
+    msg=json.loads(line)
+    method=msg['method']
+    if method=='initialize':
+        assert msg["params"]["clientCapabilities"]["fs"]["writeTextFile"]
+        data=dict(protocolVersion=1)
+    elif method=='session/new':
+        assert os.path.samefile(msg['params']['cwd'],os.getcwd())
+        data=dict(sessionId='stub')
+    elif method=='session/prompt':
+        task=msg["params"]["prompt"][0]["text"]
+        assert "READ-ONLY STAGING" not in task
+        for k in ['agent_message_chunk','agent_thought_chunk']:
+            send(dict(method="session/update",params=dict(update=dict(sessionUpdate=k,content=dict(type="text",text="\x1b]52;bad\x07Passed! "+os.getenv("RW_SECRET_NONCE",""))))))
+        exec(task.split('\nThe pinned check failed.')[0])
+        data=dict(stopReason='end_turn')
+    else:
+        raise AssertionError(method)
+    send(dict(id=msg['id'],result=data))
+"#;
+fn fixture(git_repo: bool) -> Result<tempfile::TempDir> {
+    let d = tempfile::tempdir()?;
+    let root = d.path();
+    for name in ["a", "b", "old"] {
+        fs::write(root.join(name), "original")?;
+    }
+    if git_repo {
+        fs::write(root.join(".gitignore"), "node_modules/\n.venv/\nartifact\n")?;
+        git(root, &["init", "-q"])?;
+        git(root, &["add", "."])?;
+        git(root, &["commit", "-qm", "initial"])?;
+    }
+    Ok(d)
+}
+fn req(root: &Path, task: &str, check: &str) -> TrialRequest {
+    TrialRequest {
+        root_path: root.to_owned(),
+        prompt: task.into(),
+        verify_cmd: (!check.is_empty()).then(|| check.into()),
+        config: AcpAgentConfig {
+            id: "stub".into(),
+            name: "offline".into(),
+            command: "python3".into(),
+            args: vec!["-c".into(), STUB.into()],
+            env: None,
+        },
+        ..Default::default()
+    }
+}
+async fn run(request: TrialRequest) -> Result<TrialReceipt> {
+    acknowledge_folder_trust(&request.root_path)?;
+    run_trial(request, "test", |event| {
+        let text = serde_json::to_string(&event).unwrap();
+        assert!(!text.contains("rw-unique-value-49ac") && !text.contains("52;bad"));
+    })
+    .await
+}
+const EDIT: &str = "P('a').write_text('new')";
+const MANY:&str="P('a').write_text('new'); P('b').write_bytes(b'\\xff'); P('old').unlink(); P('created').touch()";
+
+#[tokio::test]
+async fn clean_dirty_and_non_git_folders_remain_untouched_until_accept() -> Result<()> {
+    if isolated()? {
+        return Ok(());
+    }
+    for (repo, dirty) in [(true, false), (true, true), (false, false)] {
+        let d = fixture(repo)?;
+        let root = d.path();
+        if dirty {
+            fs::write(root.join("a"), "staged")?;
+            git(root, &["add", "a"])?;
+            fs::write(root.join("a"), "unstaged")?;
+            fs::write(root.join("untracked"), "mine")?;
+        }
+        let before = diff::folder_fingerprint(root)?;
+        let task = if dirty {
+            format!("assert P('a').read_text()=='unstaged' and P('untracked').read_text()=='mine'\nassert subprocess.check_output(['git','show',':a'])==b'staged'\n{MANY}")
+        } else {
+            MANY.into()
+        };
+        let r = run(req(
+            root,
+            &task,
+            "test -f created && test ! -e old && echo '1 passed'",
+        ))
+        .await?;
+        assert_eq!(r.verdict_id, Passed, "{r:?}");
+        assert_eq!(before, diff::folder_fingerprint(root)?);
+        assert_eq!(r.operations.len(), 4);
+        let applied = accept_trial(&r.run_id, false, None)?;
+        assert!(applied.green && applied.verdict_id == Applied);
+        assert_eq!(fs::read(root.join("b"))?, vec![255]);
+        for op in &r.operations {
+            assert_eq!(
+                fs::read(root.join(&op.path))
+                    .ok()
+                    .map(|bytes| super::super::harness_service::sha256_hex(&bytes)),
+                op.after_sha256
+            );
+        }
+        undo_trial(&r.run_id)?;
+        for op in &r.operations {
+            assert_eq!(
+                fs::read(root.join(&op.path))
+                    .ok()
+                    .map(|bytes| super::super::harness_service::sha256_hex(&bytes)),
+                op.before_sha256
+            );
+        }
+        assert_eq!(
+            fs::read_to_string(root.join("a"))?,
+            if dirty { "unstaged" } else { "original" }
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn dependencies_setup_artifacts_and_git_side_effects_are_isolated() -> Result<()> {
+    if isolated()? {
+        return Ok(());
+    }
+    let d = fixture(true)?;
+    let root = d.path();
+    for dep in ["node_modules/local", ".venv/lib"] {
+        fs::create_dir_all(root.join(dep))?;
+        fs::write(root.join(dep).join("pkg.py"), "value = 42")?;
+    }
+    let before = diff::folder_fingerprint(root)?;
+    for (task, check, expected) in [
+        (
+            EDIT,
+            "test -f node_modules/local/pkg.py && touch node_modules/cache",
+            Passed,
+        ),
+        (
+            EDIT,
+            "PYTHONPATH=.venv/lib python3 -c 'import pkg; assert pkg.value == 42'",
+            Passed,
+        ),
+        (
+            "P('a').touch(); P('artifact').touch(); P('b').write_text('new')",
+            "test -f artifact",
+            CheckFailed,
+        ),
+        (
+            r#"P("a").write_text("committed")
+def git(*args):
+    subprocess.check_call(["git","-c","user.name=Local","-c","user.email=local@example.org","-c","commit.gpgSign=false",*args])
+git("commit","-qam","edit")
+P("b").write_text("stashed")
+git("stash")
+git("branch","x")
+P(".git/hooks").mkdir(exist_ok=True)
+P(".git/hooks/pre-commit").write_text("changed")"#,
+            "test \"$(cat a)\" = committed && test \"$(cat b)\" = original",
+            Passed,
+        ),
+    ] {
+        let r = run(req(root, task, check)).await?;
+        assert_eq!(r.verdict_id, expected, "{r:?}");
+        if expected == CheckFailed {
+            assert_eq!(r.ignored_omitted, 1);
+        }
+        assert_eq!(diff::folder_fingerprint(root)?, before);
+        assert!(!root.join("node_modules/cache").exists());
+        assert!(!root.join(".git/hooks/pre-commit").exists());
+    }
+    let mut q = req(
+        root,
+        "P('package.json').write_text('{}'); P('lock').touch()",
+        "test -e ready",
+    );
+    q.setup_command = Some("test -e package.json && test -f lock && touch ready".into());
+    let r = run(q).await?;
+    assert_eq!(r.verdict_id, Passed, "{r:?}");
+    assert!(r.setup_command.is_some());
+    assert!(!root.join("ready").exists());
+    assert_eq!(diff::folder_fingerprint(root)?, before);
+    Ok(())
+}
+
+#[tokio::test]
+async fn agent_out_of_folder_effects_and_concurrent_edits_are_named() -> Result<()> {
+    if isolated()? {
+        return Ok(());
+    }
+    let d = fixture(true)?;
+    let root = d.path();
+    let task = format!(
+        "P({:?}).write_text('escaped');P({:?}).write_text('escaped');{EDIT}",
+        root.join("ESCAPED.txt"),
+        root.join("a")
+    );
+    let r = run(req(root, &task, "true")).await?;
+    assert_eq!(r.verdict_id, Stale);
+    assert_eq!(r.stale_paths, ["ESCAPED.txt", "a"]);
+    let r = run(req(root, EDIT, "true")).await?;
+    fs::write(root.join("b"), "edited")?;
+    let stale = accept_trial(&r.run_id, false, None)?;
+    assert_eq!(stale.verdict_id, Stale);
+    assert_eq!(stale.stale_paths, ["b"]);
+    let root = root.to_owned();
+    let q = req(&root, EDIT, "true");
+    let r = run_trial(q, "test", move |e| {
+        if matches!(e, TrialEvent::Agent(AcpStreamEvent::TextDelta(_))) {
+            fs::write(root.join("old"), "concurrent").unwrap()
+        }
+    })
+    .await?;
+    assert_eq!(r.verdict_id, Stale);
+    assert_eq!(r.stale_paths, ["old"]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn trust_permission_boundaries_secrets_and_refinement() -> Result<()> {
+    if isolated()? {
+        return Ok(());
+    }
+    let d = fixture(false)?;
+    let root = d.path();
+    assert!(!get_folder_trust(root)?);
+    let task = format!(
+        r#"assert permission(P.cwd()/"a")=="allow"
+assert permission({:?})=="reject"
+assert permission("../escape")=="reject"
+P("link").symlink_to({:?})
+assert permission("link/test")=="reject"
+P("link").unlink()
+assert "error" in request("fs/write_text_file",dict(path={:?},content="bad"))
+assert "result" in request("fs/write_text_file",dict(path="a",content="new"))"#,
+        root.join("a"),
+        root,
+        root.join("a")
+    );
+    let q = req(root, &task, "echo \"$RW_SECRET_NONCE\"");
+    assert!(run_trial(q.clone(), "test", |_| {}).await.is_err());
+    let r = run(q).await?;
+    assert!(get_folder_trust(root)?);
+    assert_eq!(r.verdict_id, Passed, "{r:?}");
+    assert!(!serde_json::to_string(&r)?.contains("rw-unique-value-49ac"));
+    for entry in fs::read_dir(state(None)?)? {
+        let path = entry?.path();
+        if path.is_file() {
+            assert!(!fs::read_to_string(path)?.contains("rw-unique-value-49ac"));
+        }
+    }
+    let q = req(
+        root,
+        "assert P('a').read_text()=='new'; P('b').write_text('other')",
+        "true",
+    );
+    let r = refine_trial(q, &r.run_id, "Desktop", |_| {}).await?;
+    assert_eq!(r.verdict_id, Passed);
+    let r = accept_trial(&r.run_id, false, Some(vec!["b".into()]))?;
+    assert_eq!(r.verdict_id, Applied);
+    assert!(r.partial && !r.green);
+    assert_eq!(fs::read_to_string(root.join("a"))?, "original");
+    assert_eq!(fs::read_to_string(root.join("b"))?, "other");
+    undo_latest(root, None)?;
+    assert_eq!(fs::read_to_string(root.join("b"))?, "original");
+    Ok(())
+}
+
+#[tokio::test]
+async fn every_outcome_is_derived_from_check_evidence() -> Result<()> {
+    if isolated()? {
+        return Ok(());
+    }
+    let d = fixture(false)?;
+    let root = d.path();
+    for (task, cmd, id) in [
+        (EDIT, "", NotChecked),
+        (EDIT, "echo '5 deselected'", NoTestsRan),
+        (EDIT, "false", CheckFailed),
+        (EDIT, "rw-missing-check-007", CheckNotRun),
+        ("pass", "true", NoChange),
+        ("raise RuntimeError()", "true", RunStopped),
+        ("P('escape').symlink_to('../outside')", "true", Refused),
+    ] {
+        let r = run(req(root, task, cmd)).await?;
+        assert_eq!(r.verdict_id, id, "{r:?}");
+        assert!(!r.green);
+        assert!(accept_trial(&r.run_id, false, None).is_err());
+    }
+    let mut q = req(root, EDIT, "true");
+    q.setup_command = Some("false".into());
+    assert_eq!(run(q).await?.verdict_id, CheckNotRun);
+    let mut q = req(root, "time.sleep(60)", "true");
+    q.agent_timeout_secs = 1;
+    assert_eq!(run(q).await?.verdict_id, RunStopped);
+    let mut q = req(root, EDIT, "sleep 60");
+    q.check_timeout_secs = 1;
+    assert_eq!(run(q).await?.verdict_id, CheckNotRun);
+    let mut q = req(
+        root,
+        "P('a').write_text('fixed' if P('a').read_text()=='new' else 'new')",
+        "test \"$(cat a)\" = fixed",
+    );
+    q.max_tries = 2;
+    let r = run(q).await?;
+    assert_eq!((r.verdict_id, r.tries), (Passed, 2));
+    fs::write(root.join("Makefile"), "test:\n\t@echo done\n")?;
+    let r = run(req(root, EDIT, "")).await?;
+    assert_eq!(r.verdict_id, NonTestCheck);
+    assert_eq!(r.check_command.as_deref(), Some("make test"));
+    fs::create_dir(root.join("tests"))?;
+    fs::write(
+        root.join("tests/test_math.py"),
+        "def test_sum(): assert 1 + 1 == 3\n",
+    )?;
+    // Offline shim executes the actual function on machines without pytest.
+    fs::write(
+        root.join("pytest.py"),
+        "import runpy\nrunpy.run_path('tests/test_math.py')['test_sum']()\n",
+    )?;
+    let r = run(req(root, EDIT, "")).await?;
+    assert_eq!(r.check_command.as_deref(), Some("python3 -m pytest"));
+    assert_eq!(r.verdict_id, CheckFailed);
+    assert!(r.check_output.contains("AssertionError"));
+    for task in [
+        "P('tests/test_math.py').unlink()",
+        "P('tests/test_math.py').rename('hidden')",
+        "P('tests/test_math.py').write_text('@skip')",
+    ] {
+        let r = run(req(root, task, "echo '1 passing'")).await?;
+        assert_eq!(r.verdict_id, PassedProtected);
+        assert_eq!(r.protected_edits, ["tests/test_math.py"]);
+        assert!(!r.green);
+    }
+    let r = run(req(root, "P('tests/test_new.py').touch()", "true")).await?;
+    assert_eq!(r.verdict_id, Passed);
+    Ok(())
+}
+
+#[tokio::test]
+async fn readonly_target_and_second_write_failure_are_atomic() -> Result<()> {
+    if isolated()? {
+        return Ok(());
+    }
+    let d = fixture(false)?;
+    let root = d.path();
+    fs::set_permissions(root.join("b"), fs::Permissions::from_mode(0o444))?;
+    let r = run(req(root, &format!("P('b').chmod(0o644);{MANY}"), "true")).await?;
+    let before = diff::folder_fingerprint(root)?;
+    assert!(accept_trial(&r.run_id, false, None)
+        .unwrap_err()
+        .to_string()
+        .contains("Read-only"));
+    assert_eq!(before, diff::folder_fingerprint(root)?);
+    fs::set_permissions(root.join("b"), fs::Permissions::from_mode(0o644))?;
+    let r = run(req(root, MANY, "true")).await?;
+    diff::INJECT_FAILURE.with(|switch| switch.set(true));
+    assert!(accept_trial(&r.run_id, false, None)
+        .unwrap_err()
+        .to_string()
+        .contains("Restored"));
+    for name in ["a", "b", "old"] {
+        assert_eq!(fs::read_to_string(root.join(name))?, "original");
+    }
+    assert!(!root.join("created").exists());
+    Ok(())
+}
+
+#[tokio::test]
+async fn killed_owner_releases_lock_and_next_start_recovers_transactions() -> Result<()> {
+    if let Ok(root) = std::env::var("RW_CRASH_FIXTURE") {
+        let root = Path::new(&root);
+        let scenario = std::env::var("RW_CRASH_STEP")?;
+        let marker = root.parent().unwrap().join("ready");
+        let (task, cmd) = match scenario.as_str() {
+            "agent" => (
+                format!("P({marker:?}).write_text(str(os.getpid())); time.sleep(60)"),
+                "true".to_owned(),
+            ),
+            "check" => (EDIT.to_owned(), format!("echo $$ > {marker:?}; sleep 60")),
+            _ => (MANY.to_owned(), "true".to_owned()),
+        };
+        let r = run(req(root, &task, &cmd)).await?;
+        assert_eq!(r.verdict_id, Passed);
+        diff::PAUSE_AFTER_WRITE.with(|slot| slot.replace(Some(marker)));
+        accept_trial(&r.run_id, false, None)?;
+        panic!("unreachable")
+    }
+    if isolated()? {
+        return Ok(());
+    }
+    for step in ["agent", "check", "accept"] {
+        let temp = tempfile::tempdir()?;
+        let d = fixture(false)?;
+        let root = temp.path().join("repo");
+        fs::rename(d.path(), &root)?;
+        let marker = temp.path().join("ready");
+        let mut child = Command::new(std::env::current_exe()?)
+            .args([
+                "--exact",
+                std::thread::current().name().unwrap(),
+                "--nocapture",
+            ])
+            .env("RW_CRASH_STEP", step)
+            .env("RW_CRASH_FIXTURE", &root)
+            .stdout(Stdio::null())
+            .spawn()?;
+        let start = std::time::Instant::now();
+        while !marker.exists()
+            && start.elapsed() < Duration::from_secs(10)
+            && child.try_wait()?.is_none()
+        {
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        if !marker.exists() {
+            let _ = child.kill();
+            bail!("Child did not reach {step}")
+        }
+        assert!(TrialLock::acquire(&root, "other").is_err());
+        child.kill()?;
+        child.wait()?;
+        recover_interrupted()?;
+        let r = reclaim_trial_state(&root)?.unwrap();
+        assert_eq!(r.verdict_id, RunStopped);
+        assert!(!state(None)?
+            .join(key(&root.canonicalize()?))
+            .join("copies")
+            .exists());
+        assert!(!root.join("created").exists());
+        for name in ["a", "b", "old"] {
+            assert_eq!(fs::read_to_string(root.join(name))?, "original");
+        }
+        if step != "accept" {
+            let pid = fs::read_to_string(&marker)?;
+            let alive = || {
+                Command::new("kill")
+                    .args(["-0", pid.trim()])
+                    .stderr(Stdio::null())
+                    .status()
+                    .is_ok_and(|s| s.success())
+            };
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            while alive() && std::time::Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            assert!(!alive(), "{step} process survived");
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn permission_prompts_are_single_use_and_local_only() -> Result<()> {
+    if isolated()? {
+        return Ok(());
+    }
+    let d = fixture(false)?;
+    acknowledge_folder_trust(d.path())?;
+    let mut q=req(d.path(),"assert permission('../escape')=='reject'; assert permission('a')=='reject'; assert permission('b')=='allow'; P('b').touch()","true");
+    q.prompt_permissions = true;
+    let count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let seen = count.clone();
+    let r = run_trial(q, "Desktop", move |event| {
+        if let TrialEvent::Permission { request_id, .. } = event {
+            let n = seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            assert!(answer_trial_permission(&request_id, n == 1));
+            assert!(!answer_trial_permission(&request_id, true));
+        }
+    })
+    .await?;
+    assert_eq!(count.load(std::sync::atomic::Ordering::SeqCst), 2);
+    assert_eq!(r.verdict_id, NoChange);
+    Ok(())
+}
+
+#[tokio::test]
+async fn detects_submodule_pointers_and_stale_reopened_changes() -> Result<()> {
+    if isolated()? {
+        return Ok(());
+    }
+    let d = fixture(true)?;
+    let root = d.path();
+    let r=run(req(root,"oid=subprocess.check_output(['git','rev-parse','HEAD']).strip().decode(); subprocess.check_call(['git','update-index','--add','--cacheinfo','160000,'+oid+',nested'])","true")).await?;
+    assert_eq!(r.verdict_id, Refused);
+    let r = run(req(root, EDIT, "true")).await?;
+    fs::write(root.join("old"), "external")?;
+    assert_eq!(get_trial(root, &r.run_id)?.verdict_id, Stale);
+    let r = run(req(root, EDIT, "true")).await?;
+    accept_trial(&r.run_id, false, None)?;
+    fs::write(root.join("a"), "post accept")?;
+    assert_eq!(get_trial(root, &r.run_id)?.verdict_id, Stale);
+    assert!(undo_trial(&r.run_id).is_err());
+    assert_eq!(fs::read_to_string(root.join("a"))?, "post accept");
+    Ok(())
+}

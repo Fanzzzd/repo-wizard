@@ -23,6 +23,9 @@ pub fn run() {
         cwd: String,
     }
 
+    if services::trial_engine::recover_interrupted().is_err() {
+        eprintln!("An interrupted trial needs recovery. Reopen the affected folder for details.");
+    }
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, argv, cwd| {
             app.emit("single-instance", SingleInstancePayload { args: argv, cwd })
@@ -103,7 +106,19 @@ pub fn run() {
             commands::probe_acp_agent,
             commands::run_acp_prompt,
             commands::detect_verify_command,
-            commands::run_harness_loop,
+            commands::detect_trial_check,
+            commands::get_folder_trust,
+            commands::acknowledge_folder_trust,
+            commands::trial_trust_notice,
+            commands::run_trial,
+            commands::refine_trial,
+            commands::cancel_trial,
+            commands::answer_trial_permission,
+            commands::accept_trial,
+            commands::undo_trial,
+            commands::reclaim_trial_state,
+            commands::get_trial,
+            commands::trial_files,
             commands::cancel_acp_run,
             commands::analyze_repo_archaeology
         ])
@@ -111,6 +126,7 @@ pub fn run() {
         .expect("error while building tauri application")
         .run(|_, event| {
             if matches!(event, tauri::RunEvent::Exit) {
+                services::trial_engine::stop_all_trials();
                 services::pty_service::kill_all_pty();
             }
         });

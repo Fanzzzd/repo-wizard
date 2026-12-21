@@ -1,4 +1,4 @@
-//! Headless entry point for the shared staged harness and its offline/live evaluations.
+//! Product trials and the separate benchmark broker.
 #[path = "../tui/mod.rs"]
 mod tui;
 
@@ -15,6 +15,10 @@ use repo_wizard::{
             TERMINAL_SYSTEM_PROMPT,
         },
         review_service::process_markdown_changes,
+        trial_check::VerdictId,
+        trial_engine::{self, TrialEvent, TrialRequest},
+        trial_lock::TrialLock,
+        trial_sanitize::sanitize_filename,
     },
     types::*,
 };
@@ -34,8 +38,27 @@ Pack repository context for a prompt and print pretty JSON to stdout.
 Pass '-' to read the prompt from stdin, or '-- <prompt>' for prompts starting with '-'.";
 
 const RUN_HELP: &str = "Usage: rw run (<prompt> | - | -- <prompt> | --prompt-file PATH|-) [--repo DIR]
+              [--agent NAME|PATH] [--model ID] [--trust] [--json]
+              [--setup CMD] [--verify CMD | --no-verify] [--max-tries N]
+              [--agent-timeout S] [--check-timeout S] [--apply | --apply-anyway]
+
+  Runs in private copies. Review only by default. Import limit 10 MiB per file.
+  --trust records trust for this folder. A trial copy is not a sandbox.
+  Agent, setup and check commands run with your OS permissions and may affect
+  things outside this folder. Undo cannot reverse those effects.
+  --setup runs before each check. Defaults to one attempt, 900 seconds for
+  the agent and 600 seconds per setup or check. --json prints the receipt.
+  --apply writes only a passed result. --apply-anyway also permits non-green
+  changes. Undo with rw undo [--repo DIR] [--trial ID].
+
+Trial exit codes
+  0 passed   2 usage error   10 check failed   11 change produced without green
+  12 no change   13 stale or refused   14 lock or trust refused
+  15 run stopped   130 SIGINT
+
+Responses broker benchmark modes for trusted containers only
+              --responses-url http://HOST:PORT/PATH --model ID
               [--verify CMD | --no-verify] [--dry-run] [--max-turns 2]
-              [--agent opencode | --responses-url http://HOST:PORT/PATH] [--model ID]
               [--reasoning-effort LEVEL] [--result-json PATH] [--budget 12000]
               [--mode auto|naive] [--max-full N] [--max-skeleton N] [--editable-root DIR] [--keep-failed]
               [--hybrid [--max-turns 12] [--max-tool-calls 24]] [--terminal-mode] [--dump-prompts DIR]
@@ -46,6 +69,8 @@ const RUN_HELP: &str = "Usage: rw run (<prompt> | - | -- <prompt> | --prompt-fil
                    edits are kept unless --dry-run.
   --dump-prompts   Write the frozen prompts and tool schemas (exits when no prompt is given).
   Direct HTTP broker requests use OPENAI_API_KEY when set.";
+
+const UNDO_HELP:&str="Usage: rw undo [--repo DIR] [--trial ID]\nRestore the most recent applied trial or the specified trial.";
 
 const DOCTOR_HELP: &str = "Usage: rw doctor [--json] [--repo DIR]
 
@@ -77,6 +102,7 @@ Commands:
   tui     rw tui [--repo DIR] [--demo] [...]   One terminal, one session
   pack    rw pack (<prompt> | - | -- <prompt>) [--repo DIR] [--budget 12000] [--mode auto|naive]
   run     rw run (<prompt> | - | -- <prompt> | --prompt-file PATH|-) [--repo DIR] [...]
+  undo    rw undo [--repo DIR] [--trial ID]
   doctor  rw doctor [--json] [--repo DIR]
   bench   rw bench <micro|e2e> [...]
 
@@ -88,7 +114,26 @@ Run 'rw <command> --help' for full command options.
 With no command in an interactive terminal, rw opens rw tui in this folder.";
 
 const PACK_ALLOWED: &[&str] = &["--repo", "--budget", "--mode"];
+const TRIAL_ONLY: &[&str] = &[
+    "--setup",
+    "--max-tries",
+    "--agent-timeout",
+    "--check-timeout",
+    "--trust",
+    "--apply",
+    "--apply-anyway",
+    "--json",
+    "--agent",
+];
 const RUN_ALLOWED: &[&str] = &[
+    "--setup",
+    "--max-tries",
+    "--agent-timeout",
+    "--check-timeout",
+    "--trust",
+    "--apply",
+    "--apply-anyway",
+    "--json",
     "--repo",
     "--verify",
     "--no-verify",
@@ -112,6 +157,10 @@ const RUN_ALLOWED: &[&str] = &[
     "--dump-prompts",
 ];
 const RUN_BOOL_FLAGS: &[&str] = &[
+    "--trust",
+    "--apply",
+    "--apply-anyway",
+    "--json",
     "--dry-run",
     "--no-verify",
     "--hybrid",
@@ -165,6 +214,7 @@ enum CliCommand {
         json: bool,
         repo: Option<String>,
     },
+    Undo(Options),
     BenchMicro(Options),
     BenchE2e(Options),
 }
@@ -587,6 +637,7 @@ fn parse_cli(args: impl IntoIterator<Item = String>) -> Result<CliCommand> {
             Some("tui") => Ok(CliCommand::Print(tui::HELP.to_owned())),
             Some("pack") => Ok(CliCommand::Print(PACK_HELP.to_string())),
             Some("run") => Ok(CliCommand::Print(RUN_HELP.to_string())),
+            Some("undo") => Ok(CliCommand::Print(UNDO_HELP.into())),
             Some("doctor") => Ok(CliCommand::Print(DOCTOR_HELP.to_string())),
             Some("bench") => match args.next().as_deref() {
                 None => Ok(CliCommand::Print(BENCH_HELP.to_string())),
@@ -601,10 +652,17 @@ fn parse_cli(args: impl IntoIterator<Item = String>) -> Result<CliCommand> {
             ParseOutcome::Help => Ok(CliCommand::Print(PACK_HELP.to_string())),
             ParseOutcome::Parsed { positional, opts } => Ok(CliCommand::Pack { positional, opts }),
         },
+        Some("undo") => {
+            match parse_args_with_help(args, &["--repo", "--trial"], &[], false, UNDO_HELP)? {
+                ParseOutcome::Help => Ok(CliCommand::Print(UNDO_HELP.into())),
+                ParseOutcome::Parsed { opts, .. } => Ok(CliCommand::Undo(opts)),
+            }
+        }
         Some("run") => {
             match parse_args_with_help(args, RUN_ALLOWED, RUN_BOOL_FLAGS, true, RUN_HELP)? {
                 ParseOutcome::Help => Ok(CliCommand::Print(RUN_HELP.to_string())),
                 ParseOutcome::Parsed { positional, opts } => {
+                    validate_run(&opts, positional.is_some())?;
                     Ok(CliCommand::Run { positional, opts })
                 }
             }
@@ -716,8 +774,22 @@ async fn run_doctor(json_output: bool, repo: Option<&str>) -> Result<String> {
     }
 }
 
+#[cfg(test)]
 async fn dispatch_cli(args: impl IntoIterator<Item = String>) -> Result<Option<String>> {
-    match parse_cli(args)? {
+    dispatch(parse_cli(args)?).await
+}
+async fn dispatch(command: CliCommand) -> Result<Option<String>> {
+    match command {
+        CliCommand::Undo(opts) => {
+            let receipt = match (opts.get("--repo"), opts.get("--trial")) {
+                (None, Some(id)) => trial_engine::undo_trial(id)?,
+                (_, id) => trial_engine::undo_latest(&opts.root()?, id)?,
+            };
+            Ok(Some(format!(
+                "Restored the original files for {}.",
+                receipt.run_id
+            )))
+        }
         CliCommand::Print(text) => Ok(Some(text)),
         CliCommand::Doctor { json, repo } => Ok(Some(run_doctor(json, repo.as_deref()).await?)),
         CliCommand::Pack { positional, opts } => {
@@ -739,6 +811,10 @@ async fn dispatch_cli(args: impl IntoIterator<Item = String>) -> Result<Option<S
                     return Ok(None);
                 }
             }
+            ensure!(
+                opts.get("--responses-url").is_some(),
+                "Trial requires the trial runner."
+            );
             let markdown = execute_run(&opts, positional).await?;
             Ok(Some(markdown))
         }
@@ -753,6 +829,193 @@ async fn dispatch_cli(args: impl IntoIterator<Item = String>) -> Result<Option<S
     }
 }
 
+fn validate_run(opts: &Options, has_positional: bool) -> Result<()> {
+    let has = |s| opts.get(s).is_some();
+    let broker = has("--responses-url");
+    if has("--dump-prompts") && !has_positional && !has("--prompt-file") {
+        ensure!(
+            (broker && !TRIAL_ONLY.iter().any(|k| has(k))) || opts.0.len() == 1,
+            "Standalone --dump-prompts takes no other options."
+        );
+        return Ok(());
+    }
+    ensure!(
+        has_positional != has("--prompt-file"),
+        "Supply exactly one prompt."
+    );
+    ensure!(
+        !has("--verify") || !has("--no-verify"),
+        "Choose --verify or --no-verify."
+    );
+    for key in opts.0.keys() {
+        let key = key.as_str();
+        let common = matches!(
+            key,
+            "--repo" | "--model" | "--verify" | "--no-verify" | "--prompt-file"
+        );
+        ensure!(
+            common || TRIAL_ONLY.contains(&key) != broker,
+            "{key} does not apply to the selected engine."
+        );
+    }
+    if broker {
+        ensure!(has("--model"), "--responses-url requires --model");
+        ensure!(
+            !has("--max-tool-calls") || has("--hybrid") || has("--terminal-mode"),
+            "--max-tool-calls requires --hybrid"
+        );
+    } else {
+        ensure!(
+            !has("--no-verify")
+                || !(has("--setup") || has("--check-timeout") || has("--max-tries")),
+            "Check options require verification."
+        );
+        ensure!(
+            !has("--apply") || !has("--apply-anyway"),
+            "Choose one apply option."
+        );
+        for key in ["--agent-timeout", "--check-timeout", "--max-tries"] {
+            ensure!(opts.number(key, 1)? > 0, "{key} must be positive.");
+        }
+        for key in ["--setup", "--verify"] {
+            ensure!(
+                opts.get(key).is_none_or(|s| !s.trim().is_empty()),
+                "Empty {key}."
+            );
+        }
+    }
+    Ok(())
+}
+fn exit_for(id: VerdictId) -> u8 {
+    use VerdictId::*;
+    match id {
+        Passed => 0,
+        CheckFailed => 10,
+        NoChange => 12,
+        Stale | Refused => 13,
+        RunStopped => 15,
+        PassedProtected | NoTestsRan | NonTestCheck | NotChecked | CheckNotRun | Applied => 11,
+    }
+}
+async fn route(args: impl IntoIterator<Item = String>) -> Result<(u8, Option<String>)> {
+    let cmd = parse_cli(args)?;
+    match cmd {
+        CliCommand::Run { positional, opts }
+            if opts.get("--responses-url").is_none() && opts.get("--dump-prompts").is_none() =>
+        {
+            run_product(opts, positional).await
+        }
+        other => Ok((0, dispatch(other).await?)),
+    }
+}
+fn diagnostic(code: u8, err: impl std::fmt::Display) -> (u8, Option<String>) {
+    eprintln!("{}", sanitize_filename(&err.to_string()));
+    (code, None)
+}
+async fn run_product(opts: Options, positional: Option<String>) -> Result<(u8, Option<String>)> {
+    let root = opts.root()?;
+    let prompt = task_prompt(positional, opts.get("--prompt-file"))?;
+    let has = |s| opts.get(s).is_some();
+    let lock = match TrialLock::acquire(&root, "rw run") {
+        Ok(l) => l,
+        Err(e) => return Ok(diagnostic(14, e)),
+    };
+    if has("--trust") {
+        eprintln!("{}", trial_engine::TRUST_NOTICE);
+        if let Err(e) = trial_engine::acknowledge_folder_trust(&root) {
+            return Ok(diagnostic(14, e));
+        }
+    } else {
+        match trial_engine::get_folder_trust(&root) {
+            Ok(true) => (),
+            Ok(false) => {
+                return Ok(diagnostic(
+                    14,
+                    format!(
+                        "{} Pass --trust to acknowledge.",
+                        trial_engine::TRUST_NOTICE
+                    ),
+                ))
+            }
+            Err(e) => return Ok(diagnostic(14, e)),
+        }
+    }
+    let agent = opts.get("--agent").unwrap_or("opencode");
+    let config = agent_config(agent).unwrap_or_else(|_| AcpAgentConfig {
+        id: agent.into(),
+        name: agent.into(),
+        command: agent.into(),
+        ..Default::default()
+    });
+    let req = TrialRequest {
+        root_path: root,
+        prompt,
+        config,
+        model_id: opts.get("--model").map(str::to_owned),
+        verify_cmd: opts.get("--verify").map(str::to_owned),
+        setup_command: opts.get("--setup").map(str::to_owned),
+        auto_verify: !has("--no-verify"),
+        max_tries: opts.number("--max-tries", 1)?,
+        agent_timeout_secs: opts.number("--agent-timeout", 900)? as u64,
+        check_timeout_secs: opts.number("--check-timeout", 600)? as u64,
+        ..Default::default()
+    };
+    let id = req.run_id.clone();
+    if let Some(cmd) = &req.setup_command {
+        eprintln!("Setup  {}", sanitize_filename(cmd));
+    }
+    let run = trial_engine::run_locked(
+        req,
+        &lock,
+        None,
+        std::sync::Arc::new(|event| {
+            if let TrialEvent::Pinned(check) = event {
+                eprintln!(
+                    "Check  {}",
+                    sanitize_filename(check.command.as_deref().unwrap_or("off"))
+                );
+            }
+        }),
+    );
+    tokio::pin!(run);
+    let mut interrupted = false;
+    let result = tokio::select! {
+        biased;
+        result=&mut run=>result,
+        _=tokio::signal::ctrl_c()=>{interrupted=true;trial_engine::cancel_trial(&id);run.await}
+    };
+    let mut receipt = match result {
+        Ok(r) => r,
+        Err(e) => return Ok(diagnostic(if interrupted { 130 } else { 15 }, e)),
+    };
+    let mut code = exit_for(receipt.verdict_id);
+    if interrupted {
+        code = 130
+    } else if receipt.can_accept() && ((has("--apply") && receipt.green) || has("--apply-anyway")) {
+        match trial_engine::accept_locked(&lock, &id, has("--apply-anyway"), None) {
+            Ok(r) => {
+                if r.verdict_id == VerdictId::Stale {
+                    code = 13
+                }
+                receipt = r;
+            }
+            Err(e) => {
+                diagnostic(13, e);
+                code = 13;
+            }
+        }
+    }
+    let text = if has("--json") {
+        serde_json::to_string(&receipt)?
+    } else {
+        if receipt.verdict_id == VerdictId::CheckFailed {
+            eprintln!("{}", receipt.check_output);
+        }
+        format!("{}\nTrial {}", receipt.verdict_sentence, id)
+    };
+    Ok((code, Some(text)))
+}
+
 fn opens_tui(first: Option<&str>, tty: bool) -> bool {
     first.is_none() && tty
 }
@@ -763,6 +1026,12 @@ async fn main() -> Result<std::process::ExitCode> {
     let mut args = env::args().skip(1).peekable();
     let tty = io::stdin().is_terminal() && io::stdout().is_terminal();
     let first = args.peek().map(String::as_str);
+    if tty
+        && (first.is_none() || first == Some("tui"))
+        && !env::args().any(|a| matches!(a.as_str(), "--help" | "-h" | "--version" | "-V"))
+    {
+        trial_engine::recover_interrupted()?;
+    }
     if opens_tui(first, tty) {
         return tui::entry(std::iter::empty()).await;
     }
@@ -770,8 +1039,21 @@ async fn main() -> Result<std::process::ExitCode> {
         Some("tui") => return tui::entry(args.skip(1)).await,
         Some("__sample-agent") => tui::demo::serve(&args.skip(1).collect::<Vec<_>>())?,
         _ => {
-            if let Some(output) = dispatch_cli(args).await? {
-                println!("{output}");
+            let outcome = route(args).await;
+            match outcome {
+                Ok((code, output)) => {
+                    if let Some(output) = output {
+                        println!("{output}");
+                    }
+                    return Ok(code.into());
+                }
+                Err(e) => {
+                    eprintln!(
+                        "{}",
+                        repo_wizard::services::trial_sanitize::sanitize_plain(&e.to_string())
+                    );
+                    return Ok(2.into());
+                }
             }
         }
     }
@@ -1866,6 +2148,372 @@ for raw in sys.stdin:
             sanitize_doctor_command(r"C:\Users\alice\bin\codex-acp.exe"),
             "codex-acp.exe"
         );
+        Ok(())
+    }
+}
+
+#[cfg(all(test, unix))]
+mod trial_cli_tests {
+    use super::*;
+    use std::{
+        os::unix::fs::PermissionsExt,
+        process::{Command, Stdio},
+        time::Duration,
+    };
+    #[test]
+    fn rejects_flags_from_other_engines_and_invalid_limits() {
+        for invalid in [
+            "--hybrid",
+            "--terminal-mode",
+            "--budget 20",
+            "--max-full 3",
+            "--max-skeleton 2",
+            "--mode auto",
+            "--editable-root lib",
+            "--keep-failed",
+            "--dry-run",
+            "--max-turns 1",
+            "--reasoning-effort low",
+            "--max-tool-calls 1",
+            "--result-json tmp",
+            "--dump-prompts tmp",
+            "--trust --trust",
+            "--no-verify --setup true",
+            "--verify true --no-verify",
+            "--max-tries 0",
+            "--check-timeout 0",
+            "--agent-timeout -1",
+            "--apply --apply-anyway",
+        ] {
+            let args = ["run", "task"]
+                .into_iter()
+                .chain(invalid.split_whitespace());
+            assert!(parse_cli(args.map(str::to_owned)).is_err(), "{invalid}");
+        }
+        for flag in TRIAL_ONLY {
+            let mut args = vec![
+                "run",
+                "task",
+                "--responses-url",
+                "http://localhost",
+                "--model",
+                "test",
+                flag,
+            ];
+            if !RUN_BOOL_FLAGS.contains(flag) {
+                args.push("1")
+            }
+            assert!(
+                parse_cli(args.into_iter().map(str::to_owned)).is_err(),
+                "{flag}"
+            );
+        }
+        for code in [0, 2, 10, 11, 12, 13, 14, 15, 130] {
+            assert!(RUN_HELP.split_whitespace().any(|s| s == code.to_string()));
+        }
+    }
+
+    #[test]
+    fn routes_receipts_apply_undo_and_signals_with_documented_status() -> Result<()> {
+        if let Ok(args) = env::var("RW_TEST_CLI_ARGS") {
+            let args: Vec<String> = serde_json::from_str(&args)?;
+            let result = tokio::runtime::Runtime::new()?.block_on(route(args));
+            let (code, text) = match result {
+                Ok(out) => out,
+                Err(err) => {
+                    eprintln!("{err}");
+                    (2, None)
+                }
+            };
+            if let Some(output) = text {
+                println!("{output}");
+            }
+            std::process::exit(code.into());
+        }
+        let d = tempfile::tempdir()?;
+        let root = d.path().join("fixture");
+        fs::create_dir(&root)?;
+        let agent = d.path().join("offline-agent");
+        fs::write(
+            &agent,
+            r#"#!/usr/bin/env python3
+import json,sys,os,time,pathlib
+for line in sys.stdin:
+    req=json.loads(line)
+    if req['method']=='session/prompt':
+        mode=req['params']['prompt'][0]['text']
+        if mode=='error': sys.exit(1)
+        if mode=='escape': pathlib.Path('unsafe').symlink_to('../outside')
+        if mode=='edit': pathlib.Path('file').write_text('ok')
+        if mode=='wait':
+            pathlib.Path(os.environ['RW_TEST_MARKER']).touch()
+            time.sleep(60)
+    print(json.dumps(dict(jsonrpc="2.0",id=req["id"],result=dict(protocolVersion=1,sessionId="fixture",stopReason="end_turn"))),flush=True)
+"#,
+        )?;
+        fs::set_permissions(&agent, fs::Permissions::from_mode(0o755))?;
+        let marker = d.path().join("started");
+        let exe = env::current_exe()?;
+        let test_name = std::thread::current().name().unwrap().to_owned();
+        let command = |op: &str, args: &[&str]| {
+            let mut argv = vec![op, "--repo", root.to_str().unwrap()];
+            if op == "run" {
+                argv.extend(["--agent", agent.to_str().unwrap(), "--json"])
+            }
+            argv.extend_from_slice(args);
+            let mut cmd = Command::new(&exe);
+            cmd.args(["--exact", &test_name, "--nocapture"])
+                .env("RW_TEST_CLI_ARGS", serde_json::to_string(&argv).unwrap())
+                .env("RW_STATE_DIR", d.path().join("state"))
+                .env("RW_TEST_MARKER", &marker)
+                .env("RW_SECRET_NONCE", "secret-probe-8142")
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped());
+            cmd
+        };
+        let cases: &[(&[&str], i32, &str)] = &[
+            (&["--unknown", "edit"], 2, ""),
+            (&["wait"], 14, ""),
+            (&["edit", "--trust", "--verify", "true"], 0, "passed"),
+            (
+                &["edit", "--verify", "false", "--apply"],
+                10,
+                "check_failed",
+            ),
+            (
+                &["edit", "--verify", "echo '0 passing'"],
+                11,
+                "no_tests_ran",
+            ),
+            (&["edit", "--no-verify"], 11, "not_checked"),
+            (
+                &["edit", "--verify", "command-not-found-001"],
+                11,
+                "check_not_run",
+            ),
+            (&["nothing"], 12, "no_change"),
+            (&["escape"], 13, "refused"),
+            (&["error"], 15, "run_stopped"),
+        ];
+        for &(args, code, id) in cases {
+            let out = command("run", args).output()?;
+            let text = String::from_utf8(out.stdout)?;
+            assert_eq!(
+                out.status.code(),
+                Some(code),
+                "{args:?} {text} {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            assert!(!text.contains("secret-probe-8142"));
+            if !id.is_empty() {
+                let receipt: Value = serde_json::from_str(text.lines().last().unwrap())?;
+                assert_eq!(receipt["verdict_id"], id);
+                assert_eq!(receipt["schema"], "rw.trial.receipt/1");
+                assert_eq!(receipt["green"], code == 0);
+            }
+            assert!(!root.join("file").exists() && !marker.exists());
+        }
+        for (flag, cmd, code) in [("--apply", "true", 0), ("--apply-anyway", "false", 10)] {
+            let out = command("run", &["edit", flag, "--verify", cmd]).output()?;
+            assert_eq!(out.status.code(), Some(code));
+            assert_eq!(fs::read_to_string(root.join("file"))?, "ok");
+            assert!(command("undo", &[]).status()?.success());
+            assert!(!root.join("file").exists());
+        }
+        let mut proc = command("run", &["wait"]).spawn()?;
+        let start = Instant::now();
+        while !marker.exists() && start.elapsed() < Duration::from_secs(10) {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        if !marker.exists() {
+            let _ = proc.kill();
+            bail!("Agent never started")
+        }
+        let out = command("run", &["edit"]).output()?;
+        assert_eq!(out.status.code(), Some(14));
+        assert!(String::from_utf8_lossy(&out.stderr).contains("rw run, pid"));
+        assert!(Command::new("kill")
+            .args(["-INT", &proc.id().to_string()])
+            .status()?
+            .success());
+        let result = proc.wait_with_output()?;
+        assert_eq!(result.status.code(), Some(130));
+        assert!(String::from_utf8_lossy(&result.stdout).contains("run_stopped"));
+        Ok(())
+    }
+}
+
+#[cfg(all(test, unix))]
+mod trial_runner_tests {
+    use super::*;
+    use std::{os::unix::fs::PermissionsExt, process::Command};
+    #[tokio::test]
+    async fn detected_runners_and_colored_summaries_reach_cli_receipts() -> Result<()> {
+        if env::var_os("RW_TEST_RUNNERS").is_none() {
+            let parent = tempfile::tempdir()?;
+            let path = parent.path();
+            let python = Command::new("python3")
+                .args(["-c", "import sys;print(sys.executable)"])
+                .output()?;
+            let agent = path.join("stub");
+            let script = r#"import sys,json,pathlib
+for line in sys.stdin:
+    req=json.loads(line)
+    if req['method']=='session/prompt':
+        pathlib.Path(req['params']['prompt'][0]['text']).write_text('edit')
+    print(json.dumps(dict(jsonrpc='2.0',id=req['id'],result=dict(protocolVersion=1,sessionId='test',stopReason='end_turn'))),flush=True)
+"#;
+            fs::write(
+                &agent,
+                format!("#!{}\n{script}", String::from_utf8(python.stdout)?.trim()),
+            )?;
+            fs::set_permissions(&agent, fs::Permissions::from_mode(0o755))?;
+            // Local stand-ins keep toolchain discovery offline and deterministic.
+            for name in [
+                "cargo", "npm", "pnpm", "yarn", "bun", "npx", "go", "mvn", "make", "python3", "uv",
+            ] {
+                let file = path.join(name);
+                fs::write(&file, "#!/bin/sh\ncat summary\n")?;
+                fs::set_permissions(file, fs::Permissions::from_mode(0o755))?;
+            }
+            let result = Command::new(env::current_exe()?)
+                .args([
+                    "--exact",
+                    std::thread::current().name().unwrap(),
+                    "--nocapture",
+                ])
+                .env("RW_TEST_RUNNERS", path)
+                .env("RW_STATE_DIR", path.join("state"))
+                .env("PATH", format!("{}:{}", path.display(), env::var("PATH")?))
+                .output()?;
+            assert!(
+                result.status.success(),
+                "{} {}",
+                String::from_utf8_lossy(&result.stdout),
+                String::from_utf8_lossy(&result.stderr)
+            );
+            return Ok(());
+        }
+        let dir = PathBuf::from(env::var_os("RW_TEST_RUNNERS").unwrap());
+        async fn invoke(dir: &Path, root: &Path, task: &str, code: u8, id: &str) -> Result<Value> {
+            let (actual, out) = route(
+                [
+                    "run",
+                    task,
+                    "--repo",
+                    root.to_str().unwrap(),
+                    "--agent",
+                    dir.join("stub").to_str().unwrap(),
+                    "--trust",
+                    "--json",
+                ]
+                .into_iter()
+                .map(str::to_owned),
+            )
+            .await?;
+            let json: Value = serde_json::from_str(&out.context("missing JSON")?)?;
+            assert_eq!(actual, code, "{json}");
+            assert_eq!(json["verdict_id"], id, "{json}");
+            assert_eq!(json["check_source"], "detected");
+            Ok(json)
+        }
+        for (markers, cmd) in [
+            ("Cargo.toml", "cargo test"),
+            (
+                "src-tauri/Cargo.toml",
+                "cargo test --manifest-path src-tauri/Cargo.toml",
+            ),
+            ("package.json package-lock.json", "npm test"),
+            ("package.json pnpm-lock.yaml", "pnpm test"),
+            ("package.json yarn.lock", "yarn test"),
+            ("package.json bun.lockb", "bun run test"),
+            ("tsconfig.json", "npx tsc --noEmit"),
+            ("pytest.ini", "python3 -m pytest"),
+            ("pytest.ini uv.lock", "uv run pytest"),
+            (
+                "tests/test_math.py",
+                "python3 -m unittest discover -s tests",
+            ),
+            ("go.mod", "go test ./..."),
+            ("Makefile", "make test"),
+            ("gradlew build.gradle.kts", "./gradlew test"),
+            ("pom.xml", "mvn -q test"),
+            ("README.md", ""),
+            ("package.json", ""),
+        ] {
+            let root = tempfile::tempdir()?;
+            for name in markers.split_whitespace() {
+                let body = match name {
+                    "package.json" if markers == name => {
+                        r#"{"scripts":{"test":"echo \"Error: no test specified\" && exit 1"}}"#
+                    }
+                    "package.json" => r#"{"scripts":{"test":"runner"}}"#,
+                    "Makefile" => "test:\n",
+                    "gradlew" => "#!/bin/sh\ncat summary\n",
+                    "tests/test_math.py" => "class Test(unittest.TestCase): pass",
+                    _ => "",
+                };
+                let file = root.path().join(name);
+                fs::create_dir_all(file.parent().unwrap())?;
+                fs::write(&file, body)?;
+                if name == "gradlew" {
+                    fs::set_permissions(file, fs::Permissions::from_mode(0o755))?;
+                }
+            }
+            fs::write(root.path().join("summary"), "1 passed")?;
+            let (code, id, class) = match cmd {
+                "" => (11, "not_checked", "none"),
+                "npx tsc --noEmit" => (11, "non_test_check", "type_check"),
+                _ => (0, "passed", "tests"),
+            };
+            let r = invoke(&dir, root.path(), "change", code, id).await?;
+            assert_eq!(r["check_command"].as_str().unwrap_or_default(), cmd);
+            assert_eq!(r["evidence_class"], class);
+        }
+        let root = tempfile::tempdir()?;
+        fs::write(root.path().join("Makefile"), "test:\n")?;
+        for (line, n) in [
+            ("Ran 0 tests in 0.000s\nOK", 0),
+            ("Ran 12 tests\nOK", 12),
+            ("no tests ran in 0.01s", 0),
+            ("3 skipped", 0),
+            ("5 deselected", 0),
+            ("12 passed, 1 skipped", 12),
+            ("test result: ok. 0 passed; 0 failed; 7 filtered out", 0),
+            ("test result: ok. 2 passed; 0 failed", 2),
+            ("ok pkg 0.01s [no tests to run]", 0),
+            ("ok pkg 0.3s", -1),
+            ("# tests 0", 0),
+            ("# tests 5\n# pass 5", 5),
+            ("No tests found, exiting with code 0", 0),
+            ("Tests: 5 passed, 5 total", 5),
+            ("No test files found, exiting with code 0", 0),
+            ("Tests 12 passed (12)", 12),
+            ("0 passing", 0),
+            ("5 passing (12ms)", 5),
+            ("Tests run: 0, Failures: 0", 0),
+            ("Tests run: 12, Failures: 0, Errors: 0, Skipped: 0", 12),
+            ("", -2),
+            ("unrecognized", -2),
+        ] {
+            fs::write(
+                root.path().join("summary"),
+                format!("\x1b[32m{line}\x1b[0m"),
+            )?;
+            let (code, id) = match n {
+                0 => (11, "no_tests_ran"),
+                -2 => (11, "non_test_check"),
+                _ => (0, "passed"),
+            };
+            let r = invoke(&dir, root.path(), "change", code, id).await?;
+            assert_eq!(r["tests_run"].as_i64(), (n >= 0).then_some(n));
+        }
+        fs::write(root.path().join("summary"), "1 passed")?;
+        for name in ["Makefile", "a.test.ts", "pytest.ini", "a.snap"] {
+            fs::write(root.path().join(name), "test:\n")?;
+            let r = invoke(&dir, root.path(), name, 11, "passed_protected").await?;
+            assert_eq!(r["protected_edits"], json!([name]));
+        }
         Ok(())
     }
 }

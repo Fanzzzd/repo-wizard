@@ -2,15 +2,14 @@ use crate::core::{fs_utils, path_utils};
 use crate::error::Result;
 use crate::services::{
     acp_service, archaeology_service, check_service, cli_service, context_graph_service,
-    evokit_service, file_search_service, git_service, harness_service, project_service,
-    pty_service, review_service, watcher_service,
+    evokit_service, file_search_service, git_service, project_service, pty_service, review_service,
+    trial_check, trial_engine, watcher_service,
 };
 use crate::types::{
     AcpAgentConfig, AcpDiscoveredAgent, AcpProbeResult, AcpStreamEvent, ArenaAnalysis,
     ChangeOperation, CliInstallResult, CliStatusResult, Commit, DiffOption, EvoProjectSummary,
-    FileNode, GitStatus, HarnessRunRequest, HarnessRunResult, HarnessStreamEvent, IgnoreSettings,
-    IncantationResult, RepoArchaeology, RepoConstellation, SearchResult, SkeletonResult,
-    SummonedFile,
+    FileNode, GitStatus, IgnoreSettings, IncantationResult, RepoArchaeology, RepoConstellation,
+    SearchResult, SkeletonResult, SummonedFile,
 };
 use base64::{engine::general_purpose, Engine as _};
 use std::path::{Path, PathBuf};
@@ -402,18 +401,86 @@ pub async fn run_acp_prompt(
 
 #[tauri::command]
 pub fn detect_verify_command(root_path: String) -> Option<String> {
-    harness_service::detect_verify_command(Path::new(&root_path))
+    trial_check::detect_check(Path::new(&root_path)).command
 }
 
 #[tauri::command]
-pub async fn run_harness_loop(
-    req: HarnessRunRequest,
-    on_event: Channel<HarnessStreamEvent>,
-) -> Result<HarnessRunResult> {
-    Ok(harness_service::run_harness_loop(req, move |event| {
+pub fn detect_trial_check(root_path: PathBuf) -> trial_check::DetectedCheck {
+    trial_check::detect_check(&root_path)
+}
+#[tauri::command]
+pub fn get_folder_trust(root_path: PathBuf) -> Result<bool> {
+    Ok(trial_engine::get_folder_trust(&root_path)?)
+}
+#[tauri::command]
+pub fn acknowledge_folder_trust(root_path: PathBuf) -> Result<()> {
+    Ok(trial_engine::acknowledge_folder_trust(&root_path)?)
+}
+#[tauri::command]
+pub fn trial_trust_notice() -> &'static str {
+    trial_engine::TRUST_NOTICE
+}
+#[tauri::command]
+pub async fn run_trial(
+    req: trial_engine::TrialRequest,
+    on_event: Channel<trial_engine::TrialEvent>,
+) -> Result<trial_engine::TrialReceipt> {
+    Ok(trial_engine::run_trial(req, "Desktop", move |event| {
         let _ = on_event.send(event);
     })
     .await?)
+}
+#[tauri::command]
+pub async fn refine_trial(
+    req: trial_engine::TrialRequest,
+    trial_id: String,
+    on_event: Channel<trial_engine::TrialEvent>,
+) -> Result<trial_engine::TrialReceipt> {
+    Ok(
+        trial_engine::refine_trial(req, &trial_id, "Desktop", move |event| {
+            let _ = on_event.send(event);
+        })
+        .await?,
+    )
+}
+#[tauri::command]
+pub fn answer_trial_permission(request_id: String, allow: bool) -> bool {
+    trial_engine::answer_trial_permission(&request_id, allow)
+}
+#[tauri::command]
+pub fn cancel_trial(run_id: String) -> bool {
+    trial_engine::cancel_trial(&run_id)
+}
+#[tauri::command]
+pub async fn accept_trial(
+    trial_id: String,
+    allow_non_green: bool,
+    subset_paths: Option<Vec<String>>,
+) -> Result<trial_engine::TrialReceipt> {
+    Ok(trial_engine::accept_trial(
+        &trial_id,
+        allow_non_green,
+        subset_paths,
+    )?)
+}
+#[tauri::command]
+pub async fn undo_trial(trial_id: String) -> Result<trial_engine::UndoResult> {
+    Ok(trial_engine::undo_trial(&trial_id)?)
+}
+#[tauri::command]
+pub async fn reclaim_trial_state(root_path: PathBuf) -> Result<Option<trial_engine::TrialReceipt>> {
+    Ok(trial_engine::reclaim_trial_state(&root_path)?)
+}
+#[tauri::command]
+pub async fn get_trial(root_path: PathBuf, trial_id: String) -> Result<trial_engine::TrialReceipt> {
+    Ok(trial_engine::get_trial(&root_path, &trial_id)?)
+}
+#[tauri::command]
+pub async fn trial_files(
+    root_path: PathBuf,
+    trial_id: String,
+) -> Result<Vec<trial_engine::TrialFile>> {
+    Ok(trial_engine::trial_files(&root_path, &trial_id)?)
 }
 
 #[tauri::command]

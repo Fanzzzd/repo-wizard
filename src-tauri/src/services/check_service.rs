@@ -97,7 +97,9 @@ pub async fn run_check<F: Fn(CheckEvent) + Send + Sync + 'static>(
     } else {
         "/bin/sh"
     };
-    let mut child = Command::new(shell)
+    let mut cmd = Command::new(shell);
+    super::trial_diff::clear_git_env(cmd.as_std_mut());
+    let mut child = cmd
         .env("PATH", super::acp_service::build_enriched_path())
         .args(["-c", &req.command])
         .current_dir(req.root_path)
@@ -108,6 +110,7 @@ pub async fn run_check<F: Fn(CheckEvent) + Send + Sync + 'static>(
         .kill_on_drop(true)
         .spawn()?;
 
+    let _group = super::trial_process::ProcessGroup::watch(&child)?;
     let mut tail = Vec::new();
     let drain = async {
         let mut buf = [0; 8192];

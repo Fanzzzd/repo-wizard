@@ -272,6 +272,9 @@ fn spawn_acp_process(config: &AcpAgentConfig, cwd: &Path) -> Result<tokio::proce
         }
     }
 
+    #[cfg(unix)]
+    cmd.process_group(0);
+    super::trial_diff::clear_git_env(cmd.as_std_mut());
     cmd.spawn()
         .with_context(|| format!("Failed to spawn ACP agent command '{}'", config.command))
 }
@@ -395,11 +398,77 @@ fn extract_models_from_session(session_result: &Value) -> (Vec<AcpModelOption>, 
     (models, unambiguous_session_model(session_result))
 }
 
-/// Handle incoming Agent -> Client JSON-RPC requests while strictly enforcing read-only staging.
+// Check each existing component, including the nearest ancestor of a new
+// file. A dangling or redirected link never grants authority to its target.
+fn trial_path(root: &Path, raw: &str) -> Option<PathBuf> {
+    if raw.is_empty() || raw.starts_with('~') || raw.contains("://") {
+        return None;
+    }
+    if root.canonicalize().ok()?.as_path() != root {
+        return None;
+    }
+    let path = root.join(raw);
+    let rel = path.strip_prefix(root).ok()?;
+    let mut current = root.to_owned();
+    for component in rel.components() {
+        match component {
+            std::path::Component::CurDir => continue,
+            std::path::Component::Normal(p) => current.push(p),
+            _ => return None,
+        }
+        match current.symlink_metadata() {
+            Ok(meta) if meta.is_symlink() => return None,
+            Ok(_) => (),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+            Err(_) => return None,
+        }
+    }
+    Some(current)
+}
+
+fn permission_inside(root: &Path, key: &str, value: &Value) -> bool {
+    match value {
+        Value::Object(fields) => fields.iter().all(|(k, v)| permission_inside(root, k, v)),
+        Value::Array(items) => items.iter().all(|v| permission_inside(root, key, v)),
+        Value::String(text) => {
+            let key = key.to_ascii_lowercase();
+            if key.contains("path")
+                || matches!(
+                    key.as_str(),
+                    "cwd"
+                        | "file"
+                        | "filename"
+                        | "directory"
+                        | "uri"
+                        | "target"
+                        | "destination"
+                        | "source"
+                )
+            {
+                return trial_path(root, text).is_some();
+            }
+            text.split(|c: char| c.is_whitespace() || "'\"=()<>;|".contains(c))
+                .all(|word| {
+                    if word.starts_with('/')
+                        || word.starts_with('~')
+                        || word.split('/').any(|s| s == "..")
+                        || word.contains("://")
+                    {
+                        trial_path(root, word).is_some()
+                    } else {
+                        true
+                    }
+                })
+        }
+        _ => true,
+    }
+}
+
 async fn handle_agent_request(
     msg: &Value,
     root_path: &Path,
     stdin: &mut tokio::process::ChildStdin,
+    trial: Option<&TrialPolicy>,
 ) -> Result<Option<String>> {
     let req_id = match msg.get("id") {
         Some(id) => id.clone(),
@@ -422,8 +491,10 @@ async fn handle_agent_request(
 
             let canonical_root =
                 std::fs::canonicalize(root_path).unwrap_or_else(|_| root_path.to_path_buf());
+            let permitted =
+                trial.is_none_or(|policy| trial_path(&policy.trial_root, raw_path).is_some());
             let response = match std::fs::canonicalize(&target) {
-                Ok(canon_target) if canon_target.starts_with(&canonical_root) => {
+                Ok(canon_target) if permitted && canon_target.starts_with(&canonical_root) => {
                     match tokio::fs::read_to_string(&canon_target).await {
                         Ok(full_text) => {
                             let line_start = params
@@ -438,7 +509,7 @@ async fn handle_agent_request(
                                 let lines: Vec<&str> = full_text.lines().collect();
                                 let start = line_start.unwrap_or(0).min(lines.len());
                                 let end = limit
-                                    .map(|l| (start + l).min(lines.len()))
+                                    .map(|l| start.saturating_add(l).min(lines.len()))
                                     .unwrap_or(lines.len());
                                 lines[start..end].join("\n")
                             } else {
@@ -467,6 +538,28 @@ async fn handle_agent_request(
             Ok(Some(format!("Served read_text_file: {}", raw_path)))
         }
         "fs/write_text_file" => {
+            if let Some(policy) = trial {
+                let root = &policy.trial_root;
+                let path = params["path"].as_str().and_then(|p| trial_path(root, p));
+                let ok = match (path, params["content"].as_str()) {
+                    (Some(p), Some(text)) => tokio::fs::write(p, text).await.is_ok(),
+                    _ => false,
+                };
+                let response = if ok {
+                    json!({"jsonrpc":"2.0","id":req_id,"result":{}})
+                } else {
+                    json!({"jsonrpc":"2.0","id":req_id,"error":{"code":-32602,"message":"Write denied or unavailable."}})
+                };
+                write_jsonrpc(stdin, &response).await?;
+                return Ok(Some(
+                    if ok {
+                        "Wrote trial file."
+                    } else {
+                        "Write denied."
+                    }
+                    .into(),
+                ));
+            }
             // Strictly fail-closed: Repo Wizard owns all disk writes via atomic Review staging!
             let response = json!({
                 "jsonrpc": "2.0",
@@ -482,7 +575,6 @@ async fn handle_agent_request(
             ))
         }
         "session/request_permission" => {
-            // Allow strictly read-only inspections if clearly tagged kind="read"; block all writes/exec!
             let tool_kind = params
                 .get("toolCall")
                 .and_then(|t| t.get("kind"))
@@ -496,7 +588,22 @@ async fn handle_agent_request(
                 .cloned()
                 .unwrap_or_default();
 
-            let outcome = if is_read_only {
+            let allowed = match trial {
+                Some(policy) if !permission_inside(&policy.trial_root, "", params) => false,
+                Some(policy) => match &policy.prompt {
+                    Some(ask) => {
+                        let label = params
+                            .pointer("/toolCall/title")
+                            .and_then(Value::as_str)
+                            .unwrap_or(tool_kind);
+                        ask(label.to_owned()).await
+                            && permission_inside(&policy.trial_root, "", params)
+                    }
+                    None => true,
+                },
+                None => is_read_only,
+            };
+            let outcome = if allowed {
                 options
                     .iter()
                     .find(|o| o.get("kind").and_then(|k| k.as_str()) == Some("allow_once"))
@@ -521,7 +628,13 @@ async fn handle_agent_request(
                 "result": { "outcome": outcome }
             });
             write_jsonrpc(stdin, &response).await?;
-            Ok(Some(if is_read_only {
+            Ok(Some(if trial.is_some() {
+                if allowed {
+                    "Allowed trial tool.".into()
+                } else {
+                    "Rejected trial tool permission.".into()
+                }
+            } else if is_read_only {
                 "Allowed read-only tool permission".to_string()
             } else {
                 format!(
@@ -563,6 +676,7 @@ async fn read_response_for_id(
     target_id: u64,
     root_path: &Path,
     stdin: &mut tokio::process::ChildStdin,
+    trial: Option<&TrialPolicy>,
 ) -> Result<Value> {
     let mut line = String::new();
     loop {
@@ -585,7 +699,7 @@ async fn read_response_for_id(
 
         // Incoming bidirectional request from agent
         if msg.get("method").is_some() && msg.get("id").is_some() {
-            let _ = handle_agent_request(&msg, root_path, stdin).await;
+            let _ = handle_agent_request(&msg, root_path, stdin, trial).await;
             continue;
         }
 
@@ -689,7 +803,7 @@ pub async fn probe_acp_agent(config: AcpAgentConfig, root_path: &Path) -> Result
             }
         });
         write_jsonrpc(&mut stdin, &init_req).await?;
-        let init_res = read_response_for_id(&mut reader, 1, &cwd, &mut stdin).await?;
+        let init_res = read_response_for_id(&mut reader, 1, &cwd, &mut stdin, None).await?;
 
         let protocol_version = init_res
             .get("protocolVersion")
@@ -718,7 +832,7 @@ pub async fn probe_acp_agent(config: AcpAgentConfig, root_path: &Path) -> Result
             }
         });
         write_jsonrpc(&mut stdin, &sess_req).await?;
-        let sess_res = read_response_for_id(&mut reader, 2, &cwd, &mut stdin).await?;
+        let sess_res = read_response_for_id(&mut reader, 2, &cwd, &mut stdin, None).await?;
         let (models, current_model) = extract_models_from_session(&sess_res);
 
         Ok::<AcpProbeResult, anyhow::Error>(AcpProbeResult {
@@ -808,6 +922,7 @@ fn validate_selected_model_response(result: &Value, requested_model: &str) -> Re
 }
 
 struct AcpHandshake<'a> {
+    trial: Option<&'a TrialPolicy>,
     cwd: &'a Path,
     reader: &'a mut BufReader<tokio::process::ChildStdout>,
     stdin: &'a mut tokio::process::ChildStdin,
@@ -823,7 +938,7 @@ impl AcpHandshake<'_> {
         self.cancel.check()?;
         let response = tokio::time::timeout(Duration::from_secs(seconds), async {
             write_jsonrpc(self.stdin, &request).await?;
-            read_response_for_id(self.reader, id, self.cwd, self.stdin).await
+            read_response_for_id(self.reader, id, self.cwd, self.stdin, self.trial).await
         })
         .await;
         self.cancel.check()?;
@@ -900,13 +1015,54 @@ fn prompt_completion_reason(response: &Value) -> Result<String> {
 
 pub(super) const STAGING_HEADER: &str = "[REPO WIZARD READ-ONLY STAGING MODE: Do NOT call write/edit/bash tools. Return all proposed code changes directly in your Markdown response following the File Editing Rules below so the human can review diffs before applying.]\n\n";
 
+pub(super) type PermissionPrompt = Arc<
+    dyn Fn(String) -> std::pin::Pin<Box<dyn std::future::Future<Output = bool> + Send>>
+        + Send
+        + Sync,
+>;
+struct TrialPolicy {
+    trial_root: PathBuf,
+    prompt: Option<PermissionPrompt>,
+}
+struct SessionMode {
+    staging_guard: bool,
+    trial: Option<TrialPolicy>,
+}
+impl From<bool> for SessionMode {
+    fn from(staging_guard: bool) -> Self {
+        Self {
+            staging_guard,
+            trial: None,
+        }
+    }
+}
+
+pub(super) async fn run_trial_agent(
+    run_id: String,
+    config: AcpAgentConfig,
+    root: &Path,
+    prompt: String,
+    model_id: Option<String>,
+    permission: Option<PermissionPrompt>,
+    emit: impl FnMut(AcpStreamEvent),
+) -> Result<String> {
+    let mode = SessionMode {
+        staging_guard: false,
+        trial: Some(TrialPolicy {
+            trial_root: root.canonicalize()?,
+            prompt: permission,
+        }),
+    };
+    run_acp_prompt_internal(run_id, config, root, prompt, model_id, mode, emit).await
+}
+
 async fn run_acp_prompt_internal<F>(
     run_id: String,
     config: AcpAgentConfig,
     root_path: &Path,
     prompt: String,
     model_id: Option<String>,
-    staging_guard: bool,
+    mode: impl Into<SessionMode>,
     mut emit: F,
 ) -> Result<String>
 where
@@ -920,6 +1076,10 @@ where
     }
     let cwd = resolve_abs_cwd(root_path);
 
+    let SessionMode {
+        staging_guard,
+        trial,
+    } = mode.into();
     let cancel = Arc::new(RunCancellation::default());
     {
         let mut guard = ACTIVE_ACP_RUNS
@@ -948,6 +1108,8 @@ where
 
     cancel.check()?;
     let mut child = spawn_acp_process(&config, &cwd)?;
+    #[cfg(unix)]
+    let _group = super::trial_process::ProcessGroup::watch(&child)?;
     let mut stdin = child
         .stdin
         .take()
@@ -963,6 +1125,7 @@ where
     let dispatch =
         async {
             let mut rpc = AcpHandshake {
+                trial: trial.as_ref(),
                 cwd: &cwd,
                 reader: &mut reader,
                 stdin: &mut stdin,
@@ -975,7 +1138,7 @@ where
                     json!({
                         "protocolVersion": 1,
                         "clientCapabilities": {
-                            "fs": { "readTextFile": true, "writeTextFile": false },
+                            "fs": { "readTextFile": true, "writeTextFile": trial.is_some() },
                             "terminal": false
                         },
                         "clientInfo": {
@@ -1067,7 +1230,7 @@ where
                     "method": "session/cancel",
                     "params": { "sessionId": session_id }
                 });
-                let _ = write_jsonrpc(&mut stdin, &cancel_notif).await;
+                let _ = tokio::time::timeout(Duration::from_millis(100),write_jsonrpc(&mut stdin, &cancel_notif)).await;
                 let _ = child.kill().await;
                 emit(AcpStreamEvent::Error("Cancelled by user.".to_string()));
                 return Err(anyhow!("ACP run cancelled by user"));
@@ -1092,7 +1255,9 @@ where
 
         // Case A: Agent -> Client bidirectional request (has id + method)
         if msg.get("method").is_some() && msg.get("id").is_some() {
-            if let Ok(Some(note)) = handle_agent_request(&msg, &cwd, &mut stdin).await {
+            if let Ok(Some(note)) =
+                handle_agent_request(&msg, &cwd, &mut stdin, trial.as_ref()).await
+            {
                 emit(AcpStreamEvent::Status(note));
             }
             continue;
@@ -2019,6 +2184,7 @@ for raw in sys.stdin:
     }
 
     #[tokio::test]
+    #[ignore = "requires an installed, configured OpenCode account"]
     async fn test_acp_service_live_opencode_probe_if_installed() {
         let agents = discover_acp_agents();
         assert!(agents.iter().any(|a| a.id == "opencode-acp"));
@@ -2050,6 +2216,7 @@ for raw in sys.stdin:
             let mut child = spawn_acp_process(&config, &cwd).unwrap();
             let mut reader = BufReader::new(child.stdout.take().unwrap());
             let mut rpc = AcpHandshake {
+                trial: None,
                 cwd: &cwd,
                 reader: &mut reader,
                 stdin: child.stdin.as_mut().unwrap(),
