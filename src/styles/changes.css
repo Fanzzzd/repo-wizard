@@ -117,6 +117,16 @@
   position: absolute;
   inset: 0;
 }
+/* Keep the focus indicator inside the clipped viewport, above Monaco's layers. */
+.rw-code .monaco-editor:focus-within::after {
+  content: '';
+  pointer-events: none;
+  position: absolute;
+  inset: 0;
+  z-index: 20;
+  outline: 3px solid #0090f1;
+  outline-offset: -3px;
+}
 .rw-change-footer {
   display: grid;
   flex: none;

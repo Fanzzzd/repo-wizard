@@ -328,8 +328,38 @@ export function createDiff(api: MonacoApi, node: HTMLElement, initial: Diff) {
       left.revealLineInCenter(Math.max(1, first.originalStartLineNumber));
     else right.revealLineInCenter(Math.max(1, first.modifiedStartLineNumber));
   }
+  let refreshed: editor.IDiffEditorModel | null = null;
+  function refreshDeletions(lines: editor.ILineChange[]) {
+    const pair = models;
+    if (!pair || current.renderSideBySide || refreshed === pair) return;
+    const last = lines.reduce(
+      (end, line) => Math.max(end, line.originalEndLineNumber),
+      0
+    );
+    if (!last) return;
+    refreshed = pair;
+    // Monaco snapshots the deleted lines before lazy language loading and
+    // background tokenization necessarily finish. Tokenize through the final
+    // deletion, then refresh the view zones with the same two text models.
+    void api.editor.colorize('', pair.original.getLanguageId(), {}).then(
+      () => {
+        if (models !== pair) return;
+        if (current.renderSideBySide) {
+          refreshed = null;
+          return;
+        }
+        api.editor.colorizeModelLine(pair.original, last, 4);
+        diff.setModel(pair);
+        syncPaneOptions(current);
+      },
+      () => {
+        /* Keep the plain-text diff when a language fails to load. */
+      }
+    );
+  }
   const listener = diff.onDidUpdateDiff(() => {
     const lines = diff.getLineChanges() ?? [];
+    refreshDeletions(lines);
     if (current.purpose === 'compare') {
       leftMarks.set(gutterRanges(lines, 'original'));
       rightMarks.set(gutterRanges(lines, 'modified'));
@@ -344,11 +374,18 @@ export function createDiff(api: MonacoApi, node: HTMLElement, initial: Diff) {
     models.original.dispose();
     models.modified.dispose();
     models = null;
+    refreshed = null;
   }
   function syncPaneOptions(props: Diff) {
     // The diff widget resets the original glyph margin on split changes. It also
     // clears each pane's accessible name on its first pass, so set that here.
     const { lineDecorationsWidth } = diffOptions(props);
+    const original = left.getDomNode();
+    if (original) {
+      original.inert = !props.renderSideBySide;
+      if (props.renderSideBySide) original.removeAttribute('aria-hidden');
+      else original.setAttribute('aria-hidden', 'true');
+    }
     for (const [pane, ariaLabel] of [
       [left, props.originalAriaLabel],
       [right, props.modifiedAriaLabel],
@@ -358,6 +395,7 @@ export function createDiff(api: MonacoApi, node: HTMLElement, initial: Diff) {
         lineDecorationsWidth,
         overviewRulerLanes: 0,
         overviewRulerBorder: false,
+        tabIndex: pane === left && !props.renderSideBySide ? -1 : 0,
         ariaLabel,
       });
   }
@@ -393,7 +431,10 @@ export function createDiff(api: MonacoApi, node: HTMLElement, initial: Diff) {
         next.purpose !== prior.purpose
       ) {
         diff.updateOptions(diffOptions(next));
-        if (!replace) syncPaneOptions(next);
+        if (!replace) {
+          syncPaneOptions(next);
+          refreshDeletions(diff.getLineChanges() ?? []);
+        }
       }
       if (replace) attach(next);
     },

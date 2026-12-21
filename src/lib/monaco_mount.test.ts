@@ -27,9 +27,12 @@ function pane() {
   }));
   const [ink, gutter] = collections;
   const dispose = vi.fn();
+  const dom = { inert: false, setAttribute: vi.fn(), removeAttribute: vi.fn() };
   let onSelect: (event: unknown) => void = () => {};
   return {
     ink,
+    dom,
+    getDomNode: () => dom,
     gutter,
     dispose,
     updateOptions: vi.fn(),
@@ -75,7 +78,7 @@ function setup() {
     getModifiedEditor: () => right,
     layout: vi.fn(),
     dispose: vi.fn(),
-    setModel: vi.fn(),
+    setModel: vi.fn<(_: unknown) => void>(),
     updateOptions: vi.fn(),
     getLineChanges: vi.fn<() => (typeof change)[] | null>(() => null),
     onDidUpdateDiff: (fn: () => void) => {
@@ -84,10 +87,15 @@ function setup() {
     },
   };
   const editor = {
+    colorize: vi.fn(async () => ''),
+    colorizeModelLine: vi.fn(),
     defineTheme: vi.fn(),
     setTheme: vi.fn(),
     createDiffEditor: vi.fn(() => diff),
-    createModel: vi.fn(() => ({ dispose: vi.fn() })),
+    createModel: vi.fn(() => ({
+      dispose: vi.fn(),
+      getLanguageId: () => 'javascript',
+    })),
     remeasureFonts: vi.fn(),
   };
   const api = { editor } as unknown as Api;
@@ -168,7 +176,40 @@ describe('Monaco diff lifetime', () => {
     ]);
     surface.dispose();
   });
-  it('reserves space on both panes for inline and review indicators only', () => {
+  it('only exposes the original pane in Split and ignores late language loads', async () => {
+    const { editor, left, right, ready, surface } = setup();
+    const inline = { ...initial, renderSideBySide: false };
+    surface.update(inline);
+    expect(left.dom.inert).toBe(true);
+    expect(left.dom.setAttribute).toHaveBeenCalledWith('aria-hidden', 'true');
+    expect(left.updateOptions).toHaveBeenLastCalledWith(
+      expect.objectContaining({ tabIndex: -1 })
+    );
+    expect(right.updateOptions).toHaveBeenLastCalledWith(
+      expect.objectContaining({ tabIndex: 0 })
+    );
+    surface.update(initial);
+    expect(left.dom.inert).toBe(false);
+    expect(left.dom.removeAttribute).toHaveBeenCalledWith('aria-hidden');
+    expect(left.updateOptions).toHaveBeenLastCalledWith(
+      expect.objectContaining({ tabIndex: 0 })
+    );
+    surface.update({ ...inline, documentKey: 'old' });
+    ready([change]);
+    surface.update({ ...inline, documentKey: 'latest' });
+    ready([change]);
+    expect(editor.colorize).toHaveBeenCalledWith('', 'javascript', {});
+    await Promise.resolve();
+    expect(editor.colorizeModelLine).toHaveBeenCalledOnce();
+    expect(editor.colorizeModelLine).toHaveBeenCalledWith(
+      editor.createModel.mock.results.at(-2)?.value,
+      6,
+      4
+    );
+    surface.dispose();
+  });
+
+  it('reserves space on both panes for inline and review indicators only', async () => {
     const { diff, left, right, surface } = setup();
     for (const [purpose, renderSideBySide, renderIndicators, width] of [
       ['compare', false, true, 18],
@@ -178,6 +219,7 @@ describe('Monaco diff lifetime', () => {
       ['compare', true, false, 8],
     ] as const) {
       surface.update({ ...initial, purpose, renderSideBySide });
+      await Promise.resolve();
       expect(diff.updateOptions).toHaveBeenLastCalledWith(
         expect.objectContaining({
           renderIndicators,

@@ -306,17 +306,19 @@ FOCUS = (
     + r"""
   const el = document.activeElement;
   if (!el || el === document.body || el === document.documentElement) return null;
-  const style = getComputedStyle(el), r = el.getBoundingClientRect();
+  const pane = el.closest('.monaco-editor');
+  const focusBox = pane || el;
+  const style = getComputedStyle(focusBox, pane ? '::after' : null), r = focusBox.getBoundingClientRect();
   const width = style.outlineStyle === 'none' ? 0 : parseFloat(style.outlineWidth);
-  const back = behind(el.parentElement).colour;
+  const back = behind(focusBox.parentElement).colour;
   // A ring drawn inside the control sits on the control's own fill.
-  const under = parseFloat(style.outlineOffset) < 0 ? behind(el).colour : back;
+  const under = parseFloat(style.outlineOffset) < 0 ? behind(focusBox).colour : back;
   let ring = width ? ratio(over(rgba(style.outlineColor), under), under) : 0;
   // A splitter shows focus as a filled line instead of an outline.
   const line = getComputedStyle(el, '::after');
   if (!width && line.content !== 'none' && parseFloat(line.width) >= 2 && parseFloat(line.height) >= 2)
     ring = ratio(over(rgba(line.backgroundColor), back), back);
-  const editor = !!el.closest('.monaco-editor');
+  const editor = pane && {rect: box(pane), ink: rgba(style.outlineColor).slice(0, 3), scale:devicePixelRatio};
   el.dataset.walk = el.dataset.walk || String(document.querySelectorAll('[data-walk]').length + 1);
   return {id: el.dataset.walk, label: label(el), visible: el.matches(':focus-visible'),
     shown: shown(el), onscreen: r.bottom > 0 && r.top < innerHeight && r.right > 0 &&
@@ -454,6 +456,20 @@ def walk(page, tag):
         if any(stop["id"] == s["id"] for s in stops):
             check(False, f"{tag}: Tab is trapped at {stop['label']!r}")
             break
+        if stop["editor"]:
+            # A computed outline may be clipped or covered. Sample its painted
+            # top and bottom edges in the same frame as the keyboard stop.
+            pane = stop["editor"]
+            rect, scale = pane["rect"], pane["scale"]
+            frame = page.capture().convert("RGB")
+            for edge in (rect["y"] + 1, rect["b"] - 2):
+                y = round(edge * scale)
+                points = [round((rect["x"] + rect["w"] * i / 10) * scale) for i in range(1, 10)]
+                matches = sum(
+                    0 <= x < frame.width and 0 <= y < frame.height
+                    and frame.getpixel((x, y)) == tuple(pane["ink"]) for x in points
+                )
+                check(matches >= 7, f"{tag}: no painted focus on {stop['label']!r} at y={edge}")
         stops.append(stop)
     else:
         check(False, f"{tag}: Tab never returns to the first stop")
@@ -462,7 +478,7 @@ def walk(page, tag):
         check(stop["onscreen"], f"{tag}: focus on {name} is off screen")
         check(stop["visible"], f"{tag}: {name} takes focus without a focus ring")
         check(
-            stop["ring"] >= 3 or stop["editor"],
+            stop["ring"] >= 3,
             f"{tag}: the focus ring on {name} has contrast {stop['ring']}",
         )
     return stops
@@ -626,6 +642,14 @@ def main():
                 load(page, base, state, width, height)
                 m = screen(page, state, width, height, tag)
                 stops = walk(page, tag)
+                if state == "diff":
+                    panes = [s["label"] for s in stops if s["editor"]]
+                    check(len(panes) == 1 and panes[0].startswith("Change"), f"{tag}: inline stops {panes}")
+                    if width >= 1000:
+                        page.click("Split")
+                        page.settle(".rw-review")
+                        split = [s["label"] for s in walk(page, tag + " split") if s["editor"]]
+                        check(len(split) == 2 and split[0].startswith("Your file"), f"{tag}: split stops {split}")
                 # Every control on screen is a tab stop, or the keyboard cannot reach it.
                 check(len(stops) >= 1, f"{tag}: nothing takes focus")
                 rows.append(f"{tag}: {m['controls']} controls, {len(stops)} tab stops")

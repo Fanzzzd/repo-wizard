@@ -546,14 +546,7 @@ def open_sample(page, base, state, width=1200, height=800, scheme="light"):
     if state == "diff":
         diff, keys = ".rw-review .monaco-diff-editor", ["export function cartTotal(items) {"]
         page.settle(diff, keys)
-        # Monaco draws a removed line once, often before the language's colours have
-        # loaded, and then leaves it plain. Switching the layout and back draws it again,
-        # so every run captures the same frame.
-        if page.js("[...document.querySelectorAll('button')].some(b => b.innerText.trim() === 'Split')"):
-            for label in ("Split", "Inline"):
-                page.click(label)
-                page.settle(diff, keys)
-            wait_for(lambda: page.js(REMOVED_LINES_COLOURED))
+        wait_for(lambda: page.js(REMOVED_LINES_COLOURED))
         # Release the focus ring before a static frame.
         page.js("document.activeElement.blur()")
         page.settle(diff, keys)
@@ -562,7 +555,8 @@ def open_sample(page, base, state, width=1200, height=800, scheme="light"):
 
 
 # True when every removed line that holds more than one word has more than one colour.
-REMOVED_LINES_COLOURED = """[...document.querySelectorAll('.rw-code .view-zones .view-line')]
+REMOVED_LINES_COLOURED = """document.querySelector('.rw-code .view-zones .view-line') !== null &&
+    [...document.querySelectorAll('.rw-code .view-zones .view-line')]
     .every(line => !/\\w\\W+\\w/.test(line.textContent) ||
         new Set([...line.querySelectorAll('span span')].map(s => getComputedStyle(s).color)).size > 1)"""
 
