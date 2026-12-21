@@ -413,7 +413,12 @@
   align-self: flex-start;
 }
 
-/* Change…: agent, model, check command and two switches. Nothing else. */
+/* Per-task settings */
+.rw-timeouts {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
 .rw-popup-change {
   width: min(320px, 100vw - 24px);
 }

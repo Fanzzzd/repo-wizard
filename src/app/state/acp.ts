@@ -113,6 +113,8 @@ export const trialRequest = (run: Run) => ({
   autoVerify: run.autoVerify,
   promptPermissions: run.promptPermissions,
   maxTries: run.maxTries,
+  agentTimeoutSecs: run.agentTimeoutSecs,
+  checkTimeoutSecs: run.checkTimeoutSecs,
 });
 
 // The run ID is immutable. Switching tabs or typing keeps the same stream alive.

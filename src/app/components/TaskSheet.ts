@@ -40,6 +40,8 @@ import {
   isIdle,
   runReadiness,
   taskAction,
+  maxTimeoutSecs,
+  taskTimeouts,
 } from '../state/domain';
 import { autoVerifyOn, maxTurnsOf, promptsOn } from '../state/turns';
 import {
@@ -203,7 +205,9 @@ function pinnedPlan(m: AppModel) {
   };
 }
 
-/** Agent, model, check, setup and the run switches. Nothing else is a setting. */
+const timeoutLine = (agent: number, check: number) =>
+  'Agent ' + agent + ' s · Setup and check ' + check + ' s each';
+
 function changeBody(h: H, m: AppModel) {
   const sample = isDemoPath(m.rootPath),
     locked = sample || !isIdle(m),
@@ -240,6 +244,28 @@ function changeBody(h: H, m: AppModel) {
       .disabled(disabled)
       .value(value)
       .on('input', e => change(e.value));
+  const timeout = (
+    name: 'agentTimeoutSecs' | 'checkTimeoutSecs',
+    label: string
+  ) =>
+    field(
+      h,
+      label,
+      h.input
+        .key(name + (m.timeoutReset ?? 0))
+        .class('rw-field')
+        .attrs({
+          type: 'number',
+          min: '1',
+          max: String(maxTimeoutSecs),
+          step: '1',
+          'aria-label': label,
+          title: locked ? lock : 'Whole seconds, 1 to 86,400',
+        })
+        .disabled(locked)
+        .value(String(taskTimeouts(m)[name]))
+        .on('change', e => M.SetTimeoutSecs({ field: name, value: e.value }))
+    );
   return h.div.class('rw-set').children(
     field(
       h,
@@ -322,6 +348,12 @@ function changeBody(h: H, m: AppModel) {
       .class('rw-set-note')
       .children(
         'Setup runs before the check, in the fresh copy. It needs a check. After Accept you run it yourself in your folder.'
+      ),
+    h.div
+      .class('rw-timeouts')
+      .children(
+        timeout('agentTimeoutSecs', 'Agent timeout (s)'),
+        timeout('checkTimeoutSecs', 'Check timeout (s)')
       ),
     toggle(
       h,
@@ -454,6 +486,8 @@ function legacy(h: H, m: AppModel) {
 /** Check, setup and tries, fixed before the agent starts and shown before Run. */
 function pinnedFacts(h: H, m: AppModel) {
   const plan = pinnedPlan(m);
+  const { agentTimeoutSecs, checkTimeoutSecs } = taskTimeouts(m);
+  const defaults = taskTimeouts({});
   const fact = (label: string, ...values: Kid[]) =>
     h.div.children(h.dt(label), h.dd.children(...values));
   return h.dl
@@ -474,6 +508,12 @@ function pinnedFacts(h: H, m: AppModel) {
           'Setup',
           h.span.class('rw-mono').children(plan.setup),
           h.span('before the check')
+        ),
+      (agentTimeoutSecs !== defaults.agentTimeoutSecs ||
+        checkTimeoutSecs !== defaults.checkTimeoutSecs) &&
+        fact(
+          'Timeouts',
+          h.span(timeoutLine(agentTimeoutSecs, checkTimeoutSecs))
         ),
       fact(
         'Tries',
@@ -789,6 +829,12 @@ function receiptDetails(h: H, r: TrialReceipt) {
         fact('Source', r.check_source),
         fact('Class', classLabels[r.evidence_class]),
         fact('Agent', r.agent_id),
+        !!r.agent_timeout_secs &&
+          !!r.check_timeout_secs &&
+          fact(
+            'Timeouts',
+            timeoutLine(r.agent_timeout_secs, r.check_timeout_secs)
+          ),
         fact('Version', r.rw_version)
       ),
     !!r.operations.length &&

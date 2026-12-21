@@ -41,6 +41,12 @@ pub struct TrialRequest {
     pub agent_timeout_secs: u64,
     pub check_timeout_secs: u64,
 }
+fn default_agent_timeout() -> u64 {
+    900
+}
+fn default_check_timeout() -> u64 {
+    600
+}
 impl Default for TrialRequest {
     fn default() -> Self {
         Self {
@@ -54,8 +60,8 @@ impl Default for TrialRequest {
             auto_verify: true,
             prompt_permissions: false,
             max_tries: 1,
-            agent_timeout_secs: 900,
-            check_timeout_secs: 600,
+            agent_timeout_secs: default_agent_timeout(),
+            check_timeout_secs: default_check_timeout(),
         }
     }
 }
@@ -98,6 +104,10 @@ pub struct TrialReceipt {
     pub protected_edits: Vec<String>,
     pub tries: usize,
     pub max_tries: usize,
+    #[serde(default = "default_agent_timeout")]
+    pub agent_timeout_secs: u64,
+    #[serde(default = "default_check_timeout")]
+    pub check_timeout_secs: u64,
     pub agent_id: String,
     pub env: EnvMode,
     pub stale_paths: Vec<String>,
@@ -815,6 +825,8 @@ fn new_bundle(
         protected_edits: vec![],
         tries: 0,
         max_tries: req.max_tries,
+        agent_timeout_secs: req.agent_timeout_secs,
+        check_timeout_secs: req.check_timeout_secs,
         agent_id: sanitize_filename(&redact(&req.config.id)),
         env: EnvMode::Copied,
         stale_paths: vec![],
@@ -1099,6 +1111,7 @@ pub async fn recheck_locked(
     r.exit_code = None;
     r.tests_run = None;
     r.evidence_class = check.class;
+    r.check_timeout_secs = req.check_timeout_secs;
     r.check_output.clear();
     r.set(RunStopped, "Check interrupted.");
     f.begin(&b)?;

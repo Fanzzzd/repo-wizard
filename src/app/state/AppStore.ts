@@ -29,6 +29,7 @@ import { paletteChoice, paletteItems } from '../components/CommandPalette';
 import {
   ignore,
   isIdle,
+  validTimeout,
   initialModel,
   starterRules,
   listFiles,
@@ -839,6 +840,18 @@ function update(t: Transition, msg: AppMessage): void {
       )
         patch({ diskMatches: msg.results });
       break;
+    case 'SetTimeoutSecs': {
+      if (!isIdle(m) || isDemoPath(rootPath)) break;
+      const value = Number(msg.value);
+      if (!validTimeout(value)) {
+        patch({ timeoutReset: serial });
+        notice(
+          'Use a whole number from 1 to 86,400 seconds. The previous timeout was kept.',
+          'warning'
+        );
+      } else patch({ [msg.field]: value });
+      break;
+    }
     case 'SetField':
       if (msg.field === 'legacy' && !m.legacyClipboardEnabled) break;
       if (msg.field === 'instructions') {

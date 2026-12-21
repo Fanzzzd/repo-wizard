@@ -10,7 +10,7 @@ import {
   type WorktreeInfo,
   type Project,
 } from '../types';
-import { initialModel } from './domain';
+import { initialModel, taskTimeouts } from './domain';
 import { canAccept, isApplied, toneOf, totalStat } from './trial';
 import type { Transition } from './AppStore';
 import * as cmd from './commands';
@@ -68,6 +68,7 @@ function workingState(m: AppModel | ThreadSession) {
   ) as typeof ThreadDraft.Type;
   return {
     ...draft,
+    ...taskTimeouts(m),
     verifyCmd: m.verifyCmd ?? '',
     // An optional key must be absent or a value. Undefined fails the save.
     setupCommand: m.setupCommand ?? '',
@@ -364,6 +365,7 @@ export function restoreThreads(
     const w = worktrees.find(w => w.path === s.worktreePath);
     const session: ThreadSession = {
       ...s,
+      ...taskTimeouts(s),
       branch: w?.branch ?? s.branch,
       isManagedWorktree: !!w?.isManaged && !w.isMain,
       content: '',

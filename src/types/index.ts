@@ -135,6 +135,8 @@ export interface TrialReceipt {
   protected_edits: string[];
   tries: number;
   max_tries: number;
+  agent_timeout_secs: number;
+  check_timeout_secs: number;
   agent_id: string;
   env: string;
   stale_paths: string[];
@@ -172,6 +174,8 @@ export interface TrialRequest {
   autoVerify: boolean;
   promptPermissions: boolean;
   maxTries: number;
+  agentTimeoutSecs: number;
+  checkTimeoutSecs: number;
 }
 
 /** `TrialEvent` in `trial_engine.rs`. */

@@ -6,6 +6,16 @@ import type {
 } from '../../types';
 import { M, Preferences, Project, type AppModel } from '../types';
 
+export const maxTimeoutSecs = 86_400;
+export const validTimeout = (n: number | undefined): n is number =>
+  n !== undefined && Number.isInteger(n) && n >= 1 && n <= maxTimeoutSecs;
+export const taskTimeouts = (
+  m: Pick<AppModel, 'agentTimeoutSecs' | 'checkTimeoutSecs'>
+) => ({
+  agentTimeoutSecs: validTimeout(m.agentTimeoutSecs) ? m.agentTimeoutSecs : 900,
+  checkTimeoutSecs: validTimeout(m.checkTimeoutSecs) ? m.checkTimeoutSecs : 600,
+});
+
 export const starterRules: MetaPromptDefinition[] = [
   {
     id: 'starter-tree',

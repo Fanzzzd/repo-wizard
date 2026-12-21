@@ -206,6 +206,8 @@ export const Run = S.Struct({
   setupCommand: str,
   autoVerify: bool,
   maxTries: num,
+  agentTimeoutSecs: num,
+  checkTimeoutSecs: num,
   promptPermissions: bool,
   /** The unaccepted trial this run continues from. */
   refineOf: maybe,
@@ -281,6 +283,8 @@ export const ThreadDraft = S.Struct({
   singleLabel: str,
   verifyCmd: str,
   setupCommand: S.optionalKey(str),
+  agentTimeoutSecs: S.optionalKey(num),
+  checkTimeoutSecs: S.optionalKey(num),
   autoVerify: bool,
   maxTurns: num,
   promptPermissions: S.optionalKey(bool),
@@ -417,6 +421,8 @@ export const AppModel = S.Struct({
   // permission prompts on, the detected check.
   verifyCmd: S.optionalKey(str),
   setupCommand: S.optionalKey(str),
+  agentTimeoutSecs: S.optionalKey(num),
+  checkTimeoutSecs: S.optionalKey(num),
   autoVerify: S.optionalKey(bool),
   maxTurns: S.optionalKey(num),
   promptPermissions: S.optionalKey(bool),
@@ -431,6 +437,7 @@ export const AppModel = S.Struct({
   trustPrompt: S.optionalKey(maybe),
   pendingProbe: S.optionalKey(maybe),
   trustNotice: S.optionalKey(str),
+  timeoutReset: S.optionalKey(num),
   /** A folder edit arrived while the open result was being rechecked. */
   recheck: S.optionalKey(S.Literals(['idle', 'busy', 'dirty'])),
   fileLoading: S.optionalKey(bool),
@@ -584,6 +591,10 @@ export const AppMessage = UiSchema.TaggedEnum({
   ResetVerifyCmd: {},
   ToggleAutoVerify: {},
   SetMaxTurns: { value: num },
+  SetTimeoutSecs: {
+    field: S.Literals(['agentTimeoutSecs', 'checkTimeoutSecs']),
+    value: str,
+  },
   TogglePermissionPrompts: {},
   TrustChecked: { rootPath: str, trusted: bool, notice: str, run: bool },
   TrustFolder: {},

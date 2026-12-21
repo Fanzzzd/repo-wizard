@@ -504,6 +504,24 @@ describe('Trial run on the desktop', () => {
     assert.strictEqual(running().model.trustPrompt ?? null, null);
   });
 
+  it('shows both timeout fields, the edited plan and the limits saved on the receipt', () => {
+    const task = { ...armed(), agentTimeoutSecs: 18, checkTimeoutSecs: 27 };
+    const settings = show({ ...task, menu: 'change' });
+    for (const label of ['Agent timeout (s)', 'Check timeout (s)']) {
+      settings
+        .expect(Locator.attr('aria-label', label))
+        .toHaveAttributes({ type: 'number', min: '1', max: '86400' });
+    }
+    show(task)
+      .expect(Locator.className('rw-pinned'))
+      .toHaveText(/Agent 18 s · Setup and check 27 s each/);
+    show(
+      withVerdict('passed', { agent_timeout_secs: 13, check_timeout_secs: 25 })
+    )
+      .expect(Locator.className('rw-receipt'))
+      .toHaveText(/Agent 13 s · Setup and check 25 s each/);
+  });
+
   it('shows the pinned check, the setup command and the copy steps before Run', () => {
     const scene = show({
       ...armed(),

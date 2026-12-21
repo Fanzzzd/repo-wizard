@@ -443,17 +443,39 @@ describe('Run', () => {
       autoVerify: true,
       promptPermissions: true,
       maxTries: 2,
+      agentTimeoutSecs: 900,
+      checkTimeoutSecs: 600,
     });
-    // Every key is a field of the Rust request. The two timeouts keep their defaults.
     const fields = fieldsOf(rust(), 'TrialRequest').map(camel);
-    expect(Object.keys(trialRequest(run)).sort()).toEqual(
-      fields
-        .filter(f => f !== 'agentTimeoutSecs' && f !== 'checkTimeoutSecs')
-        .sort()
-    );
+    expect(Object.keys(trialRequest(run)).sort()).toEqual(fields.sort());
     expect(rust()).toMatch(
       /#\[serde\(rename_all = "camelCase", default\)\]\s*pub struct TrialRequest/
     );
+  });
+
+  it('pins valid timeouts for runs and refinements and rejects invalid edits', () => {
+    const limits = { agentTimeoutSecs: 1, checkTimeoutSecs: 86400 };
+    const m = step(
+      trusted(),
+      M.SetTimeoutSecs({ field: 'agentTimeoutSecs', value: '1' }),
+      M.SetTimeoutSecs({ field: 'checkTimeoutSecs', value: '86400' })
+    );
+    for (const value of ['0', '-1', '', '1.5', '86401', 'abc']) {
+      const invalid = transition(
+        m,
+        M.SetTimeoutSecs({ field: 'agentTimeoutSecs', value })
+      );
+      expect(invalid.model).toMatchObject(limits);
+      expect(invalid.toasts).toHaveLength(1);
+    }
+    const { model, run } = running(m);
+    expect(trialRequest(run)).toMatchObject(limits);
+    expect(
+      step(model, M.SetTimeoutSecs({ field: 'checkTimeoutSecs', value: '9' }))
+    ).toMatchObject(limits);
+    const review = withVerdict('passed', 'prior', m);
+    const refined = step({ ...review, refine: 'Add a test' }, M.RefineTrial());
+    expect(trialRequest(refined.runs[0])).toMatchObject(limits);
   });
 
   it('sends no command when none was typed or the check is off', () => {

@@ -123,6 +123,8 @@ export function sampleReceipt(): TrialReceipt {
     protected_edits: run.protected_edits,
     tries: run.turns,
     max_tries: run.max_turns,
+    agent_timeout_secs: 900,
+    check_timeout_secs: 600,
     agent_id: run.agent,
     env: run.env,
     stale_paths: [],
@@ -410,6 +412,8 @@ const frozenRun = (): Run => ({
   setupCommand: '',
   autoVerify: true,
   maxTries: run.max_turns,
+  agentTimeoutSecs: 900,
+  checkTimeoutSecs: 600,
   promptPermissions: true,
   refineOf: null,
 });

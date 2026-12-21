@@ -73,6 +73,8 @@ const runOf = (
   verifyCmd: '',
   setupCommand: '',
   autoVerify: mode === 'edit',
+  agentTimeoutSecs: 900,
+  checkTimeoutSecs: 600,
   maxTries: mode === 'edit' ? 2 : 1,
   promptPermissions: true,
   refineOf: null,
@@ -432,6 +434,35 @@ describe('Thread workbench', () => {
     expect(gone.review).toBeNull();
     expect(sheetState(gone)).toBe('Draft');
   });
+  it('saves validated timeouts per task and restores defaults on a new task', () => {
+    const first = step(
+      desktop(),
+      M.SetTimeoutSecs({ field: 'agentTimeoutSecs', value: '15' }),
+      M.SetTimeoutSecs({ field: 'checkTimeoutSecs', value: '20' })
+    );
+    const next = step(first, M.NewThread());
+    expect(next).toMatchObject({
+      agentTimeoutSecs: 900,
+      checkTimeoutSecs: 600,
+    });
+    const saved = projectData(next);
+    const reloaded = step(
+      initialModel(),
+      M.LoadedWorkspace({
+        rootPath: root,
+        tree: tree(root),
+        project: saved,
+        worktrees: [main, linked],
+        version: 0,
+      }),
+      select(first.activeThreadId!)
+    );
+    expect(reloaded).toMatchObject({
+      agentTimeoutSecs: 15,
+      checkTimeoutSecs: 20,
+    });
+  });
+
   it('runs and settles a task in the default managed worktree', () => {
     const worktreePath =
       '/home/user/.repo-wizard/worktrees/project-12345678/task';
