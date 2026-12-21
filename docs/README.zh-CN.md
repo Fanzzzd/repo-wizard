@@ -147,7 +147,7 @@ rw undo --repo .
 | --- | --- |
 | `--agent NAME\|PATH`、`--model ID` | 选择 agent 和它的模型。默认 agent 是 `opencode`。给路径时运行本地的 ACP 可执行文件。 |
 | `--verify CMD` | 指定检查命令。不指定时由 harness 自动识别。`--no-verify` 关闭检查，结果是 `not_checked`。 |
-| `--setup CMD` | 每次检查前，在全新副本里先跑 setup 命令。应用改动之后，需要你自己在目录里再跑一次。 |
+| `--setup CMD` | 每次检查前，在全新副本里先跑 setup 命令。需要检测到检查命令或指定 `--verify CMD`。应用改动之后，需要你自己在目录里再跑一次。 |
 | `--max-tries N` | 检查失败时的尝试次数，默认 1。 |
 | `--agent-timeout S`、`--check-timeout S` | 默认 agent 900 秒，每次 setup 或检查 600 秒。agent 超时得到 `run_stopped`，检查或 setup 超时得到 `check_not_run`。 |
 | `--trust` | 记录对这个目录的信任确认。没有记录时，`rw run` 不启动 agent，退出码为 14。 |
@@ -169,7 +169,7 @@ rw undo --repo .
 | 15 | `run_stopped` |
 | 130 | SIGINT |
 
-每个结果都有一份 JSON 回执：运行 id、结论 id 和句子、基准提交和指纹、`diff_sha256`、每个文件操作及其 `before_sha256` 和 `after_sha256`、检查命令及其来源（`pinned` 或 `detected`）、证据类别、退出码、执行的测试数、setup 命令、受保护路径上的改动、尝试次数、agent id、`env`、时间戳和 `rw` 版本。回执和撤销用的备份存在 `~/.repo-wizard/state` 下。设置 `RW_STATE_DIR` 可以换位置，但必须在你的目录之外。
+每个结果都有一份 JSON 回执：运行 id、结论 id 和句子、基准提交和指纹、`diff_sha256`、每个文件操作及其 `before_sha256` 和 `after_sha256`、检查命令及其来源（`pinned`、`detected` 或 `none`）、证据类别、退出码、执行的测试数、setup 命令、受保护路径上的改动、尝试次数、agent id、`env`、时间戳和 `rw` 版本。应用失败时，`apply_status` 为 `refused`，`apply_error` 给出原因，`applied` 和 `green` 均为 false。回执保留检查证据。回执和撤销用的备份存在 `~/.repo-wizard/state` 下。设置 `RW_STATE_DIR` 可以换位置，但必须在你的目录之外。
 
 `rw run --responses-url` 以及配套的参数（`--hybrid`、`--terminal-mode`、`--dry-run`、`--max-turns`）是只用于可信容器的评测模式。它们走另一套流程，见 [`rw run` 的各种模式](./BENCHMARKS.md#cli-modes)。不属于所选模式的参数会被拒绝，退出码为 2。
 

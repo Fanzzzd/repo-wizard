@@ -148,6 +148,9 @@ export interface TrialReceipt {
   reason: string | null;
   check_output: string;
   green: boolean;
+  applied: boolean;
+  apply_status: 'not_applied' | 'applied' | 'refused';
+  apply_error: string | null;
 }
 
 /** `TrialFile` in `trial_engine.rs`. Text arrives sanitized by the engine. */

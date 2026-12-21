@@ -137,6 +137,9 @@ export function sampleReceipt(): TrialReceipt {
     // The recording keeps the check's facts, not its text.
     check_output: '',
     green: true,
+    applied: false,
+    apply_status: 'not_applied',
+    apply_error: null,
   };
 }
 

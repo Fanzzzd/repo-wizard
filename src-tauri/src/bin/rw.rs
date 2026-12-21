@@ -46,7 +46,8 @@ const RUN_HELP: &str = "Usage: rw run (<prompt> | - | -- <prompt> | --prompt-fil
   --trust records trust for this folder. A trial copy is not a sandbox.
   Agent, setup and check commands run with your OS permissions and may affect
   things outside this folder. Undo cannot reverse those effects.
-  --setup runs before each check. Defaults to one attempt, 900 seconds for
+  --setup requires a detected or explicit --verify command and runs before
+  each check. Defaults to one attempt, 900 seconds for
   the agent and 600 seconds per setup or check. --json prints the receipt.
   --apply writes only a passed result. --apply-anyway also permits non-green
   changes. Undo with rw undo [--repo DIR] [--trial ID].
@@ -67,7 +68,7 @@ Responses broker benchmark modes for trusted containers only
                    in a trusted container (defaults to 24 turns and 48 calls).
   --hybrid         Shared Turn-0 pack plus inspect/edit/verify tools (Responses broker only);
                    edits are kept unless --dry-run.
-  --dump-prompts   Write the frozen prompts and tool schemas (exits when no prompt is given).
+  --dump-prompts   Write the frozen prompts and tool schemas. Without a prompt, use this flag alone.
   Direct HTTP broker requests use OPENAI_API_KEY when set.";
 
 const UNDO_HELP:&str="Usage: rw undo [--repo DIR] [--trial ID]\nRestore the most recent applied trial or the specified trial.";
@@ -574,6 +575,9 @@ async fn execute_run(opts: &Options, positional: Option<String>) -> Result<Strin
     let run_result = async {
         let prompt = task_prompt(positional, opts.get("--prompt-file"))?;
         let req = opts.request(&opts.root()?, prompt)?;
+        if let Some(dir) = opts.get("--dump-prompts") {
+            dump_prompts(Path::new(dir))?;
+        }
         run_harness_loop(req, progress).await
     }
     .await;
@@ -804,12 +808,13 @@ async fn dispatch(command: CliCommand) -> Result<Option<String>> {
             Ok(Some(serde_json::to_string_pretty(&packed)?))
         }
         CliCommand::Run { positional, opts } => {
-            if let Some(dir) = opts.get("--dump-prompts") {
+            if positional.is_none() && opts.get("--prompt-file").is_none() {
+                let dir = opts
+                    .get("--dump-prompts")
+                    .context("Missing prompt directory")?;
                 dump_prompts(Path::new(dir))?;
-                if positional.is_none() && opts.get("--prompt-file").is_none() {
-                    eprintln!("Wrote frozen prompts and tool schemas to {dir}");
-                    return Ok(None);
-                }
+                eprintln!("Wrote frozen prompts and tool schemas to {dir}");
+                return Ok(None);
             }
             ensure!(
                 opts.get("--responses-url").is_some(),
@@ -834,7 +839,7 @@ fn validate_run(opts: &Options, has_positional: bool) -> Result<()> {
     let broker = has("--responses-url");
     if has("--dump-prompts") && !has_positional && !has("--prompt-file") {
         ensure!(
-            (broker && !TRIAL_ONLY.iter().any(|k| has(k))) || opts.0.len() == 1,
+            opts.0.len() == 1,
             "Standalone --dump-prompts takes no other options."
         );
         return Ok(());
@@ -916,6 +921,14 @@ async fn run_product(opts: Options, positional: Option<String>) -> Result<(u8, O
     let root = opts.root()?;
     let prompt = task_prompt(positional, opts.get("--prompt-file"))?;
     let has = |s| opts.get(s).is_some();
+    if has("--setup") && !has("--verify") {
+        ensure!(
+            repo_wizard::services::trial_check::detect_check(&root)
+                .command
+                .is_some(),
+            "--setup requires a check. Supply --verify CMD or omit --setup."
+        );
+    }
     let lock = match TrialLock::acquire(&root, "rw run") {
         Ok(l) => l,
         Err(e) => return Ok(diagnostic(14, e)),
@@ -992,17 +1005,15 @@ async fn run_product(opts: Options, positional: Option<String>) -> Result<(u8, O
     if interrupted {
         code = 130
     } else if receipt.can_accept() && ((has("--apply") && receipt.green) || has("--apply-anyway")) {
-        match trial_engine::accept_locked(&lock, &id, has("--apply-anyway"), None) {
+        match trial_engine::apply_run_locked(&lock, receipt, has("--apply-anyway")) {
             Ok(r) => {
-                if r.verdict_id == VerdictId::Stale {
-                    code = 13
+                if let Some(reason) = &r.apply_error {
+                    diagnostic(13, reason);
+                    code = 13;
                 }
                 receipt = r;
             }
-            Err(e) => {
-                diagnostic(13, e);
-                code = 13;
-            }
+            Err(e) => return Ok(diagnostic(13, e)),
         }
     }
     let text = if has("--json") {
@@ -2160,6 +2171,53 @@ mod trial_cli_tests {
         process::{Command, Stdio},
         time::Duration,
     };
+    #[tokio::test]
+    async fn rejects_inapplicable_export_flags_before_writing() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let dir = temp.path().join("prompts");
+        for flags in [
+            "--verify true --no-verify",
+            "--max-turns 9",
+            "--verify true",
+            "--no-verify",
+            "--apply",
+            "--apply-anyway",
+            "--setup true",
+            "--trust",
+            "--agent-timeout 3",
+            "--check-timeout 4",
+            "--max-tries 2",
+            "--json",
+            "--dry-run",
+            "--model x",
+            "task --model x --hybrid --max-turns 0",
+        ] {
+            let argv = [
+                "run",
+                "--dump-prompts",
+                dir.to_str().unwrap(),
+                "--responses-url",
+                "http://127.0.0.1:1",
+            ]
+            .into_iter()
+            .chain(flags.split_whitespace())
+            .map(str::to_owned);
+            assert!(route(argv).await.is_err(), "{flags}");
+            assert!(!dir.exists());
+        }
+        route(
+            ["run", "--dump-prompts", dir.to_str().unwrap()]
+                .into_iter()
+                .map(str::to_owned),
+        )
+        .await?;
+        assert_eq!(
+            fs::read_to_string(dir.join("tool_schemas.json"))?,
+            hybrid_tool_schemas_json()
+        );
+        Ok(())
+    }
+
     #[test]
     fn rejects_flags_from_other_engines_and_invalid_limits() {
         for invalid in [
@@ -2244,7 +2302,8 @@ for line in sys.stdin:
         mode=req['params']['prompt'][0]['text']
         if mode=='error': sys.exit(1)
         if mode=='escape': pathlib.Path('unsafe').symlink_to('../outside')
-        if mode=='edit': pathlib.Path('file').write_text('ok')
+        if mode=='readonly': pathlib.Path('file').chmod(0o644)
+        if mode in ('edit','readonly'): pathlib.Path('file').write_text('ok')
         if mode=='wait':
             pathlib.Path(os.environ['RW_TEST_MARKER']).touch()
             time.sleep(60)
@@ -2274,6 +2333,8 @@ for line in sys.stdin:
         let cases: &[(&[&str], i32, &str)] = &[
             (&["--unknown", "edit"], 2, ""),
             (&["wait"], 14, ""),
+            (&["edit", "--setup", "true"], 2, ""),
+            (&["edit", "--no-verify", "--setup", "true"], 2, ""),
             (&["edit", "--trust", "--verify", "true"], 0, "passed"),
             (
                 &["edit", "--verify", "false", "--apply"],
@@ -2310,6 +2371,9 @@ for line in sys.stdin:
                 assert_eq!(receipt["verdict_id"], id);
                 assert_eq!(receipt["schema"], "rw.trial.receipt/1");
                 assert_eq!(receipt["green"], code == 0);
+                if receipt["check_command"].is_null() {
+                    assert_eq!(receipt["check_source"], "none");
+                }
             }
             assert!(!root.join("file").exists() && !marker.exists());
         }
@@ -2320,6 +2384,31 @@ for line in sys.stdin:
             assert!(command("undo", &[]).status()?.success());
             assert!(!root.join("file").exists());
         }
+        let file = root.join("file");
+        fs::write(&file, "old")?;
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o444))?;
+        let out = command(
+            "run",
+            &["readonly", "--verify", "echo '1 passed'", "--apply"],
+        )
+        .output()?;
+        assert_eq!(out.status.code(), Some(13));
+        let receipt: Value =
+            serde_json::from_str(String::from_utf8(out.stdout)?.lines().last().unwrap())?;
+        assert_eq!(receipt["prior_verdict"], "passed");
+        assert_eq!(receipt["tests_run"], 1);
+        assert_eq!(receipt["verdict_id"], "refused");
+        assert_eq!(receipt["apply_status"], "refused");
+        assert_eq!(receipt["apply_error"], "Read-only target file.");
+        assert_eq!(receipt["green"], false);
+        assert_eq!(receipt["applied"], false);
+        assert!(String::from_utf8(out.stderr)?.contains(receipt["apply_error"].as_str().unwrap()));
+        let saved: Value = serde_json::from_reader(fs::File::open(d.path().join("state").join(
+            format!("trial-{}.json", receipt["run_id"].as_str().unwrap()),
+        ))?)?;
+        assert_eq!(receipt, saved["receipt"]);
+        assert_eq!(fs::read_to_string(&file)?, "old");
+        fs::remove_file(file)?;
         let mut proc = command("run", &["wait"]).spawn()?;
         let start = Instant::now();
         while !marker.exists() && start.elapsed() < Duration::from_secs(10) {
@@ -2414,7 +2503,14 @@ for line in sys.stdin:
             let json: Value = serde_json::from_str(&out.context("missing JSON")?)?;
             assert_eq!(actual, code, "{json}");
             assert_eq!(json["verdict_id"], id, "{json}");
-            assert_eq!(json["check_source"], "detected");
+            assert_eq!(
+                json["check_source"],
+                if id == "not_checked" {
+                    "none"
+                } else {
+                    "detected"
+                }
+            );
             Ok(json)
         }
         for (markers, cmd) in [

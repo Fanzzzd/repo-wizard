@@ -180,6 +180,8 @@ export const appliedLocally = (
     partial,
     prior_verdict: r.verdict_id,
     verdict_id: 'applied',
+    applied: true,
+    apply_status: 'applied',
     verdict_sentence: verdictSentence('applied', {
       count: operations.length,
       partial,

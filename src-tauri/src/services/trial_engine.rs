@@ -70,6 +70,15 @@ pub enum TrialEvent {
     Step(String),
 }
 
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ApplyStatus {
+    #[default]
+    NotApplied,
+    Applied,
+    Refused,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TrialReceipt {
     pub schema: String,
@@ -102,6 +111,11 @@ pub struct TrialReceipt {
     pub reason: Option<String>,
     pub check_output: String,
     pub green: bool,
+    #[serde(default)]
+    pub apply_status: ApplyStatus,
+    pub apply_error: Option<String>,
+    #[serde(default)]
+    pub applied: bool,
 }
 impl TrialReceipt {
     fn set(&mut self, id: VerdictId, reason: &str) {
@@ -327,7 +341,11 @@ impl Bundle {
         save(&bundle_path(dir, &self.receipt.run_id)?, self)
     }
     fn load(dir: &Path, id: &str) -> Result<Self> {
-        let b: Self = read(&bundle_path(dir, id)?)?;
+        let mut b: Self = read(&bundle_path(dir, id)?)?;
+        if b.phase == Phase::Applied {
+            b.receipt.applied = true;
+            b.receipt.apply_status = ApplyStatus::Applied;
+        }
         ensure!(b.receipt.run_id == id, "Mismatched trial id.");
         b.validate()?;
         Ok(b)
@@ -782,7 +800,9 @@ fn new_bundle(
         diff_sha256: diff::diff_hash(&[]),
         operations: vec![],
         check_command: check.command.as_deref().map(redact),
-        check_source: if req.verify_cmd.is_some() {
+        check_source: if check.command.is_none() {
+            "none"
+        } else if req.verify_cmd.is_some() {
             "pinned"
         } else {
             "detected"
@@ -811,6 +831,9 @@ fn new_bundle(
         reason: None,
         check_output: String::new(),
         green: false,
+        apply_status: ApplyStatus::NotApplied,
+        apply_error: None,
+        applied: false,
     };
     Bundle {
         phase: Phase::Running,
@@ -1110,6 +1133,41 @@ pub async fn recheck_locked(
     Ok(b.receipt)
 }
 
+/// A non-interactive apply finishes the run. Keep the original check facts
+/// even when a failed write required journal recovery.
+pub fn apply_run_locked(
+    lock: &TrialLock,
+    mut receipt: TrialReceipt,
+    allow_non_green: bool,
+) -> Result<TrialReceipt> {
+    let error = match accept_locked(lock, &receipt.run_id, allow_non_green, None) {
+        Ok(r) if r.verdict_id == VerdictId::Stale => {
+            receipt.stale_paths = r.stale_paths;
+            receipt.set(VerdictId::Stale, "");
+            receipt.verdict_sentence.clone()
+        }
+        Ok(r) => return Ok(r),
+        Err(e) => {
+            let reason = sanitize_filename(&redact(&e.to_string()));
+            receipt.prior_verdict = Some(receipt.verdict_id);
+            receipt.refused_reason = Some(reason.clone());
+            receipt.set(VerdictId::Refused, &reason);
+            reason
+        }
+    };
+    let f = Folder::open(lock)?;
+    let mut b = Bundle::load(&f.dir, &receipt.run_id)?;
+    ensure!(
+        b.root == f.root && b.phase == Phase::Ready,
+        "Cannot record apply refusal. {error}"
+    );
+    receipt.apply_error = Some(error);
+    receipt.apply_status = ApplyStatus::Refused;
+    b.receipt = receipt;
+    b.save(&f.dir)?;
+    Ok(b.receipt)
+}
+
 pub fn accept_trial(
     id: &str,
     allow_non_green: bool,
@@ -1212,6 +1270,8 @@ fn transact(f: &Folder, b: &mut Bundle, undo: bool) -> Result<()> {
             b.post = Some(diff::folder_fingerprint(&f.root)?);
             b.phase = Phase::Applied;
             let reason = b.receipt.reason.take().unwrap_or_default();
+            b.receipt.applied = true;
+            b.receipt.apply_status = ApplyStatus::Applied;
             b.receipt.set(VerdictId::Applied, &reason);
         }
         b.save(&f.dir)

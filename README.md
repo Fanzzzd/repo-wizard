@@ -147,7 +147,7 @@ rw undo --repo .
 | --- | --- |
 | `--agent NAME\|PATH`, `--model ID` | Choose the agent and its model. The default agent is `opencode`. A path runs a local ACP executable. |
 | `--verify CMD` | Pin the check command. Without it the harness detects one. `--no-verify` turns the check off and the result is `not_checked`. |
-| `--setup CMD` | Run a setup command in the fresh copy before each check. After you apply the change, run it yourself in your folder. |
+| `--setup CMD` | Run setup in the fresh copy before each check. Requires a detected check or `--verify CMD`. After you apply the change, run it yourself in your folder. |
 | `--max-tries N` | Tries for a failing check. The default is 1. |
 | `--agent-timeout S`, `--check-timeout S` | The defaults are 900 seconds for the agent and 600 seconds per setup or check. An agent timeout gives `run_stopped`. A check or setup timeout gives `check_not_run`. |
 | `--trust` | Record the trust acknowledgment for this folder. Without a recorded acknowledgment `rw run` starts no agent and exits 14. |
@@ -169,7 +169,7 @@ rw undo --repo .
 | 15 | `run_stopped` |
 | 130 | SIGINT |
 
-Every result has a JSON receipt: the run id, the verdict id and sentence, the base commit and fingerprint, `diff_sha256`, each file operation with `before_sha256` and `after_sha256`, the check command and its source (`pinned` or `detected`), the evidence class, the exit code, the tests run, the setup command, the protected edits, the tries, the agent id, `env`, the timestamps and the `rw` version. Receipts and undo copies are stored under `~/.repo-wizard/state`. Set `RW_STATE_DIR` to move them. The directory must be outside the folder.
+Every result has a JSON receipt: the run id, the verdict id and sentence, the base commit and fingerprint, `diff_sha256`, each file operation with `before_sha256` and `after_sha256`, the check command and its source (`pinned`, `detected` or `none`), the evidence class, the exit code, the tests run, the setup command, the protected edits, the tries, the agent id, `env`, the timestamps and the `rw` version. If applying fails, `apply_status` is `refused`, `apply_error` gives the reason, and `applied` and `green` are false. The receipt keeps the check evidence. Receipts and undo copies are stored under `~/.repo-wizard/state`. Set `RW_STATE_DIR` to move them. The directory must be outside the folder.
 
 `rw run --responses-url` and the flags that go with it (`--hybrid`, `--terminal-mode`, `--dry-run`, `--max-turns`) are benchmark modes for trusted containers. They use a different loop, described in [`rw run` modes](docs/BENCHMARKS.md#cli-modes). A flag that does not belong to the selected mode is rejected with exit 2.
 
