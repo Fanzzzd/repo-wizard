@@ -30,7 +30,7 @@ export const ProbeAcp = Command.make(
           throw Error(
             'Open Repo Wizard on desktop to probe local ACP providers.'
           );
-        return api.probeAcpAgent(config, rootPath || '.');
+        return api.probeAcpAgent(config, rootPath);
       },
       catch: errorText,
     }).pipe(

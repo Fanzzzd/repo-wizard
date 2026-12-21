@@ -659,3 +659,38 @@ async fn default_managed_worktree_can_run_accept_and_finish() -> Result<()> {
     assert_eq!(git_service::list_worktrees(project.path()).await?.len(), 1);
     Ok(())
 }
+#[tokio::test]
+async fn probe_requires_trust_and_uses_an_empty_private_directory() -> Result<()> {
+    if isolated()? {
+        return Ok(());
+    }
+    let project = fixture(false)?;
+    let root = project.path();
+    let log = root.join("probe-log");
+    let script = r#"import sys,json,os,pathlib
+p=pathlib.Path.cwd()
+pathlib.Path(sys.argv[1]).write_text(str(p))
+assert not list(p.iterdir()) and p.stat().st_mode & 0o777 == 0o700
+for line in sys.stdin:
+    msg=json.loads(line)
+    if msg['method']=='session/new':
+        assert os.path.samefile(msg['params']['cwd'],p)
+    print(json.dumps(dict(jsonrpc='2.0',id=msg['id'],result=dict(protocolVersion=1,sessionId='ok'))),flush=True)
+"#;
+    let mut cfg = req(root, EDIT, "").config;
+    cfg.args = vec!["-c".into(), script.into(), log.display().to_string()];
+    let first = acp_service::probe_acp_agent(cfg.clone(), root).await;
+    assert!(
+        !log.exists(),
+        "Untrusted probe launched at {}",
+        fs::read_to_string(&log)?
+    );
+    assert!(first.is_err());
+    acknowledge_folder_trust(root)?;
+    let probe = acp_service::probe_acp_agent(cfg, root).await?;
+    assert!(probe.ok, "{:?}", probe.error);
+    let cwd = PathBuf::from(fs::read_to_string(log)?);
+    assert!(!cwd.starts_with(root.canonicalize()?));
+    assert!(!cwd.exists());
+    Ok(())
+}

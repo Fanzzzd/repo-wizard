@@ -425,6 +425,7 @@ export function hydrate(m: AppModel, s: ThreadSession) {
     confirmation: null,
     recheck: 'idle' as const,
     trustPrompt: null,
+    pendingProbe: null,
     contextVersion: m.serial,
     fileVersion: m.serial,
     fileLoading: false,

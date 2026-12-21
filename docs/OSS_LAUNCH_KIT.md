@@ -35,7 +35,7 @@ A new kind of coding harness. Your agent edits a private copy of your folder, yo
 
 Repo Wizard is a harness for coding agents. I describe a change. My agent edits a private copy of my folder with its own tools. The harness captures the change and runs my check command on it in a second, fresh copy that no agent process used. My folder changes only when I accept, and Undo restores the exact bytes.
 
-The result is one of 12 fixed states, computed only from what the harness observed: the exit code, the parsed check output, the diff and the folder fingerprint. Agent text never affects it. Only "The check passed in a fresh copy." gets the green mark. A check that exits 0 without running a test says "The check finished without running any tests." A change that edits existing tests names them and is not green. If the folder changes after the check, the result is stale and Accept is refused.
+The result is one of 12 fixed states, computed only from what the harness observed: the exit code, the parsed check output, the diff and the folder fingerprint. Agent text never affects it. Only "The check passed in a fresh copy." gets the green mark. A check that exits 0 says "The check finished without running any tests." when a recognized summary reports zero executed tests. A change that edits existing tests names them and is not green. If the folder changes after the check, the result is stale and Accept is refused.
 
 It drives an agent over ACP and runs as a desktop app, a terminal UI (`rw tui`) and a CLI (`rw run`) on one engine. `rw run` writes nothing by default, has an exit code per outcome class and prints a JSON receipt with `--json`.
 
@@ -76,7 +76,7 @@ A new kind of coding harness. Your agent edits a private copy of your folder. Yo
 - **Trial engine.** The desktop app, `rw tui` and `rw run` share one engine. The agent runs in a private copy with its own tools. The check runs in a second, fresh copy that holds your files plus the change. From Run until Accept nothing is written in your folder.
 - **Verdict.** Every result is one of 12 states with a fixed sentence. Only `passed` shows the green mark. A check that runs no tests, a check that is not a test run, a change that edits existing tests and a change with no check each have their own state. The [verdict table](../README.md#verdict-table) lists all of them.
 - **Accept, Undo, Refine.** **Accept** writes every file or none. **Undo** restores the exact bytes and modes. **Refine** sends a follow-up to the agent on top of the change and checks again. A result is bound to the folder state it was computed on: if the folder changes, the result is `stale` and Accept is refused.
-- **Trust prompt.** The first agent run in a folder asks for your acknowledgment of the limits below. `rw run` needs `--trust`.
+- **Trust prompt.** Discovery only looks for executables. The first connection or run in a folder asks you to acknowledge the limits below. Connect lists models in an empty private directory. `rw run` needs `--trust`.
 - **`rw run`.** Review only by default. `--apply` writes a `passed` result, `--apply-anyway` also writes a result that is not green, and `rw undo` restores it. One exit code per outcome class. `--json` prints the receipt.
 - **`rw tui`.** The same engine in a terminal, in the `rw` binary. `rw tui --demo` runs the bundled sample with a scripted agent step and a real check.
 - **Desktop app.** One task, one sheet, one result card. **View diff** opens each changed file against yours. A docked terminal has a **Shell** tab and a **Check** tab. **New task in a worktree** gives a task its own branch and folder.
@@ -99,7 +99,7 @@ Repo Wizard 是一种新的编程 harness。agent 在我目录的私有副本里
 
 具体流程是这样。我用大白话说要改什么，agent 带着它自己的工具在副本里动手。harness 取出改动，放到另一份 agent 没碰过的副本里，跑我项目自己的检查命令。我点 Accept，改动才写进目录，Undo 会把文件按原来的字节放回。
 
-结果是 12 种固定状态之一，依据只有 harness 亲眼看到的东西：退出码、解析出的检查输出、diff 和目录指纹。agent 说什么都不影响结论。只有"The check passed in a fresh copy."带绿色标记。检查退出码是 0 但一个测试都没跑，写的是"The check finished without running any tests."。改动动了已有的测试文件，卡片会点名，也不给绿色。检查之后目录又变了，结果作废，Accept 会被拒绝。
+结果是 12 种固定状态之一，依据只有 harness 亲眼看到的东西：退出码、解析出的检查输出、diff 和目录指纹。agent 说什么都不影响结论。只有"The check passed in a fresh copy."带绿色标记。检查退出码为 0 且能识别的测试摘要显示实际运行了 0 个测试时，才会写"The check finished without running any tests."。改动动了已有的测试文件，卡片会点名，也不给绿色。检查之后目录又变了，结果作废，Accept 会被拒绝。
 
 它通过 ACP 驱动 agent，有桌面应用、终端界面（`rw tui`）和命令行（`rw run`）三种用法，用的是同一个引擎。`rw run` 默认什么都不写，每类结果有自己的退出码，加 `--json` 打印回执。
 

@@ -60,7 +60,7 @@ Every result is one of these 12 states. The desktop app, `rw tui` and `rw run` u
 - **Start.** With no folder open, the window offers **Open repository** and the recent repositories.
 - **Task sheet.** One task, one sheet: the goal, four steps (Copy, Agent, Check, Result) and one result card. There is no chat transcript. Every card has exactly one filled button. **Receipt** opens the facts behind the verdict. The caret next to **Run** offers **Ask a question (no check)**, which runs the agent once without a check and shows its answer.
 - **Change…** One popover holds the agent, the model, the check command, the optional setup command, **Run the check**, **Try again once if the check fails** and **Ask me before the agent uses a tool**. A command you type passes or fails by its exit code only. The settings are fixed while a task is working.
-- **Trust prompt.** The first agent run in a folder asks **Run an agent in this folder?** and states the limits in [Trust and limits](#trust-and-limits). It names the folder and the commands. You are asked once per folder. **Not now** starts nothing.
+- **Trust prompt.** The first connection or run in a folder asks **Run an agent in this folder?** and states the limits in [Trust and limits](#trust-and-limits). It names the folder and the commands. You are asked once per folder. **Not now** starts nothing.
 - **Tool requests.** With **Ask me before the agent uses a tool** on, the sheet shows each request with **Allow once** and **Deny**. A request that names a path outside the trial copy is denied without asking.
 - **View diff.** Monaco shows each changed file as **Your file** against **Change**. **Changes** lists the files and **Details** shows the facts of the open file. Leave with `Esc` or **Back to task**. A green result offers **Accept** here, and any other result leads back to the card. **Accept only this file** writes one file and the result is recorded as an unchecked subset.
 - **Files.** The right pane is closed until you open it. After a run it lists the changed files. For the legacy prompt copy it is the file picker.
@@ -108,7 +108,7 @@ Open a repository in the desktop app. Until an agent is connected, the run butto
 
 Repo Wizard looks for these ACP launch commands on your machine: OpenCode, Claude Agent, Codex, Gemini CLI and Goose. `rw doctor` lists which ones it found. Each agent is a separate program. The automated tests of this repository drive the engine with a stub ACP agent and do not run these products.
 
-Connecting or running an agent starts its local executable with your OS permissions. The agent uses its own tools. Its provider may receive code and may charge for each run.
+Discovery only looks for executables. After you acknowledge folder trust, **Connect** starts the agent in an empty private directory to list models. Connecting and running use your OS permissions. The agent uses its own tools. Its provider may receive code and may charge for each run.
 
 Manual **Legacy prompt copy** is off by default and can be enabled under **Settings → Legacy**. It copies a prompt to the clipboard for a chat window. Nothing runs and nothing is checked.
 
@@ -206,7 +206,7 @@ Protected paths are test files and check configuration that existed before the r
 - **A trial copy is not a sandbox.** The copy separates files. It does not confine a process.
 - **Commands run with your permissions.** The agent, the setup command and the check run as you, with your OS permissions, your environment and your network. They can read and change things outside the folder.
 - **Effects outside the folder are not undone.** Accept and Undo cover the files of the change inside your folder and nothing else.
-- **Trust is asked once per folder.** The first agent run in a folder needs your acknowledgment of the lines above: the trust prompt in the desktop app and `rw tui`, `--trust` for `rw run`. It is recorded in `~/.repo-wizard/state/trust.json`.
+- **Trust is asked once per folder.** The first connection or run in a folder needs your acknowledgment of the lines above: the trust prompt in the desktop app and `rw tui`, `--trust` for `rw run`. It is recorded in `~/.repo-wizard/state/trust.json`.
 - **Tool requests.** An ACP permission request that names a path outside the trial copy is denied. Other requests are allowed, or shown to you when **Ask me before the agent uses a tool** is on. This covers requests the agent chooses to send. It does not stop an agent that acts without asking.
 - **What is not imported.** Accept never writes under `.git/`. A symlink that points outside the folder, a special file and a file over 10 MiB give `refused`. A folder with submodules or a nested repository is refused before the agent starts. Changes to files that Git ignores are left out, and the receipt records how many.
 - **Accept and Undo.** Accept writes every file or none. If one write fails, the files already written are put back and the card says why. Undo is refused when the folder changed after Accept.

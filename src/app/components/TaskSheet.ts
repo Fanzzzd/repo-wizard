@@ -32,6 +32,7 @@ import {
   type H,
 } from '../types';
 import {
+  agentConfig,
   allAgents,
   canRunTask,
   closedLoop,
@@ -599,7 +600,8 @@ function draft(h: H, m: AppModel, state: SheetState) {
 /** Asked once per folder, before its first agent run. */
 function trust(h: H, m: AppModel) {
   const plan = pinnedPlan(m),
-    commands = [plan.setup, plan.check].filter(Boolean);
+    probe = m.pendingProbe && agentConfig(m, m.pendingProbe),
+    commands = probe ? [] : [plan.setup, plan.check].filter(Boolean);
   return [
     goalText(h, m),
     h.article
@@ -625,7 +627,12 @@ function trust(h: H, m: AppModel) {
           h.div.children(
             h.dt('Runs'),
             h.dd.children(
-              h.span('your agent'),
+              h.span(
+                probe
+                  ? inertLine(probe.name) +
+                      ' in an empty private folder to list models'
+                  : 'your agent'
+              ),
               commands.map(command =>
                 h.span.key(command).class('rw-mono').children(command)
               )
@@ -640,10 +647,13 @@ function trust(h: H, m: AppModel) {
         h.div
           .class('rw-card-actions')
           .children(
-            primary(h, 'Trust this folder and run', M.TrustFolder()).attr(
-              'aria-describedby',
-              'trust-notice'
-            ),
+            primary(
+              h,
+              probe
+                ? 'Trust this folder and connect'
+                : 'Trust this folder and run',
+              M.TrustFolder()
+            ).attr('aria-describedby', 'trust-notice'),
             button(h, 'Not now', M.DeclineTrust(), undefined, 'outline')
           )
       ),

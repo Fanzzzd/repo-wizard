@@ -755,7 +755,19 @@ fn probe_timeout_secs(command: &str) -> u64 {
 
 /// Live probe of an ACP agent: runs `initialize` + `session/new` to discover real name, version, and models.
 pub async fn probe_acp_agent(config: AcpAgentConfig, root_path: &Path) -> Result<AcpProbeResult> {
-    let cwd = resolve_abs_cwd(root_path);
+    let parent = super::trial_engine::trusted_state(root_path)?;
+    probe_in_private_dir(config, &parent).await
+}
+
+async fn probe_in_private_dir(config: AcpAgentConfig, parent: &Path) -> Result<AcpProbeResult> {
+    let mut builder = tempfile::Builder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        builder.permissions(std::fs::Permissions::from_mode(0o700));
+    }
+    let probe = builder.prefix("probe-").tempdir_in(parent)?;
+    let cwd = probe.path().canonicalize()?;
     let timeout_secs = probe_timeout_secs(&config.command);
 
     let mut child = match spawn_acp_process(&config, &cwd) {
@@ -773,6 +785,8 @@ pub async fn probe_acp_agent(config: AcpAgentConfig, root_path: &Path) -> Result
         }
     };
 
+    #[cfg(unix)]
+    let _group = super::trial_process::ProcessGroup::watch(&child)?;
     let fut = async {
         let mut stdin = child
             .stdin
@@ -2098,7 +2112,7 @@ for raw in sys.stdin:
         };
 
         // 1. Probe discovers agent info + dynamic model list
-        let probe = probe_acp_agent(cfg.clone(), workspace).await.unwrap();
+        let probe = probe_in_private_dir(cfg.clone(), workspace).await.unwrap();
         assert!(probe.ok, "probe failed: {:?}", probe.error);
         assert_eq!(probe.agent_name, "MockWizardACP");
         assert_eq!(probe.models.len(), 2);
@@ -2173,7 +2187,7 @@ for raw in sys.stdin:
             env: None,
         };
 
-        let probe = probe_acp_agent(cfg, Path::new(".")).await.unwrap();
+        let probe = probe_in_private_dir(cfg, dir.path()).await.unwrap();
         assert!(
             probe.ok,
             "probe with relative Path::new(\".\") failed: {:?}",
@@ -2201,7 +2215,7 @@ for raw in sys.stdin:
                 args: oc.args,
                 env: None,
             };
-            let probe = probe_acp_agent(config.clone(), &cwd).await.unwrap();
+            let probe = probe_in_private_dir(config.clone(), &cwd).await.unwrap();
             assert!(
                 probe.ok,
                 "live opencode acp probe failed: {:?}",

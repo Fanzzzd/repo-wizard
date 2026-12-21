@@ -60,7 +60,7 @@
 - **起始页**　没有打开目录时，窗口给出 **Open repository** 和最近打开的仓库。
 - **任务页**　一个任务一页：目标、四个步骤（Copy、Agent、Check、Result）和一张结果卡片，没有聊天记录。每张卡片只有一个实心按钮。**Receipt** 展开结论背后的事实。**Run** 旁边的箭头里有 **Ask a question (no check)**，让 agent 不带检查跑一次，并显示它的回答。
 - **Change…**　agent、模型、检查命令、可选的 setup 命令、**Run the check**、**Try again once if the check fails** 和 **Ask me before the agent uses a tool** 都在这一个浮层里。你自己输入的命令只按退出码判定通过或失败。任务运行期间这些设置不能改。
-- **信任提示**　一个目录里第一次运行 agent 时，会问 **Run an agent in this folder?**，并写明[信任与限制](#信任与限制)里的限制，同时列出目录和要运行的命令。每个目录只问一次。点 **Not now** 不会启动任何东西。
+- **信任提示**　一个目录里第一次连接或运行 agent 时，会问 **Run an agent in this folder?**，并写明[信任与限制](#信任与限制)里的限制，同时列出目录和要运行的命令。每个目录只问一次。点 **Not now** 不会启动任何东西。
 - **工具请求**　打开 **Ask me before the agent uses a tool** 后，任务页会逐个显示请求，并给出 **Allow once** 和 **Deny**。请求里出现试跑副本之外的路径时，直接拒绝，不再询问。
 - **View diff**　用 Monaco 逐个文件对照 **Your file** 和 **Change**。**Changes** 列出文件，**Details** 显示当前文件的事实。按 `Esc` 或点 **Back to task** 返回。绿色结果在这里可以直接 **Accept**，其他结果会带你回到卡片。**Accept only this file** 只写入一个文件，结果记为未检查的子集。
 - **Files**　右栏默认收起。运行之后列出改过的文件。用旧版提示词复制时，它是文件选择器。
@@ -108,7 +108,7 @@ rw tui --repo . --verify "pnpm test:ui"
 
 Repo Wizard 会在本机查找这些 ACP 启动命令：OpenCode、Claude Agent、Codex、Gemini CLI 和 Goose。`rw doctor` 会列出找到了哪些。每个 agent 都是独立的程序。本仓库的自动化测试用一个桩 ACP agent 驱动引擎，没有运行这些产品。
 
-连接或运行 agent 会以你的系统权限启动它的本地程序。agent 用的是它自己的工具。它的服务商可能收到代码，也可能按次收费。
+查找 agent 时只检查文件，不会启动程序。你确认信任目录后，**Connect** 才会在空的私有目录中启动 agent，获取模型列表。连接和运行都使用你的系统权限。agent 用的是它自己的工具。它的服务商可能收到代码，也可能按次收费。
 
 手动的 **Legacy prompt copy** 默认关闭，可在 **Settings → Legacy** 中开启。它把提示词复制到剪贴板，供聊天窗口使用，不会运行任何东西，也不做检查。
 
@@ -206,7 +206,7 @@ npm 的占位脚本（`echo "Error: no test specified" && exit 1`）视为没有
 - **试跑副本不是沙箱。** 副本隔开的是文件，约束不了进程。
 - **命令以你的权限运行。** agent、setup 命令和检查都以你的身份运行，带着你的系统权限、环境变量和网络，可以读写目录之外的东西。
 - **目录之外的影响不会被撤销。** Accept 和 Undo 只管你目录里属于这份改动的文件。
-- **每个目录只问一次信任。** 一个目录里第一次运行 agent 前，需要你确认上面几条：桌面应用和 `rw tui` 里是信任提示，`rw run` 用 `--trust`。确认记录在 `~/.repo-wizard/state/trust.json`。
+- **每个目录只问一次信任。** 一个目录里第一次连接或运行 agent 前，需要你确认上面几条：桌面应用和 `rw tui` 里是信任提示，`rw run` 用 `--trust`。确认记录在 `~/.repo-wizard/state/trust.json`。
 - **工具请求。** ACP 权限请求里出现试跑副本之外的路径时会被拒绝。其他请求会被允许，打开 **Ask me before the agent uses a tool** 后则交给你决定。这只管得到 agent 主动发来的请求，拦不住不打招呼就动手的 agent。
 - **哪些内容不会导入。** Accept 不会写 `.git/` 下的任何东西。指向目录之外的符号链接、特殊文件和超过 10 MiB 的文件会得到 `refused`。带子模块或嵌套仓库的目录，在 agent 启动前就会被拒绝。对 Git 忽略文件的改动会被略过，回执里记录略过的数量。
 - **Accept 和 Undo。** Accept 要么写入全部文件，要么一个都不写。只要有一个文件写入失败，已经写入的文件会放回原样，卡片上会写明原因。Accept 之后目录又有变化时，Undo 会被拒绝。

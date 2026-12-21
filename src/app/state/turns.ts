@@ -110,7 +110,7 @@ function start(t: Transition, refineOf: string | null) {
 function begin(t: Transition, refineOf: string | null) {
   const m = t.model;
   if ((m.trusted ?? []).includes(m.rootPath)) return start(t, refineOf);
-  t.patch({ preparing: 'single', reviewError: '' });
+  t.patch({ preparing: 'single', pendingProbe: null, reviewError: '' });
   t.issue(results.CheckTrust.make({ rootPath: m.rootPath, run: true }));
 }
 
@@ -138,7 +138,21 @@ export function updateTurn(t: Transition, msg: AppMessage) {
     case 'ProbeAcp': {
       if (isDemoPath(rootPath)) break;
       const config = agentConfig(m, msg.id);
-      if (!config || m.probing.includes(msg.id)) break;
+      if (!config || busy || m.probing.includes(msg.id)) break;
+      if (!rootPath) return send(M.OpenFolder());
+      if (!m.trusted?.includes(rootPath)) {
+        patch({
+          preparing: 'connect',
+          pendingProbe: msg.id,
+          modal: null,
+          menu: null,
+          drawer: null,
+          panel: 'compose',
+          view: 'workspace',
+        });
+        issue(results.CheckTrust.make({ rootPath, run: true }));
+        break;
+      }
       patch({ probing: [...m.probing, msg.id] });
       issue(
         acp.ProbeAcp.make({ config, rootPath, version: m.workspaceVersion })
@@ -383,21 +397,28 @@ export function updateTurn(t: Transition, msg: AppMessage) {
           : known.filter(path => path !== msg.rootPath),
         ...(msg.notice ? { trustNotice: msg.notice } : {}),
       });
-      if (!msg.run || msg.rootPath !== rootPath || m.preparing !== 'single')
+      if (
+        !msg.run ||
+        msg.rootPath !== rootPath ||
+        (m.preparing !== 'single' && m.preparing !== 'connect')
+      )
         break;
       patch({ preparing: null });
       // No agent starts until the engine holds the acknowledgment.
-      if (msg.trusted) start(t, refineTarget(t.model));
-      else patch({ trustPrompt: rootPath });
+      if (!msg.trusted) patch({ trustPrompt: rootPath });
+      else if (m.preparing === 'connect') {
+        patch({ trustPrompt: null, pendingProbe: null });
+        if (m.pendingProbe) send(M.ProbeAcp({ id: m.pendingProbe }));
+      } else start(t, refineTarget(t.model));
       break;
     }
     case 'TrustFolder':
       if (busy || m.trustPrompt !== rootPath) break;
-      patch({ preparing: 'single' });
+      patch({ preparing: m.pendingProbe ? 'connect' : 'single' });
       issue(results.AcknowledgeTrust.make({ rootPath }));
       break;
     case 'DeclineTrust':
-      if (!busy) patch({ trustPrompt: null });
+      if (!busy) patch({ trustPrompt: null, pendingProbe: null });
       break;
     case 'AcpChunk': {
       if (!runs.some(r => r.id === msg.id)) break;

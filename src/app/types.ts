@@ -47,7 +47,7 @@ const Modal = S.Literals([
 const TaskMode = S.Literals(['clipboard', 'single', 'ask']);
 const Mode = S.Literals(['edit', 'qa']);
 const Format = S.Literals(['whole', 'diff', 'unified']);
-const Action = S.Literals(['single', 'copy', 'preview']);
+const Action = S.Literals(['connect', 'single', 'copy', 'preview']);
 const Panel = S.Literals(['compose', 'history']);
 const Menu = S.Literals([
   'studio',
@@ -429,6 +429,7 @@ export const AppModel = S.Struct({
   trusted: S.optionalKey(paths),
   /** The folder waiting on the trust notice before its run starts. */
   trustPrompt: S.optionalKey(maybe),
+  pendingProbe: S.optionalKey(maybe),
   trustNotice: S.optionalKey(str),
   /** A folder edit arrived while the open result was being rechecked. */
   recheck: S.optionalKey(S.Literals(['idle', 'busy', 'dirty'])),

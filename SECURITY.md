@@ -33,7 +33,7 @@ Repo Wizard runs a coding agent and a check command for the user. The desktop ap
 
 ### Trust acknowledgment
 
-The first agent run in a folder requires the user's acknowledgment of this notice:
+Discovery only looks for executables. Connect runs the agent in an empty private directory to list models. Before the first connection or run in a folder, the user must acknowledge the following notice.
 
 > A trial copy is not a sandbox. Agent, setup and check commands run with your OS permissions. They can affect things outside this folder. Undo cannot reverse those effects.
 

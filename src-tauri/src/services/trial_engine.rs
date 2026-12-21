@@ -269,6 +269,16 @@ fn trust(root: &Path, ack: bool) -> Result<bool> {
     let dir = state(Some(&root))?;
     trust_at(&dir, root, ack)
 }
+pub(super) fn trusted_state(root: &Path) -> Result<PathBuf> {
+    let root = root.canonicalize()?;
+    ensure!(root.is_dir(), "Expected a folder.");
+    let dir = state(Some(&root))?;
+    ensure!(
+        trust_at(&dir, root, false)?,
+        "Trust required. {TRUST_NOTICE}"
+    );
+    Ok(dir)
+}
 fn trust_at(dir: &Path, root: PathBuf, ack: bool) -> Result<bool> {
     let lock = private_file(&dir.join("trust.lock"))?;
     lock.lock()?;

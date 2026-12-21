@@ -51,16 +51,18 @@ const probe = (name: string, models: string[]): AcpProbeResult => ({
 const desktop = (
   agents = [agent('claude', 'Claude Code'), agent('codex', 'Codex CLI')]
 ) => step({ ...initialModel(), rootPath: '/repo' }, M.Discovered({ agents }));
+const acknowledged = () => ({ ...desktop(), trusted: ['/repo'] });
 const probed = (m: AppModel, id: string, result: AcpProbeResult) =>
   step(m, M.Probed({ id, version: m.workspaceVersion, probe: result }));
 
 /** A connected folder with a goal typed in. Its trust notice is not yet acknowledged. */
 const armed = (): AppModel => ({
   ...probed(
-    transition(desktop(), M.ConnectAgents()).model,
+    transition(acknowledged(), M.ConnectAgents()).model,
     'claude',
     probe('Claude Code', ['opus'])
   ),
+  trusted: [],
   instructions: '  Give 10% off over $100.  ',
   detected: { command: 'npm test', class: 'tests' },
 });
@@ -118,8 +120,39 @@ afterEach(() => {
 });
 
 describe('Cold start: the run button connects instead of sitting disabled', () => {
+  it('waits for recorded folder trust before Connect, provider selection or a direct probe', () => {
+    for (const action of [
+      M.ConnectAgents(),
+      M.SelectAgent({ id: 'claude' }),
+      M.ProbeAcp({ id: 'claude' }),
+    ]) {
+      const pressed = transition(desktop(), action);
+      expect(names(pressed.jobs)).toEqual(['CheckTrust']);
+      expect(pressed.model.probing).toEqual([]);
+      const asked = transition(pressed.model, unknown);
+      expect(sheetState(asked.model)).toBe('Trust');
+      expect(asked.jobs).toEqual([]);
+      expect(transition(asked.model, M.DeclineTrust()).jobs).toEqual([]);
+      const agreed = transition(asked.model, M.TrustFolder());
+      expect(names(agreed.jobs)).toEqual(['AcknowledgeTrust']);
+      const launch = transition(
+        agreed.model,
+        M.TrustChecked({
+          rootPath: '/repo',
+          trusted: true,
+          notice: '',
+          run: true,
+        })
+      );
+      expect(names(launch.jobs)).toEqual(['ProbeAcp']);
+      expect(launch.model.probing).toEqual(['claude']);
+      expect(launch.model.runs).toEqual([]);
+      expect(launch.model.trustPrompt).toBeNull();
+    }
+  });
+
   it('names the agent it will start and binds its model after one press', () => {
-    const cold = desktop();
+    const cold = acknowledged();
     expect(canRunTask({ ...cold, instructions: 'Fix it' })).toBe(false);
     expect(runReadiness(cold)).toMatchObject({
       kind: 'connect',
@@ -158,7 +191,7 @@ describe('Cold start: the run button connects instead of sitting disabled', () =
   });
 
   it('connects the agent again after a mode switch', () => {
-    const cold = step(desktop(), M.SetTaskMode({ mode: 'single' }));
+    const cold = step(acknowledged(), M.SetTaskMode({ mode: 'single' }));
     const pressed = transition(cold, M.ConnectAgents());
     expect(pressed.jobs.map(job => job.name)).toEqual(['ProbeAcp']);
     const bound = probed(
@@ -185,7 +218,7 @@ describe('Cold start: the run button connects instead of sitting disabled', () =
   });
 
   it('offers Retry with the agent error after a failed connection', () => {
-    const pressed = transition(desktop(), M.ConnectAgents()).model;
+    const pressed = transition(acknowledged(), M.ConnectAgents()).model;
     const failed = probed(pressed, 'claude', {
       ok: false,
       agentName: 'Claude Code',
