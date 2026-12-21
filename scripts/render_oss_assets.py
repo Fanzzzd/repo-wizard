@@ -67,7 +67,7 @@ HERO = {
 BANNER = {
     "hero": (56, 114, 424, 538),
     "desktop": (440, 36, 1131, 611),
-    "terminal": (1122, 308, 1618, 632),
+    "terminal": (1122, 230, 1618, 624),
 }
 # On both cards the whole desktop window is visible. The windows overlap only
 # along the frame, clear of the ladder, evidence and prompt.
@@ -86,7 +86,7 @@ CLEARANCE = 6
 # A frame is rendered at 0.6 em per cell, the advance of IBM Plex Mono.
 # The TUI needs 60 x 16 cells, so the cards shrink the cell and keep the grid.
 TERMINALS = {
-    "banner": {"size": "80x20", "font": 10, "line": 14, "pad": 8, "bar": 28},
+    "banner": {"size": "80x25", "font": 10, "line": 14, "pad": 8, "bar": 28},
     "tui": {"size": "100x28", "font": 14, "line": 20, "pad": 16, "bar": 0},
     "card": {"size": "60x16", "font": 6, "line": 8, "pad": 5, "bar": 16},
     "small": {"size": "60x16", "font": 5, "line": 7, "pad": 4, "bar": 14},
@@ -724,8 +724,8 @@ STYLE = """
 *{box-sizing:border-box}
 html,body{margin:0}
 body{position:relative;overflow:hidden;color:white;font-family:system-ui,"PingFang SC",sans-serif;
- background:radial-gradient(ellipse at 22% 18%,#d476f7 0%,transparent 56%),
- linear-gradient(142deg,#bf56ec 0%,#9037db 46%,#5f24b8 100%)}
+ background:radial-gradient(ellipse at 70% 6%,#c57cff 0%,transparent 62%),
+ linear-gradient(145deg,#5726aa 0%,#4b27a2 48%,#7137d0 100%)}
 body.plain{background:#111018}
 .window{position:absolute;border-radius:12px;overflow:hidden;background:#fff;
  box-shadow:0 24px 56px -12px rgba(24,6,48,.5),0 0 0 1px rgba(255,255,255,.26)}
@@ -769,11 +769,11 @@ h1,p{margin:0}
  color:#ffffffcc;white-space:nowrap}
 .wand{display:block;overflow:visible}
 .banner .hero{left:56px;width:368px}
-.banner .wand{top:114px;width:112px;height:112px}
-.banner h1{top:250px;font-size:62px;line-height:66px;letter-spacing:-1.7px}
-.banner .kind{top:326px;width:368px;font-size:30px;line-height:36px;letter-spacing:-.8px}
-.banner .how{top:414px;width:368px;font-size:16px;line-height:24px;letter-spacing:-.1px}
-.banner .surfaces{top:520px;font-size:13px;line-height:18px}
+.banner .wand{top:118px;width:94px;height:94px}
+.banner h1{top:230px;font-size:62px;line-height:68px;letter-spacing:-1.5px}
+.banner .kind{top:314px;width:368px;font-size:30px;line-height:35px;letter-spacing:-.6px}
+.banner .how{top:404px;width:368px;font-size:16px;line-height:24px;color:#f2ecff}
+.banner .surfaces{top:518px;font-size:13px;line-height:18px;color:#e1d6ff}
 .social .hero{left:28px;width:222px}
 .social .wand{top:50px;width:48px;height:48px}
 .social h1{top:110px;font-size:32px;line-height:36px;letter-spacing:-.9px}

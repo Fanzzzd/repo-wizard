@@ -521,15 +521,16 @@
   flex: none;
   gap: 12px;
   min-width: 0;
-  height: 44px;
+  height: 52px;
   padding-inline: 12px 16px;
   border-bottom: 1px solid var(--border);
-  background: var(--background);
+  background: var(--card);
 }
 .rw-diff-head h1 {
-  flex: none;
-  font-size: 14px;
-  font-weight: 600;
+  margin-left: auto;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text-secondary);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
@@ -705,11 +706,20 @@
 
 @media (max-width: 759px) {
   .rw-top-mid {
-    justify-content: flex-start;
-    padding-left: 4px;
+    flex: none;
+  }
+  .rw-top .rw-identity {
+    flex: 1;
+    margin-right: 0;
+  }
+  .rw-identity .rw-sample {
+    flex: 1;
+    text-align: center;
+    text-wrap: balance;
+    line-height: 14px;
   }
   /* The sample label stays: a recording must say so at every width. */
-  .rw-top .rw-identity > :is(img, .rw-product, .rw-repository),
+  .rw-top .rw-identity > :is(img, .rw-product),
   .rw-top .rw-commands {
     display: none;
   }
@@ -1005,7 +1015,7 @@
   overflow: auto;
   padding: 10px var(--inset);
   border-bottom: 1px solid var(--border);
-  background: var(--background);
+  background: color-mix(in srgb, var(--card) 40%, var(--background));
 }
 .rw-ladder-small {
   display: none;
@@ -1048,7 +1058,7 @@
 }
 .rw-step-row[aria-current] {
   font-weight: 600;
-  background: color-mix(in srgb, var(--brand) 7%, var(--background));
+  background: color-mix(in srgb, var(--brand) 9%, var(--card));
 }
 .rw-step-row[aria-current] .rw-index,
 .rw-current {
@@ -1068,6 +1078,11 @@
 }
 .rw-step-row .rw-link {
   color: var(--text-secondary);
+}
+.rw-step-row .rw-link:last-child,
+.rw-current {
+  min-width: 52px;
+  text-align: center;
 }
 .rw-step-row .rw-link:hover:not(:disabled) {
   color: var(--brand);
@@ -1102,6 +1117,10 @@
 .rw-folder-label {
   min-width: 0;
 }
+.rw-folder > svg {
+  flex: none;
+  color: var(--muted-foreground);
+}
 .rw-folder-rule {
   flex: 1 1 24px;
   min-width: 16px;
@@ -1115,7 +1134,8 @@
   min-height: 0;
   overflow: auto;
   flex: 1;
-  padding: 22px var(--inset);
+  background: var(--card);
+  padding: 20px var(--inset) 12px;
   overflow-wrap: anywhere;
   font-size: 15px;
   line-height: 23px;
@@ -1125,7 +1145,7 @@
   display: grid;
   grid-template-columns: 100px minmax(0, 1fr);
   gap: 14px;
-  padding: 16px 0;
+  padding: 14px 0;
   border: 0;
   border-radius: 0;
   background: transparent;
@@ -1156,56 +1176,95 @@
   line-height: 16px;
 }
 .rw-evidence-line {
-  margin-top: 4px;
+  margin: 2px 0 0 30px;
+  color: var(--muted-foreground);
 }
-/* Both scopes open the diff. They read as two quiet buttons, not as prose links. */
+/* Keep the scope attached to its counts, even at the reflow width. */
 .rw-stats {
   gap: 8px;
   flex-wrap: wrap;
-  padding-bottom: 2px;
+  padding-bottom: 6px;
 }
 .rw-stats .rw-link {
   display: inline-flex;
   align-items: center;
-  min-height: 26px;
-  padding: 0 9px;
-  border: 1px solid var(--border);
+  gap: 10px;
+  min-height: 30px;
+  padding: 0 10px;
   border-radius: 6px;
-  background: var(--card);
+  background: var(--muted);
   color: var(--foreground);
+}
+.rw-stats strong {
+  color: var(--text-secondary);
+  font-variant-caps: all-small-caps;
+  font-size: 15px;
+  letter-spacing: 0.04em;
+}
+.rw-stats span {
   font-family: var(--font-mono);
   font-size: 12px;
+  font-variant-numeric: tabular-nums;
 }
 .rw-stats .rw-link:hover:not(:disabled) {
-  border-color: var(--input);
-  background: var(--card);
+  background: var(--accent);
+  color: var(--foreground);
   text-decoration: none;
+}
+.rw-stats .rw-link:hover strong {
+  color: var(--brand);
 }
 .rw-file-row {
   display: grid;
-  grid-template-columns: 18px minmax(0, 1fr) auto 96px;
+  grid-template-columns: 18px minmax(0, 1fr) auto 86px;
   gap: 12px;
   align-items: center;
   width: 100%;
   min-height: 32px;
   text-align: left;
   border-radius: 4px;
-  padding: 0 6px;
+  padding: 0 6px 0 0;
 }
-.rw-file-row + .rw-file-row {
-  border-top: 1px solid color-mix(in srgb, var(--border) 70%, transparent);
-  border-radius: 0;
+.rw-file-name > span,
+.rw-file-row .rw-stat {
+  color: var(--muted-foreground);
 }
-.rw-file-row:hover,
-.rw-step-row:hover {
-  background: var(--accent);
-}
-.rw-credit {
+.rw-file-row .rw-stat {
+  display: flex;
+  gap: 8px;
   text-align: right;
 }
+.rw-file-row .rw-stat span:first-child {
+  color: var(--foreground);
+}
+.rw-file-row .rw-stat span:last-child {
+  min-width: 3ch;
+}
+.rw-removed,
+.rw-op[data-kind='delete'] {
+  color: var(--destructive);
+}
+.rw-file-row:hover,
+.rw-step-row:not([aria-current]):hover {
+  background: var(--muted);
+}
+.rw-file-row:hover .rw-file-name {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.rw-credit {
+  justify-self: end;
+  font: 500 12px/20px var(--font-sans);
+  padding-inline: 6px;
+  border-radius: 4px;
+  background: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
 .rw-op {
+  text-align: center;
   color: var(--brand);
   font-weight: 600;
+  font-size: 15px;
 }
 .rw-requests {
   white-space: pre-wrap;
@@ -1213,6 +1272,13 @@
 }
 .rw-requests p {
   margin: 0;
+}
+.rw-requests p:not(:last-child) {
+  color: var(--text-secondary);
+}
+.rw-current-sheet .rw-caption {
+  font-size: 12px;
+  color: var(--muted-foreground);
 }
 .rw-evidence-links {
   flex-wrap: wrap;
@@ -1234,11 +1300,31 @@
   font-size: 13px;
 }
 .rw-current-sheet .rw-more summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-block: 0;
   min-height: 30px;
-  line-height: 30px;
+  line-height: 20px;
   font-size: 13px;
   color: var(--text-secondary);
   cursor: pointer;
+}
+.rw-current-sheet .rw-more summary::-webkit-details-marker {
+  display: none;
+}
+.rw-current-sheet .rw-more summary::before {
+  content: '';
+  width: 6px;
+  height: 6px;
+  margin-inline: 2px;
+  flex: none;
+  border-right: 1.5px solid;
+  border-bottom: 1.5px solid;
+  transform: rotate(-45deg);
+}
+.rw-current-sheet .rw-more[open] > summary::before {
+  transform: rotate(45deg);
 }
 .rw-current-sheet .rw-more summary:hover,
 .rw-current-sheet .rw-more[open] > summary {
@@ -1307,29 +1393,34 @@
    lower part, so the field keeps its own 3:1 boundary and focus ring. */
 .rw-prompt-dock {
   flex: none;
-  padding: 10px 32px 14px;
-  border-top: 1px solid var(--border);
-  background: var(--background);
+  padding: 8px 32px 16px;
+  background: var(--card);
 }
 .rw-composer {
+  --composer-edge: var(--input);
+  --composer-radius: 14px;
   display: flex;
   flex-direction: column;
   min-width: 0;
-  border-radius: 12px;
+  border-radius: var(--composer-radius);
+}
+.rw-composer:focus-within {
+  --composer-edge: var(--ring);
 }
 .rw-composer > .rw-goal {
   display: block;
   width: 100%;
-  height: 52px;
+  height: 58px;
   min-height: 44px;
   resize: none;
   field-sizing: fixed;
   margin: 0;
-  padding: 11px 14px 2px;
-  border: 1px solid var(--input);
+  padding: 10px 14px 3px;
+  border: 1px solid var(--composer-edge);
   border-bottom-width: 0;
-  border-radius: 12px 12px 0 0;
+  border-radius: var(--composer-radius) var(--composer-radius) 0 0;
   background: var(--card);
+  caret-color: var(--brand);
   font-size: 15px;
   line-height: 22px;
 }
@@ -1354,14 +1445,14 @@
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 4px 6px;
+  gap: 6px 10px;
   min-width: 0;
   min-height: 46px;
-  padding: 6px 8px 8px 14px;
-  border: 1px solid var(--input);
-  border-top: 0;
-  border-radius: 0 0 12px 12px;
-  background: var(--card);
+  padding: 7px 8px 8px 14px;
+  border: 1px solid var(--composer-edge);
+  border-top-color: var(--border);
+  border-radius: 0 0 var(--composer-radius) var(--composer-radius);
+  background: color-mix(in srgb, var(--muted) 48%, var(--card));
 }
 .rw-composer-bar #prompt-status {
   flex: 0 1 auto;
@@ -1378,8 +1469,12 @@
 }
 .rw-composer-tools {
   gap: 2px;
-  padding-left: 8px;
+}
+.rw-composer-tools::before {
+  content: '';
+  height: 16px;
   border-left: 1px solid var(--border);
+  margin-right: 4px;
 }
 .rw-composer-tools:empty {
   display: none;
@@ -1387,18 +1482,22 @@
 .rw-composer-actions {
   gap: 8px;
   margin-left: auto;
+  flex-wrap: wrap;
+  justify-content: flex-end;
 }
 /* Utilities: quiet text that gains a pill on hover. */
 .rw-composer-tools > button,
 .rw-composer-tools .rw-menu-trigger {
+  gap: 5px;
   height: 30px;
   min-height: 30px;
   min-width: 30px;
-  padding-inline: 8px;
+  padding-inline: 7px;
   border-radius: 6px;
   font-size: 13px;
   font-weight: 500;
   color: var(--muted-foreground);
+  justify-content: center;
 }
 .rw-composer-tools > button:hover:not(:disabled),
 .rw-composer-tools .rw-menu-trigger:hover {
@@ -1407,15 +1506,17 @@
 }
 /* Secondary and primary share one height, radius and type. */
 .rw-composer-actions > button {
-  height: 32px;
-  min-height: 32px;
+  height: auto;
+  min-height: 34px;
+  gap: 6px;
+  white-space: normal;
   padding-inline: 12px;
   border-radius: 8px;
   font-size: 13px;
   font-weight: 600;
 }
 .rw-composer-actions > button:not([data-primary]) {
-  border-color: color-mix(in srgb, var(--input) 55%, var(--card));
+  border-color: var(--input);
   background: var(--card);
   color: var(--foreground);
 }
@@ -1432,7 +1533,7 @@
 /* An unsent draft holds every Accept path. The status says so with a lock. */
 .rw-prompt-dock[data-held] #prompt-status {
   color: var(--warning);
-  font-weight: 500;
+  font-weight: 600;
 }
 .rw-held-mark {
   display: inline-flex;
@@ -1454,8 +1555,8 @@
   flex: 1;
 }
 .rw-diff-head .rw-segments button[aria-pressed='true'] {
-  background: var(--accent);
-  color: var(--foreground);
+  background: var(--card);
+  color: var(--brand);
   border-color: var(--input);
 }
 .rw-review .rw-change-list {
@@ -1495,12 +1596,19 @@
   }
   .rw-ladder-small summary strong {
     white-space: nowrap;
+    color: var(--brand);
   }
   .rw-ladder-small summary svg {
     flex: none;
   }
+  .rw-ladder-small summary .truncate {
+    flex: 1;
+  }
+  .rw-ladder-small details[open] summary > svg {
+    transform: rotate(180deg);
+  }
   .rw-current-sheet {
-    padding-block: 12px;
+    padding-block: 8px;
     font-size: 14px;
     line-height: 21px;
   }
@@ -1513,6 +1621,17 @@
     font-size: 17px;
     line-height: 24px;
   }
+  .rw-activity {
+    gap: 4px;
+    margin-bottom: 4px;
+    padding-bottom: 8px;
+  }
+  .rw-evidence-links {
+    padding-top: 4px;
+  }
+  .rw-evidence-line {
+    margin-left: 0;
+  }
   .rw-requests {
     line-height: 22px;
   }
@@ -1523,9 +1642,19 @@
     flex-wrap: wrap;
   }
   .rw-file-row {
-    grid-template-columns: 12px minmax(0, 1fr) auto auto;
+    grid-template-columns: 12px minmax(0, 1fr) auto 68px;
     gap: 6px;
     padding-inline: 0;
+  }
+  .rw-file-row .rw-stat {
+    gap: 4px;
+  }
+  .rw-stats .rw-link {
+    flex: 1 1 120px;
+    flex-direction: column;
+    justify-content: center;
+    gap: 0;
+    padding: 2px 4px;
   }
   .rw-file-row span,
   .rw-stat,
@@ -1536,30 +1665,39 @@
   .rw-prompt-dock {
     padding: 8px 12px max(8px, env(safe-area-inset-bottom));
   }
-  /* Two lines of a draft fit exactly. */
   .rw-composer > .rw-goal {
-    height: 48px;
-    padding: 8px 12px 0;
+    height: 54px;
+    padding: 8px 12px 4px;
     font-size: 16px;
     line-height: 20px;
   }
-  /* Status and tools share the first row; the actions wrap to a right-aligned
-     row only when they do not fit beside them. */
+  /* Keep the primary action within thumb reach beneath the tools. */
   .rw-composer-bar {
-    gap: 0 4px;
-    padding: 2px 6px 4px 12px;
+    gap: 2px 4px;
+    padding: 0 7px 7px;
   }
   .rw-composer-bar #prompt-status {
     flex: 1 1 120px;
+    padding: 4px 0 4px 4px;
     font-size: 12px;
     line-height: 16px;
   }
-  .rw-composer-tools {
-    padding-left: 0;
-    border-left: 0;
+  .rw-composer-tools::before,
+  .rw-composer-tools > button svg,
+  .rw-composer-tools > div:first-of-type svg {
+    display: none;
   }
   .rw-composer-actions {
-    gap: 6px;
+    gap: 8px;
+    flex: 1 0 100%;
+  }
+  /* A single action such as Stop fits beside its status when tools are absent. */
+  .rw-composer-tools:empty + .rw-composer-actions:has(> button:only-child) {
+    flex: 0 1 auto;
+    min-width: 96px;
+  }
+  .rw-composer-bar:has(> .rw-composer-tools:empty) {
+    padding-top: 7px;
   }
   .rw-composer-tools > button,
   .rw-composer-tools .rw-menu-trigger,
@@ -1568,13 +1706,21 @@
     padding-inline: 8px;
   }
   .rw-composer-actions > button {
-    padding-inline: 12px;
+    flex: 1 1 auto;
+    padding-inline: 8px;
+    font-size: 14px;
+  }
+  .rw-composer-actions:has(> :nth-child(3)) > button {
+    font-size: 13px;
+    padding-inline: 5px;
+    gap: 4px;
   }
   .rw-diff-head {
     height: auto;
-    min-height: 52px;
+    min-height: 60px;
     gap: 4px;
-    padding-inline: 6px;
+    padding-inline: 8px;
+    justify-content: space-between;
     flex-wrap: wrap;
   }
   .rw-diff-head button {
@@ -1585,6 +1731,15 @@
     position: relative;
     inset: auto;
     max-height: 60%;
+  }
+}
+@container (max-width: 359px) {
+  .rw-composer-tools {
+    margin-left: auto;
+  }
+  .rw-composer-actions > button {
+    padding-inline: 5px;
+    font-size: 13px;
   }
 }
 @media (max-height: 500px) {
@@ -1604,16 +1759,18 @@
 }
 
 .rw-prompt-dock .rw-goal::placeholder {
-  color: var(--text-secondary);
+  color: var(--muted-foreground);
   opacity: 1;
 }
 .rw-diff-head .rw-segments button {
   width: auto;
   flex: none;
-  padding-inline: 10px;
+  padding-inline: 12px;
+  font-size: 13px;
 }
 .rw-diff-head .rw-segments {
   width: auto;
+  background: var(--muted);
 }
 .rw-prompt-dock .rw-run-hint {
   color: var(--text-secondary);

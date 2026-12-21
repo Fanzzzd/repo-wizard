@@ -26,10 +26,19 @@
   border-bottom: 1px solid var(--border);
   padding-inline: 12px;
   --control-size: 30px;
-  gap: 5px;
+  gap: 6px;
+}
+.rw-top > button,
+.rw-top .rw-identity > button {
+  justify-content: center;
+}
+.rw-top .rw-identity > button[aria-pressed='true'] {
+  color: var(--brand);
+  background: var(--muted);
 }
 .rw-identity {
-  margin-right: 6px;
+  gap: 10px;
+  margin-right: 4px;
 }
 .rw-product {
   font-size: 16px;
@@ -46,7 +55,8 @@
   margin-left: 6px;
   max-width: 18vw;
   min-height: 32px;
-  padding: 0 8px;
+  padding: 0 10px;
+  gap: 8px;
   border-radius: 7px;
   background: var(--background);
   font-size: 13px;
@@ -102,6 +112,19 @@
   flex: none;
   font: 500 11px/18px var(--font-sans);
   color: var(--muted-foreground);
+}
+@media (min-width: 760px) {
+  .rw-sample {
+    padding-inline: 8px;
+    line-height: 22px;
+    border-radius: 6px;
+    background: var(--muted);
+  }
+}
+@media (max-width: 759px) {
+  .rw-top .rw-identity {
+    gap: 2px;
+  }
 }
 .rw-actions,
 .rw-rules {
@@ -629,7 +652,9 @@
   }
 
   .rw-repository {
-    max-width: 14vw;
+    max-width: 16vw;
+    flex: none;
+    padding-inline: 4px;
   }
 
   .rw-sample {

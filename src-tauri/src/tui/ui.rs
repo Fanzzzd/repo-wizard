@@ -87,13 +87,10 @@ impl Canvas<'_> {
             };
         }
         let len = (right.width() as u16).min(w - 2);
-        self.bold(
-            2,
-            0,
-            w - len - 1,
-            &clip(&project, (w - len - 1).into()),
-            Label,
-        );
+        let room = w - len - 1;
+        let project = clip(&project, room.into());
+        self.text(2, 0, room, &project, Label);
+        self.bold(2, 0, room.min(app.project.width() as u16), &project, Text);
         // Only the sample marker is accented. Step and folder status read as facts.
         let x = self.w - 2 - len;
         self.text(x, 0, len, &right, Label);
@@ -128,6 +125,9 @@ impl Canvas<'_> {
                 .fold((0, 0), |(a, r), f| (a + f.added, r + f.removed));
             let stats = format!("+{a} -{r}");
             let active = head == Some(&s.id);
+            if active && self.theme.depth == Depth::Rgb {
+                self.background(1, y, self.w - 2, 1, Raised);
+            }
             let id = if active && app.task.last_attempt.is_none() {
                 app.turn
                     .result
@@ -160,7 +160,13 @@ impl Canvas<'_> {
                 &clip(&self.theme.glyphs(&ask), (end - x - 1).into()),
                 if active { Text } else { Label },
             );
-            self.text(end, y, self.w - end, &stats, Label);
+            self.text(
+                end,
+                y,
+                self.w - end,
+                &stats,
+                if active { Violet } else { Muted },
+            );
             y += 1;
         }
         if !line {
@@ -400,7 +406,8 @@ impl Canvas<'_> {
             let x = if compact { 3 } else { 11 };
             let width = (self.w / 3).min(40);
             self.text(x, y, 2, mark, Violet);
-            self.text(x + 2, y, width, &clip(&file.path, width.into()), Text);
+            let ink = if delta.is_some() { Text } else { Label };
+            self.text(x + 2, y, width, &clip(&file.path, width.into()), ink);
             self.text(x + width + 3, y, 11, &file.stats(), Label);
             if !steps.is_empty() {
                 self.text(
@@ -432,9 +439,13 @@ impl Canvas<'_> {
         for (i, line) in visible.iter().enumerate() {
             self.text(4, top + i as u16, self.w - 6, line, Text);
         }
+        let mut tone = Label;
+        let mut note_x = 2;
         let note = if !t.notice.is_empty() {
+            tone = Amber;
             t.notice.clone()
         } else if app.permission.is_some() {
+            tone = Amber;
             "Agent requests permission · Ctrl+P review".into()
         } else if let Some(n) = app.preview {
             format!("Preview step {n} · read only · Esc return · /use {n}")
@@ -443,14 +454,16 @@ impl Canvas<'_> {
         } else if t.goal.text.starts_with('/') {
             "Tab complete · Enter command · Esc cancel".into()
         } else if !t.goal.text.is_empty() && app.task.pointer.is_some() {
+            tone = Amber;
             "Send or clear your draft first.".into()
         } else if t.pending() {
-            let cmd = if t.result.as_ref().unwrap().green {
-                "/accept"
+            let (cmd, ink) = if t.result.as_ref().unwrap().green {
+                ("/accept", Violet)
             } else {
-                "/accept anyway"
+                ("/accept anyway", Amber)
             };
-            format!("{cmd} writes {} files to {}.", t.files.len(), app.project)
+            note_x = self.bold(2, top - 2, self.w - 4, cmd, ink);
+            format!(" writes {} files to {}.", t.files.len(), app.project)
         } else if t.applied() {
             "Type the next change · /undo restores the last write".into()
         } else if t
@@ -462,13 +475,7 @@ impl Canvas<'_> {
         } else {
             "Enter an instruction · /help for commands".into()
         };
-        self.text(
-            2,
-            top - 2,
-            self.w - 4,
-            &note,
-            if t.notice.is_empty() { Label } else { Amber },
-        );
+        self.text(note_x, top - 2, self.w - note_x - 2, &note, tone);
         if app.demo
             && t.goal.text.is_empty()
             && !app.busy()
@@ -483,8 +490,20 @@ impl Canvas<'_> {
                 self.text(2, self.h - 2, self.w - 4, &format!("Next: {goal}"), Label);
             }
         }
-        self.text(2, self.h - 1, self.w - 4, hints(app), Muted);
+        self.key_hints(app);
         top - 2
+    }
+    fn key_hints(&mut self, app: &App) {
+        let mut x = 2;
+        let y = self.h - 1;
+        for hint in hints(app).split(" · ") {
+            if x > 2 {
+                x = self.text(x, y, 3, " · ", Faint);
+            }
+            let (key, action) = hint.split_at(hint.find(' ').unwrap_or(hint.len()));
+            x = self.text(x, y, self.w - x, key, Label);
+            x = self.text(x, y, self.w - x, action, Muted);
+        }
     }
     fn overlay(&mut self, app: &App, view: Overlay) {
         let w = self.w - 4;
@@ -564,7 +583,7 @@ impl Canvas<'_> {
             }
             self.text(2, y, w, line, if *sign == '-' { Rose } else { Text });
         }
-        self.text(2, self.h - 1, w, hints(app), Muted);
+        self.key_hints(app);
     }
 }
 pub(super) fn hints(app: &App) -> &'static str {

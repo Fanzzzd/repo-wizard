@@ -8,6 +8,11 @@ import {
   CircleX,
   Clipboard,
   Eye,
+  FileDiff,
+  Folder,
+  FolderInput,
+  Undo2,
+  Redo2,
   Ellipsis,
   MessageCircleQuestion,
   Pencil,
@@ -346,7 +351,7 @@ const changeMenu = (h: H, m: AppModel, text = 'Change…') =>
     m,
     'change',
     'Change agent, model, check and setup',
-    null,
+    Settings2,
     () => changeBody(h, m),
     { text, align: 'start' }
   );
@@ -669,8 +674,20 @@ const excerpt = (output: string) =>
 const counts = (stat: { added: number; removed: number }) =>
   '+' + stat.added + ' -' + stat.removed;
 const diff = (step = false) => M.ShowDiff({ step });
-const summary = (files: readonly TrialFile[]) =>
-  plural(files.length, 'file') + ' · ' + counts(totalStat(files));
+function scopeLink(h: H, files: readonly TrialFile[], step = false) {
+  const summary =
+    plural(files.length, 'file') + ' · ' + counts(totalStat(files));
+  const label = step ? 'this step' : 'whole change';
+  return h.button
+    .class('rw-link')
+    .attrs({
+      type: 'button',
+      'data-review-source': step ? 'delta' : 'total',
+      'aria-label': 'View diff for ' + label + ', ' + summary,
+    })
+    .on('click', diff(step))
+    .children(h.strong(label), ' ', h.span(summary));
+}
 function stepRow(h: H, m: AppModel, step: TaskStep, history = false) {
   const current = shownStep(m)?.id === step.id && !!m.review;
   const verdict =
@@ -756,6 +773,7 @@ function ladder(h: H, m: AppModel) {
   // The boundary is a rule: rows above it are in the folder, rows below are pending.
   const folder = () =>
     h.div.class('rw-folder').children(
+      icon(h, Folder, 14),
       h.span.class('rw-folder-label').children(line),
       h.span.class('rw-folder-rule').attr('aria-hidden', 'true'),
       undo &&
@@ -813,6 +831,7 @@ function ladder(h: H, m: AppModel) {
               ),
               m.review?.receipt.green &&
                 h.span
+                  .class('rw-pass')
                   .attrs({
                     role: 'img',
                     'aria-label': m.review.receipt.verdict_sentence,
@@ -855,6 +874,9 @@ function sheetResult(h: H, m: AppModel) {
         p => p.epoch === step?.epoch && p.touched.some(t => t.path === f.path)
       )
       .map(p => p.ordinal);
+    const path = inertLine(f.path);
+    const split = path.lastIndexOf('/') + 1;
+    const stat = fileStat(f);
     return h.button
       .key(f.path)
       .class('rw-file-row')
@@ -863,6 +885,7 @@ function sheetResult(h: H, m: AppModel) {
       .children(
         h.span
           .class('rw-op')
+          .attr('data-kind', kind)
           .attr(
             'aria-label',
             !kind
@@ -882,8 +905,18 @@ function sheetResult(h: H, m: AppModel) {
                   ? '-'
                   : ''
           ),
-        h.span.class('rw-file-name').children(inertLine(f.path)),
-        h.span.class('rw-stat').children(counts(fileStat(f))),
+        h.span
+          .class('rw-file-name')
+          .children(h.span(path.slice(0, split)), path.slice(split)),
+        h.span
+          .class('rw-stat')
+          .children(
+            h.span('+' + stat.added),
+            ' ',
+            h.span
+              .class(stat.removed ? 'rw-removed' : '')
+              .children('-' + stat.removed)
+          ),
         h.span
           .class('rw-credit')
           .children(
@@ -973,17 +1006,9 @@ function sheetResult(h: H, m: AppModel) {
                 .class('rw-stats')
                 .children(
                   !!s.files.length
-                    ? link(h, summary(s.files), diff()).attr(
-                        'data-review-source',
-                        'total'
-                      )
+                    ? scopeLink(h, s.files)
                     : h.span('0 files pending'),
-                  !applied &&
-                    !!s.delta &&
-                    link(h, 'this step ' + summary(latest), diff(true)).attr(
-                      'data-review-source',
-                      'delta'
-                    )
+                  !applied && !!s.delta && scopeLink(h, latest, true)
                 ),
               ...files.map(file)
             )
@@ -1240,7 +1265,7 @@ export function PromptDock(h: H, m: AppModel) {
       h,
       acceptLabel,
       propose(),
-      locked ? Lock : undefined,
+      locked ? Lock : filled ? FolderInput : undefined,
       filled ? 'brand' : 'outline',
       locked
     ).attrs({
@@ -1393,9 +1418,12 @@ export function PromptDock(h: H, m: AppModel) {
     status = 'Accept writes to ' + folder + '.';
     action = r?.green
       ? accept(true)
-      : primary(h, 'View diff', diff()).attr('data-review-source', 'diff');
+      : primary(h, 'View diff', diff(), FileDiff).attr(
+          'data-review-source',
+          'diff'
+        );
     secondary = r?.green
-      ? button(h, 'View diff', diff(), undefined, 'outline').attr(
+      ? button(h, 'View diff', diff(), FileDiff, 'outline').attr(
           'data-review-source',
           'diff'
         )
@@ -1426,7 +1454,10 @@ export function PromptDock(h: H, m: AppModel) {
           ? modKey('Enter') + ' to send · Enter for a new line.'
           : 'Describe the change.';
     secondary = pending && [
-      button(h, 'View diff', diff()).attr('data-review-source', 'diff'),
+      button(h, 'View diff', diff(), FileDiff).attr(
+        'data-review-source',
+        'diff'
+      ),
       accept(),
     ];
     action = connect
@@ -1476,11 +1507,14 @@ export function PromptDock(h: H, m: AppModel) {
                 task?.pointer &&
                 !draft &&
                 isIdle(m) &&
-                button(h, 'Back one', M.BackOne()).attr('title', modKey('[')),
+                button(h, 'Back one', M.BackOne(), Undo2).attr(
+                  'title',
+                  modKey('[')
+                ),
               showTools &&
                 !!task?.redo.length &&
                 !draft &&
-                button(h, 'Redo', M.RedoStep()),
+                button(h, 'Redo', M.RedoStep(), Redo2),
               showTools && settings,
               showTools && more
             ),
