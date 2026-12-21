@@ -79,10 +79,13 @@ struct Holder {
     surface: String,
     started_at: u64,
 }
+pub use TrialLock as FolderLock;
+
 #[derive(Debug)]
 pub struct TrialLock {
     file: File,
     pub(super) root: PathBuf,
+    pub(super) temporary_state: Option<tempfile::TempDir>,
 }
 
 impl TrialLock {
@@ -123,7 +126,11 @@ impl TrialLock {
         })?;
         file.write_all(&bytes)?;
         file.set_len(bytes.len() as u64)?;
-        Ok(Self { file, root })
+        Ok(Self {
+            file,
+            root,
+            temporary_state: None,
+        })
     }
 }
 

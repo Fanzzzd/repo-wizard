@@ -3,15 +3,13 @@
   › Give customers 10% off when their order is over $100.
 
   ╭─ Working ────────────────────────────────────────────────────────────────────────────────────╮
+  │  Agent attempt 1.                                                                    0:14    │
   │                                                                                              │
-  │  ✓ Read     4 files                                                                          │
-  │  ● Edit     writing the change · try 1 of 2                                            0:14  │
-  │  ○ Check    npm test                                                                         │
-  │  ○ Result                                                                                    │
+  │  Check   npm test                                                                            │
+  │  Updating the discount calculation.                                                          │
   │                                                                                              │
   ╰──────────────────────────────────────────────────────────────────────────────────────────────╯
 
-  The change is tried in your folder for the check, then put back.
 
 
 
@@ -25,4 +23,6 @@
 
 
 
- Sample project. Prepared change, no AI call.                  [Esc] Cancel run  [?] Help  [q] Quit
+
+
+ Scripted agent. Real check.                                                [Esc] Cancel   [q] Quit

@@ -75,7 +75,7 @@ impl Theme {
         }
     }
     pub fn glyphs(&self, s: &str) -> String {
-        let mut clean = sanitize(s);
+        let mut clean = repo_wizard::services::trial_sanitize::sanitize_filename(s);
         if self.ascii {
             for (from, to) in [
                 ('✓', "v"),
@@ -99,51 +99,4 @@ impl Theme {
         }
         clean
     }
-}
-
-// Strip CSI, OSC, DCS and other control strings (including their 8-bit forms).
-pub fn sanitize(s: &str) -> String {
-    let mut chars = s.chars().peekable();
-    let mut out = String::new();
-    while let Some(c) = chars.next() {
-        let code = match c {
-            '\x1b' => chars.next(),
-            '\u{9b}' => Some('['),
-            '\u{9d}' => Some(']'),
-            '\u{90}' | '\u{98}' | '\u{9e}' | '\u{9f}' => Some('P'),
-            _ => {
-                if !c.is_control() {
-                    out.push(c);
-                }
-                continue;
-            }
-        };
-        match code {
-            Some('[') => {
-                chars.by_ref().find(|c| ('@'..='~').contains(c));
-            }
-            Some(']' | 'P' | '^' | '_' | 'X') => {
-                while let Some(ch) = chars.next() {
-                    if matches!(ch, '\x07' | '\u{9c}')
-                        || (ch == '\x1b' && chars.next_if_eq(&'\\').is_some())
-                    {
-                        break;
-                    }
-                }
-            }
-            Some(' '..='/') => {
-                chars.by_ref().find(|c| ('0'..='~').contains(c));
-            }
-            _ => (),
-        }
-    }
-    out
-}
-
-#[test]
-fn sanitize_external_strings() {
-    assert_eq!(
-        sanitize("a\x1b[31mb\x1b[0m\x1b]52;c;bad\x07c\u{9b}1m\u{9d}bad\x1b\\\n\r\t\x00\x7f\u{84}"),
-        "abc"
-    );
 }

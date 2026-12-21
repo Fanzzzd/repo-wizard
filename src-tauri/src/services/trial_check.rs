@@ -35,6 +35,8 @@ pub struct DetectedCheck {
     pub command: Option<String>,
     pub class: CheckClass,
 }
+pub use detect_check as detect_trial_check;
+
 pub fn detect_check(root: &Path) -> DetectedCheck {
     let has = |p: &str| root.join(p).is_file();
     let read = |p: &str| fs::read_to_string(root.join(p)).unwrap_or_default();
@@ -189,7 +191,7 @@ pub fn parse_summary(output: &str) -> CheckSummary {
             if ran || line.contains("[no test") {
                 go = Some(go.unwrap_or(false) || ran)
             }
-        } else if line.starts_with("# tests ") || line.starts_with("# pass ") {
+        } else if matches!(words.as_slice(), ["#" | "ℹ", "tests" | "pass", ..]) {
             if let Some(n) = words.get(2).and_then(|s| s.parse().ok()) {
                 result = count(n, "node")
             }
@@ -496,6 +498,8 @@ mod tests {
             ("ok pkg 0.01s [no tests to run]", 0),
             ("? pkg [no test files]", 0),
             ("# tests 0", 0),
+            ("ℹ tests 5\nℹ pass 5", 5),
+            ("ℹ tests 5\nℹ pass 0\nℹ skipped 5", 0),
             ("# tests 5\n# pass 5", 5),
             ("# tests 5\n# pass 0\n# skipped 5", 0),
             ("No tests found, exiting with code 0", 0),

@@ -7,27 +7,49 @@
     "executed": true,
     "exit_code": 0
   },
+  "check_source": "detected",
+  "diff_sha256": "b421c338181f51160c44d5e49fff877dba4c3f1e8cd1c7ffc4a8040a67b5dd50",
+  "env": "copied",
+  "evidence_class": "tests",
   "files_changed": 2,
-  "files_read": 4,
+  "files_read": 2,
   "max_turns": 2,
+  "operations": [
+    {
+      "after_sha256": "46a7ca34fd735a870d0dcd86f0ceaf0236ab3cb301267ef4e6e6dd5f569c5408",
+      "before_sha256": "d952a6f1560a792c35d4a0fe405693a3bf224da016ab2c87b875940136c342a3",
+      "kind": "modify",
+      "mode_after": 420,
+      "mode_before": 420,
+      "path": "src/cart.js",
+      "symlink_after": false,
+      "symlink_before": false
+    },
+    {
+      "after_sha256": "84c74331322ade203d1de7729b2cf18512ce2f6b6b4af9fcf52a39ce3a906eee",
+      "before_sha256": "5eb3b1690477dedac7aa532544bfd81978b065c114562419a0b916f1e5862cc5",
+      "kind": "modify",
+      "mode_after": 420,
+      "mode_before": 420,
+      "path": "src/discounts.js",
+      "symlink_after": false,
+      "symlink_before": false
+    }
+  ],
   "packed": [
     {
       "mode": "full",
-      "path": "docs/pricing.md"
-    },
-    {
-      "mode": "skeleton",
       "path": "src/cart.js"
     },
     {
-      "mode": "skeleton",
-      "path": "src/discounts.js"
-    },
-    {
       "mode": "full",
-      "path": "test/discounts.test.js"
+      "path": "src/discounts.js"
     }
   ],
+  "protected_edits": [],
   "removed": 1,
-  "turns": 1
+  "setup_command": null,
+  "tests_run": 5,
+  "turns": 1,
+  "verdict_id": "passed"
 }

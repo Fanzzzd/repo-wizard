@@ -2,15 +2,15 @@
 
   › Give customers 10% off when their order is over $100.
 
-  ✓ Read 4   ✓ Edit 2   ✗ Check failed   ● Check failed
-
-  ╭─ Check failed ───────────────────────────────────────╮
-  │  ✗ The check still fails after 2 tries.              │
-  │    2 files  +6 -1   npm test  failed                 │
-  │  Review the diff before accepting.                   │
-  │  [d] Diff  [r] Run again  [a] Accept  [u] Discard    │
+  Check failed   ·   diff b421c338181f
+  ╭─ Review ─────────────────────────────────────────────╮
+  │ ○ The check failed.                                  │
+  │   Assertion failed.                                  │
+  │   Expected 1200.                                     │
+  │   2 files  +6 -1  ·  5 tests · exit 1                │
+  │   Accept writes the change to your folder.           │
+  │ [a] Accept anyway   [e] Refine   [u] Discard         │
   ╰──────────────────────────────────────────────────────╯
 
 
-
- Sample: prepared change, no AI call.    [d] Diff  [?] Help
+   [d] Diff [f] Files [c] Check [t] Shell [?] Help [q] Quit

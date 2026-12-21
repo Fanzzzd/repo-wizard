@@ -1,19 +1,17 @@
  [*] shop-app · main   check npm test                     SAMPLE · sample-agent
 
-  ✓ Free shipping over $50 · 1 file +4 · npm test passed
+  ✓ Free shipping over $50 · 2 files +6 -1 · npm test passed
 
   › Give customers 10% off when their order is over $100.
 
   ╭─ Working ────────────────────────────────────────────────────────────────╮
+  │  Agent attempt 1.                                                0:14    │
   │                                                                          │
-  │  ✓ Read     4 files                                                      │
-  │  ● Edit     writing the change · try 1 of 2                        0:14  │
-  │  ○ Check    npm test                                                     │
-  │  ○ Result                                                                │
+  │  Check   npm test                                                        │
+  │  Updating the discount calculation.                                      │
   │                                                                          │
   ╰──────────────────────────────────────────────────────────────────────────╯
 
-  The change is tried in your folder for the check, then put back.
 
 
 
@@ -21,4 +19,6 @@
 
 
 
- Sample: prepared change, no AI call.      [Esc] Cancel run  [?] Help  [q] Quit
+
+
+ Scripted agent. Real check.                            [Esc] Cancel   [q] Quit

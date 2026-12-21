@@ -2,23 +2,23 @@
 
   › Give customers 10% off when their order is over $100.
 
-  ✓ Read 4   ✓ Edit 2   ✓ Check passed   ● Ready
+  Check passed   ·   diff b421c338181f
 
   ╭─ Ready ──────────────────────────────────────────────────────────────────╮
   │                                                                          │
-  │  ✓ The change passed your check.                                         │
+  │ ✓ The check passed in a fresh copy.                                      │
   │                                                                          │
-  │    Changed   2 files   +6 -1                                             │
-  │    Check     npm test   passed                                           │
+  │   Changed   2 files  +6 -1                                               │
+  │   Check     npm test  ·  5 tests · exit 0                                │
+  │   Tries     1 of 2                                                       │
+  │   Accept writes the change to your folder.                               │
   │                                                                          │
-  │  Files unchanged. Accept writes the change.                              │
-  │  [Enter] Accept    [u] Discard                                           │
+  │ [Enter] Accept   [e] Refine   [u] Discard                                │
+  │                                                                          │
   ╰──────────────────────────────────────────────────────────────────────────╯
 
 
 
 
 
-
-
- Sample: prepared change, no AI call.   [d] Diff  [f] Files  [?] Help  [q] Quit
+                       [d] Diff [f] Files [c] Check [t] Shell [?] Help [q] Quit

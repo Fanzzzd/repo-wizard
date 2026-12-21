@@ -551,3 +551,61 @@ async fn detects_submodule_pointers_and_stale_reopened_changes() -> Result<()> {
     assert_eq!(fs::read_to_string(root.join("a"))?, "post accept");
     Ok(())
 }
+
+#[tokio::test]
+async fn rechecks_use_clean_copies_and_preserve_applied_undo() -> Result<()> {
+    if isolated()? {
+        return Ok(());
+    }
+    let d = fixture(false)?;
+    let root = d.path().canonicalize()?;
+    let external = tempfile::tempdir()?;
+    let control = external.path().join("control");
+    fs::write(&control, "echo '1 passed'")?;
+    let cmd = format!("test -f setup && test -f a && . {control:?}");
+    let mut request = req(&root, EDIT, &cmd);
+    request.setup_command = Some("test ! -f setup && touch setup".into());
+    let original = run(request.clone()).await?;
+    assert_eq!(original.verdict_id, Passed);
+    let lock = TrialLock::acquire(&root, "rw tui")?;
+    let id = &original.run_id;
+    fs::write(&control, "echo 'NO TESTS RAN'")?;
+    let recheck = |mut q: TrialRequest| {
+        q.run_id = Uuid::new_v4().to_string();
+        recheck_locked(q, &lock, Some(id), Arc::new(|_| {}))
+    };
+    let r = recheck(request.clone()).await?;
+    assert_eq!(r.verdict_id, NoTestsRan);
+    assert!(!r.green);
+    assert_eq!(r.diff_sha256, original.diff_sha256);
+    assert_eq!(fs::read_to_string(root.join("a"))?, "original");
+    assert!(!root.join("setup").exists());
+    accept_locked(&lock, id, true, None)?;
+    fs::write(&control, "echo '1 passed'")?;
+    let r = recheck(request.clone()).await?;
+    assert!(r.green && r.verdict_id == Applied && r.check_verdict() == Passed);
+    fs::write(&control, "echo failure; exit 3")?;
+    let r = recheck(request.clone()).await?;
+    assert!(!r.green && r.check_verdict() == CheckFailed);
+    assert_eq!(r.exit_code, Some(3));
+    fs::write(&control, "sleep 30")?;
+    request.run_id = Uuid::new_v4().to_string();
+    let cancel = request.run_id.clone();
+    let r = recheck_locked(
+        request,
+        &lock,
+        Some(id),
+        Arc::new(move |e| {
+            if matches!(e,TrialEvent::Step(s) if s.starts_with("Check")) {
+                assert!(cancel_trial(&cancel));
+            }
+        }),
+    )
+    .await?;
+    assert!(!r.green && r.check_verdict() == RunStopped && r.exit_code.is_none());
+    assert!(!root.join("setup").exists());
+    assert_eq!(fs::read_to_string(root.join("a"))?, "new");
+    undo_locked(&lock, Some(id))?;
+    assert_eq!(fs::read_to_string(root.join("a"))?, "original");
+    Ok(())
+}

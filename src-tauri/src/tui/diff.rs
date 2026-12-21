@@ -3,6 +3,7 @@ use std::path::Path;
 #[derive(Default)]
 pub struct FileStat {
     pub path: String,
+    pub kind: String,
     pub added: usize,
     pub removed: usize,
     pub rows: Vec<(char, String)>,

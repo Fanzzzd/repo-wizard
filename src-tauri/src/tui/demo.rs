@@ -4,7 +4,7 @@ use serde_json::{json, Value};
 use std::{
     env, fs,
     io::{self, BufRead, Write},
-    path::{Path, PathBuf},
+    path::PathBuf,
     process::Command,
 };
 
@@ -29,7 +29,7 @@ pub const FILES: &[(&str, &str)] = project!(
 pub struct Sample {
     pub root: PathBuf,
     pub agent: AcpAgentConfig,
-    pub node: bool,
+
     _temp: tempfile::TempDir,
 }
 
@@ -46,12 +46,14 @@ pub fn prepare() -> Result<Sample> {
     for (name, text) in FILES {
         let file = root.join(name);
         fs::create_dir_all(file.parent().unwrap())?;
-        fs::write(file, text)?;
+        fs::write(&file, text)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(file, fs::Permissions::from_mode(0o644))?;
+        }
     }
     let root = root.canonicalize()?;
-    let reply = temp.path().join("reply/change.md");
-    fs::create_dir_all(reply.parent().unwrap())?;
-    fs::write(&reply, include_str!("../../../samples/shop-app/change.md"))?;
     if available("git") {
         for args in [
             &["init", "-b", "main"][..],
@@ -85,30 +87,26 @@ pub fn prepare() -> Result<Sample> {
         id: AGENT.into(),
         name: AGENT.into(),
         command: env::current_exe()?.to_string_lossy().into_owned(),
-        args: agent_args(&reply),
+        args: agent_args(),
         env: None,
     };
     Ok(Sample {
         root,
         agent,
-        node: available("node"),
+
         _temp: temp,
     })
 }
 
 #[cfg(not(test))]
-fn agent_args(reply: &Path) -> Vec<String> {
-    vec![
-        "__sample-agent".into(),
-        "--reply".into(),
-        reply.to_string_lossy().into_owned(),
-    ]
+fn agent_args() -> Vec<String> {
+    vec!["__sample-agent".into()]
 }
 
 // A unit-test binary starts in libtest. Dispatch to the same stdio server in a
 // fresh child, so tests do not depend on a pre-existing build of rw.
 #[cfg(test)]
-fn agent_args(_: &Path) -> Vec<String> {
+fn agent_args() -> Vec<String> {
     vec![
         "--exact".into(),
         "tui::demo::sample_agent_stdio".into(),
@@ -118,16 +116,60 @@ fn agent_args(_: &Path) -> Vec<String> {
 #[test]
 fn sample_agent_stdio() {
     if env::args().any(|arg| arg == "tui::demo::sample_agent_stdio") {
-        serve(&["--reply".into(), "../reply/change.md".into()]).unwrap();
+        serve(&[]).unwrap();
     }
 }
 
-pub fn serve(args: &[String]) -> Result<()> {
+pub const EDIT_FILES: [&str; 2] = ["src/cart.js", "src/discounts.js"];
+
+fn edit_sample() -> Result<()> {
+    let root = env::current_dir()?;
     ensure!(
-        args.len() == 2 && args[0] == "--reply",
-        "Expected --reply FILE"
+        root.file_name()
+            .is_some_and(|s| s.to_string_lossy().starts_with("agent-")),
+        "Expected an agent copy."
     );
-    let reply = fs::read_to_string(&args[1])?;
+    let [cart, discounts] = EDIT_FILES;
+    for file in EDIT_FILES {
+        ensure!(
+            fs::canonicalize(file)? == root.join(file),
+            "Unexpected sample path."
+        );
+    }
+    let cart_text = fs::read_to_string(cart)?;
+    let discounts_text = fs::read_to_string(discounts)?;
+    if cart_text.contains("discountFor(subtotal)") {
+        return Ok(());
+    }
+    ensure!(
+        cart_text.contains("return subtotal;") && discounts_text.contains("return 0;"),
+        "Unexpected sample content."
+    );
+    fs::write(
+        cart,
+        format!(
+            "import {{ discountFor }} from './discounts.js';\n\n{}",
+            cart_text.replace(
+                "return subtotal;",
+                "return subtotal - discountFor(subtotal);"
+            )
+        ),
+    )?;
+    fs::write(
+        discounts,
+        format!(
+            "const BIG_ORDER = 10000;\n\n{}",
+            discounts_text.replace(
+                "  return 0;",
+                "  if (subtotal > BIG_ORDER) return Math.round(subtotal * 0.1);\n  return 0;"
+            )
+        ),
+    )?;
+    Ok(())
+}
+
+pub fn serve(args: &[String]) -> Result<()> {
+    ensure!(args.is_empty(), "Unexpected sample argument.");
     let mut out = io::stdout().lock();
     for line in io::stdin().lock().lines() {
         let request: Value = serde_json::from_str(&line?)?;
@@ -141,15 +183,14 @@ pub fn serve(args: &[String]) -> Result<()> {
             Some("session/new") => json!({"sessionId":"sample"}),
             Some("session/set_model") => json!({"modelId":request["params"]["modelId"]}),
             Some("session/prompt") => {
-                for chunk in reply.split_inclusive('\n') {
-                    writeln!(
-                        out,
-                        "{}",
-                        json!({"jsonrpc":"2.0","method":"session/update","params":{
-                            "sessionId":"sample","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":chunk}}
-                        }})
-                    )?;
-                }
+                edit_sample()?;
+                writeln!(
+                    out,
+                    "{}",
+                    json!({"jsonrpc":"2.0","method":"session/update","params":{
+                        "sessionId":"sample","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Updated the cart and discount calculation."}}
+                    }})
+                )?;
                 json!({"stopReason":"end_turn"})
             }
             _ => bail!("Unsupported sample method"),

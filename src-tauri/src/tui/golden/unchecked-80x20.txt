@@ -2,19 +2,19 @@
 
   › Give customers 10% off when their order is over $100.
 
-  ✓ Read 4   ✓ Edit 2   ○ Check not run   ● Unchecked
-
-  ╭─ Unchecked ──────────────────────────────────────────────────────────────╮
-  │                                                                          │
-  │  ○ Ready, not checked.                                                   │
-  │                                                                          │
-  │    Changed   2 files   +6 -1                                             │
-  │    Check     -   not run                                                 │
-  │                                                                          │
-  │  No check ran for this change.                                           │
-  │  [d] Diff  [r] Run again  [a] Accept  [u] Discard                        │
+  Not checked   ·   diff b421c338181f
+  ╭─ Review ─────────────────────────────────────────────────────────────────╮
+  │ ○ No check ran.                                                          │
+  │   2 files  +6 -1  ·  none                                                │
+  │   Accept writes the change to your folder.                               │
+  │ [a] Accept anyway   [e] Refine   [u] Discard                             │
   ╰──────────────────────────────────────────────────────────────────────────╯
 
 
 
- Sample: prepared change, no AI call.   [d] Diff  [f] Files  [?] Help  [q] Quit
+
+
+
+
+
+                       [d] Diff [f] Files [c] Check [t] Shell [?] Help [q] Quit

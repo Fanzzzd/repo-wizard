@@ -1,7 +1,7 @@
  [*] shop-app · main   check npm test                     SAMPLE · sample-agent
 
-
-
+  sample-agent edits a private copy. Accept writes the change.
+  Check   npm test
 
 
 
@@ -11,14 +11,14 @@
 
 
     /diff   Show the last change
-    /files  List files read and changed
-    /check  Run the check now
-    /undo   Put back the last kept change
+    /files  List changed files
+    /check  Run the check in a fresh copy
+    /undo   Restore files from the last Accept
     /clear  Clear this session
     /shell  Open your shell in this folder
-    /help   List every key
+    /help   List commands and keys
     /quit   Quit
 
   › /█
 
- Sample: prepared change, no AI call.  [Enter] Run  [Tab] Complete  [Esc] Close
+ Scripted agent. Real check.           [Enter] Run  [Tab] Complete  [Esc] Close

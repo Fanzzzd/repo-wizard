@@ -107,24 +107,36 @@ impl TrialReceipt {
     fn set(&mut self, id: VerdictId, reason: &str) {
         self.verdict_id = id;
         self.reason = (!reason.is_empty()).then(|| sanitize_filename(reason));
-        self.green = !self.partial
-            && trial_check::is_green(if id == VerdictId::Applied {
-                self.prior_verdict.unwrap_or(id)
+        self.green = !self.partial && trial_check::is_green(self.check_verdict());
+        self.verdict_sentence = self.sentence(id);
+        self.finished_at = now();
+    }
+    pub fn check_verdict(&self) -> VerdictId {
+        if self.verdict_id == VerdictId::Applied {
+            if self.partial {
+                VerdictId::NotChecked
             } else {
-                id
-            });
-        self.verdict_sentence = trial_check::verdict_sentence(
+                self.prior_verdict.unwrap_or(VerdictId::NotChecked)
+            }
+        } else {
+            self.verdict_id
+        }
+    }
+    pub fn check_sentence(&self) -> String {
+        self.sentence(self.check_verdict())
+    }
+    fn sentence(&self, id: VerdictId) -> String {
+        trial_check::verdict_sentence(
             id,
             VerdictContext {
-                reason,
+                reason: self.reason.as_deref().unwrap_or_default(),
                 protected: &self.protected_edits,
                 stale: &self.stale_paths,
                 count: self.operations.len(),
                 class: self.evidence_class,
                 partial: self.partial,
             },
-        );
-        self.finished_at = now();
+        )
     }
     pub fn can_accept(&self) -> bool {
         use VerdictId::*;
@@ -146,6 +158,7 @@ impl TrialReceipt {
 #[serde(rename_all = "snake_case")]
 enum Phase {
     Running,
+    Rechecking,
     Ready,
     Applying,
     Applied,
@@ -213,6 +226,9 @@ fn trust(root: &Path, ack: bool) -> Result<bool> {
     let root = root.canonicalize()?;
     ensure!(root.is_dir(), "Expected a folder.");
     let dir = state(Some(&root))?;
+    trust_at(&dir, root, ack)
+}
+fn trust_at(dir: &Path, root: PathBuf, ack: bool) -> Result<bool> {
     let lock = private_file(&dir.join("trust.lock"))?;
     lock.lock()?;
     let path = dir.join("trust.json");
@@ -305,7 +321,10 @@ struct Folder {
 impl Folder {
     fn open(lock: &TrialLock) -> Result<Self> {
         let root = lock.root.clone();
-        let dir = state(Some(&root))?;
+        let dir = match &lock.temporary_state {
+            Some(temp) => private_dir(temp.path())?,
+            None => state(Some(&root))?,
+        };
         let folder = private_dir(&dir.join(key(&root)))?;
         let f = Self { dir, folder, root };
         f.recover()?;
@@ -352,7 +371,13 @@ impl Folder {
             let mut b = Bundle::load(&self.dir, &id)?;
             ensure!(b.root == self.root, "Mismatched trial folder.");
             match b.phase {
-                Phase::Running => {
+                Phase::Rechecking if b.post.is_some() => {
+                    b.phase = Phase::Applied;
+                    b.receipt.prior_verdict = Some(VerdictId::RunStopped);
+                    b.receipt
+                        .set(VerdictId::Applied, "The previous check was interrupted.");
+                }
+                Phase::Running | Phase::Rechecking => {
                     b.receipt.set(
                         VerdictId::RunStopped,
                         "The previous session ended unexpectedly.",
@@ -407,9 +432,32 @@ pub fn recover_interrupted() -> Result<()> {
     Ok(())
 }
 
+/// Keep sample receipts and trust records scoped to the temporary project.
+pub fn temporary_session(root: &Path, surface: &str) -> Result<TrialLock> {
+    let mut lock = TrialLock::acquire(root, surface)?;
+    let mut builder = tempfile::Builder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        builder.permissions(fs::Permissions::from_mode(0o700));
+    }
+    let temp = builder.prefix("rw-sample-").tempdir()?;
+    let dir = private_dir(temp.path())?;
+    ensure!(
+        !dir.starts_with(&lock.root),
+        "State must be outside the sample."
+    );
+    trust_at(&dir, lock.root.clone(), true)?;
+    lock.temporary_state = Some(temp);
+    Ok(lock)
+}
+
 pub fn reclaim_trial_state(root: &Path) -> Result<Option<TrialReceipt>> {
     let lock = TrialLock::acquire(root, "recovery")?;
-    let f = Folder::open(&lock)?;
+    reclaim_locked(&lock)
+}
+pub fn reclaim_locked(lock: &TrialLock) -> Result<Option<TrialReceipt>> {
+    let f = Folder::open(lock)?;
     let last = f.folder.join("last.json");
     if !last.try_exists()? {
         return Ok(None);
@@ -434,7 +482,10 @@ fn refresh(f: &Folder, id: &str) -> Result<Bundle> {
 }
 pub fn get_trial(root: &Path, id: &str) -> Result<TrialReceipt> {
     let lock = TrialLock::acquire(root, "review")?;
-    let b = refresh(&Folder::open(&lock)?, id)?;
+    get_locked(&lock, id)
+}
+pub fn get_locked(lock: &TrialLock, id: &str) -> Result<TrialReceipt> {
+    let b = refresh(&Folder::open(lock)?, id)?;
     ensure!(b.phase != Phase::Undone, "This trial has been undone.");
     Ok(b.receipt)
 }
@@ -446,21 +497,50 @@ pub struct TrialFile {
 }
 pub fn trial_files(root: &Path, id: &str) -> Result<Vec<TrialFile>> {
     let lock = TrialLock::acquire(root, "review")?;
-    let b = refresh(&Folder::open(&lock)?, id)?;
+    Ok(review_locked(&lock, id)?.1)
+}
+pub fn review_locked(lock: &TrialLock, id: &str) -> Result<(TrialReceipt, Vec<TrialFile>)> {
+    let b = refresh(&Folder::open(lock)?, id)?;
     let text = |img: Option<diff::FileImage>| {
         img.map(|img| match std::str::from_utf8(&img.bytes) {
             Ok(s) if !s.contains('\0') => sanitize_plain(s),
             _ => format!("[binary, {} bytes]", img.bytes.len()),
         })
     };
-    Ok(b.ops
+    let files = b
+        .ops
         .into_iter()
         .map(|op| TrialFile {
             path: sanitize_filename(&op.path),
             before: text(op.before),
             after: text(op.after),
         })
-        .collect())
+        .collect();
+    Ok((b.receipt, files))
+}
+
+// Dismiss the review without forgetting an applied trial's undo journal.
+pub fn finish_trial(lock: &TrialLock, id: &str) -> Result<()> {
+    dismiss(lock, id, Phase::Applied)
+}
+pub fn discard_trial(lock: &TrialLock, id: &str) -> Result<()> {
+    dismiss(lock, id, Phase::Ready)
+}
+fn dismiss(lock: &TrialLock, id: &str, phase: Phase) -> Result<()> {
+    let f = Folder::open(lock)?;
+    let b = Bundle::load(&f.dir, id)?;
+    ensure!(
+        b.root == f.root && b.phase == phase,
+        "Cannot dismiss this trial."
+    );
+    let last = f.folder.join("last.json");
+    if last.try_exists()? && read::<String>(&last)? == id {
+        fs::remove_file(last)?;
+    }
+    if phase == Phase::Ready {
+        fs::remove_file(bundle_path(&f.dir, id)?)?;
+    }
+    Ok(())
 }
 
 type Answers = HashMap<String, tokio::sync::oneshot::Sender<bool>>;
@@ -565,7 +645,10 @@ pub async fn run_locked(
     );
     req.root_path = lock.root.clone();
     let f = Folder::open(lock)?;
-    ensure!(get_folder_trust(&f.root)?, "Trust required. {TRUST_NOTICE}");
+    ensure!(
+        trust_at(&f.dir, f.root.clone(), false)?,
+        "Trust required. {TRUST_NOTICE}"
+    );
     ensure!(
         req.max_tries > 0 && req.agent_timeout_secs > 0 && req.check_timeout_secs > 0,
         "Limits must be positive."
@@ -573,13 +656,7 @@ pub async fn run_locked(
     ensure!(!req.prompt.trim().is_empty(), "Empty task.");
     let path = bundle_path(&f.dir, &req.run_id)?;
     ensure!(!path.try_exists()?, "Trial id already in use.");
-    let stop = Arc::new(Notify::new());
-    {
-        let mut runs = RUNS.lock().unwrap();
-        ensure!(!runs.contains_key(&req.run_id), "Trial already running.");
-        runs.insert(req.run_id.clone(), stop.clone());
-    }
-    let _registration = Registration(req.run_id.clone());
+    let (_registration, stop) = register(&req.run_id)?;
     let started_at = now();
     let base = diff::folder_fingerprint(&f.root)?;
     let check = pinned_check(&req);
@@ -598,12 +675,52 @@ pub async fn run_locked(
         );
         seed = previous.ops;
     }
+    let mut b = new_bundle(&req, &check, base, started_at);
+    f.begin(&b)?;
+    emit(TrialEvent::Pinned(check.clone()));
+    let result = tokio::select! {
+        biased;
+        _=stop.notified()=>Ok((VerdictId::RunStopped,"Cancelled.".into())),
+        result=attempts(&req,&f,&mut b,seed,&check,&emit)=>result,
+    };
+    let (id, reason) = result.unwrap_or_else(|_| {
+        (
+            VerdictId::RunStopped,
+            "Could not prepare or finish the trial copy.".into(),
+        )
+    });
+    b.receipt.set(id, &reason);
+    if b.stale().is_err() {
+        b.receipt
+            .set(VerdictId::RunStopped, "Could not recheck the folder.");
+    }
+    b.phase = Phase::Ready;
+    f.settle(&b)?;
+    Ok(b.receipt)
+}
+
+fn register(id: &str) -> Result<(Registration, Arc<Notify>)> {
+    let stop = Arc::new(Notify::new());
+    {
+        let mut runs = RUNS.lock().unwrap();
+        ensure!(!runs.contains_key(id), "Trial already running.");
+        runs.insert(id.to_owned(), stop.clone());
+    }
+    Ok((Registration(id.to_owned()), stop))
+}
+
+fn new_bundle(
+    req: &TrialRequest,
+    check: &DetectedCheck,
+    base: Fingerprint,
+    started_at: u64,
+) -> Bundle {
     let receipt = TrialReceipt {
         schema: "rw.trial.receipt/1".into(),
         run_id: req.run_id.clone(),
         verdict_id: VerdictId::RunStopped,
         verdict_sentence: String::new(),
-        base_commit: diff::base_commit(&f.root),
+        base_commit: diff::base_commit(&req.root_path),
         base_fingerprint: base.digest.clone(),
         diff_sha256: diff::diff_hash(&[]),
         operations: vec![],
@@ -638,36 +755,15 @@ pub async fn run_locked(
         check_output: String::new(),
         green: false,
     };
-    let mut b = Bundle {
+    Bundle {
         phase: Phase::Running,
-        root: f.root.clone(),
+        root: req.root_path.clone(),
         base,
         ops: vec![],
         receipt,
         created_dirs: vec![],
         post: None,
-    };
-    f.begin(&b)?;
-    emit(TrialEvent::Pinned(check.clone()));
-    let result = tokio::select! {
-        biased;
-        _=stop.notified()=>Ok((VerdictId::RunStopped,"Cancelled.".into())),
-        result=attempts(&req,&f,&mut b,seed,&check,&emit)=>result,
-    };
-    let (id, reason) = result.unwrap_or_else(|_| {
-        (
-            VerdictId::RunStopped,
-            "Could not prepare or finish the trial copy.".into(),
-        )
-    });
-    b.receipt.set(id, &reason);
-    if b.stale().is_err() {
-        b.receipt
-            .set(VerdictId::RunStopped, "Could not recheck the folder.");
     }
-    b.phase = Phase::Ready;
-    f.settle(&b)?;
-    Ok(b.receipt)
 }
 
 fn redact(text: &str) -> String {
@@ -793,88 +889,9 @@ async fn attempts(
         };
         diff::install(&fresh, &b.ops, false, &[])?;
         let mut tail = String::new();
-        for (setup, command) in req
-            .setup_command
-            .iter()
-            .map(|s| (true, s))
-            .chain([(false, cmd)])
-        {
-            let name = if setup { "Setup" } else { "Check" };
-            emit(TrialEvent::Step(format!("{name} in a fresh copy.")));
-            let send = emit.clone();
-            let output = Arc::new(Mutex::new(Vec::new()));
-            let buf = output.clone();
-            let outcome = check_service::run_check(
-                CheckRequest {
-                    run_id: req.run_id.clone(),
-                    root_path: fresh.clone(),
-                    command: command.clone(),
-                    timeout_secs: Some(req.check_timeout_secs),
-                },
-                move |CheckEvent::Output(bytes)| {
-                    send(TrialEvent::Check(sanitize_check_sgr(&redact(
-                        &String::from_utf8_lossy(&bytes),
-                    ))));
-                    let mut out = buf.lock().unwrap();
-                    let n = bytes
-                        .len()
-                        .min((4 * 1024 * 1024usize).saturating_sub(out.len()));
-                    out.extend_from_slice(&bytes[..n]);
-                },
-            )
-            .await;
-            let Ok(outcome) = outcome else {
-                return Ok((CheckNotRun, format!("{name} could not start.")));
-            };
-            let raw = output.lock().unwrap();
-            let text = redact(&String::from_utf8_lossy(&raw));
-            r.check_output = sanitize_plain(&text)
-                .lines()
-                .take(12)
-                .collect::<Vec<_>>()
-                .join("\n")
-                .chars()
-                .take(4096)
-                .collect();
-            if outcome.cancelled {
-                return Ok((RunStopped, "Cancelled.".into()));
-            }
-            if outcome.timed_out {
-                return Ok((CheckNotRun, format!("{name} timed out.")));
-            }
-            if setup {
-                if !outcome.passed {
-                    return Ok((CheckNotRun, "Setup failed.".into()));
-                }
-                continue;
-            }
-            r.exit_code = outcome.exit_code;
-            tail = sanitize_plain(&redact(&outcome.tail));
-            let summary = trial_check::parse_summary(if raw.len() == 4 * 1024 * 1024 {
-                &tail
-            } else {
-                &text
-            });
-            r.tests_run = summary.tests_run;
-            let (id, class) = trial_check::classify(
-                req.verify_cmd.is_some(),
-                check.class,
-                r.exit_code,
-                &summary,
-                !r.protected_edits.is_empty(),
-            );
-            r.evidence_class = class;
-            if id != CheckFailed || turn == req.max_tries {
-                return Ok((
-                    id,
-                    if id == CheckNotRun {
-                        "Check command unavailable or interrupted."
-                    } else {
-                        ""
-                    }
-                    .into(),
-                ));
-            }
+        let verdict = check_copy(req, check, cmd, &fresh, r, emit, &mut tail).await?;
+        if verdict.0 != CheckFailed || turn == req.max_tries {
+            return Ok(verdict);
         }
         fs::remove_dir_all(&fresh)?;
         seed = b.ops.clone();
@@ -884,6 +901,185 @@ async fn attempts(
         );
     }
     unreachable!()
+}
+
+async fn check_copy(
+    req: &TrialRequest,
+    check: &DetectedCheck,
+    cmd: &str,
+    fresh: &Path,
+    r: &mut TrialReceipt,
+    emit: &Emit,
+    tail: &mut String,
+) -> Result<(VerdictId, String)> {
+    use VerdictId::*;
+
+    for (setup, command) in req
+        .setup_command
+        .iter()
+        .map(|s| (true, s.as_str()))
+        .chain([(false, cmd)])
+    {
+        let name = if setup { "Setup" } else { "Check" };
+        emit(TrialEvent::Step(format!("{name} in a fresh copy.")));
+        let send = emit.clone();
+        let output = Arc::new(Mutex::new(Vec::new()));
+        let buf = output.clone();
+        let outcome = check_service::run_check(
+            CheckRequest {
+                run_id: req.run_id.clone(),
+                root_path: fresh.to_owned(),
+                command: command.to_owned(),
+                timeout_secs: Some(req.check_timeout_secs),
+            },
+            move |CheckEvent::Output(bytes)| {
+                send(TrialEvent::Check(sanitize_check_sgr(&redact(
+                    &String::from_utf8_lossy(&bytes),
+                ))));
+                let mut out = buf.lock().unwrap();
+                let n = bytes
+                    .len()
+                    .min((4 * 1024 * 1024usize).saturating_sub(out.len()));
+                out.extend_from_slice(&bytes[..n]);
+            },
+        )
+        .await;
+        let Ok(outcome) = outcome else {
+            return Ok((CheckNotRun, format!("{name} could not start.")));
+        };
+        let raw = output.lock().unwrap();
+        let text = redact(&String::from_utf8_lossy(&raw));
+        r.check_output = sanitize_plain(&text)
+            .lines()
+            .take(12)
+            .collect::<Vec<_>>()
+            .join("\n")
+            .chars()
+            .take(4096)
+            .collect();
+        if outcome.cancelled {
+            return Ok((RunStopped, "Cancelled.".into()));
+        }
+        if outcome.timed_out {
+            return Ok((CheckNotRun, format!("{name} timed out.")));
+        }
+        if setup {
+            if !outcome.passed {
+                return Ok((CheckNotRun, "Setup failed.".into()));
+            }
+            continue;
+        }
+        r.exit_code = outcome.exit_code;
+        *tail = sanitize_plain(&redact(&outcome.tail));
+        let summary = trial_check::parse_summary(if raw.len() == 4 * 1024 * 1024 {
+            tail
+        } else {
+            &text
+        });
+        r.tests_run = summary.tests_run;
+        let (id, class) = trial_check::classify(
+            req.verify_cmd.is_some(),
+            check.class,
+            r.exit_code,
+            &summary,
+            !r.protected_edits.is_empty(),
+        );
+        r.evidence_class = class;
+        return Ok((
+            id,
+            if id == CheckNotRun {
+                "Check command unavailable or interrupted."
+            } else {
+                ""
+            }
+            .into(),
+        ));
+    }
+
+    unreachable!()
+}
+
+/// Recheck the same bytes without launching an agent. Journal the in-flight
+/// check so a crash clears the old mark without losing the applied files' undo.
+pub async fn recheck_locked(
+    req: TrialRequest,
+    lock: &TrialLock,
+    id: Option<&str>,
+    emit: Emit,
+) -> Result<TrialReceipt> {
+    use VerdictId::*;
+    let f = Folder::open(lock)?;
+    ensure!(
+        req.root_path == f.root && trust_at(&f.dir, f.root.clone(), false)?,
+        "Trust required. {TRUST_NOTICE}"
+    );
+    let check = pinned_check(&req);
+    let cmd = check.command.as_deref().context("No check command.")?;
+    let mut b = if let Some(id) = id {
+        let b = refresh(&f, id)?;
+        if b.receipt.verdict_id == Stale {
+            return Ok(b.receipt);
+        }
+        ensure!(
+            b.receipt.can_accept()
+                || b.phase == Phase::Applied
+                || b.receipt.tries == 0 && b.receipt.agent_id.is_empty(),
+            "Cannot recheck this result."
+        );
+        ensure!(
+            b.receipt.check_command == Some(redact(cmd))
+                && b.receipt.setup_command == req.setup_command.as_deref().map(redact)
+                && (b.receipt.check_source == "pinned") == req.verify_cmd.is_some(),
+            "Check settings changed. Start a new trial."
+        );
+        b
+    } else {
+        ensure!(
+            !bundle_path(&f.dir, &req.run_id)?.try_exists()?,
+            "Trial id already in use."
+        );
+        let mut b = new_bundle(&req, &check, diff::folder_fingerprint(&f.root)?, now());
+        b.receipt.agent_id.clear();
+        b
+    };
+    let (_registration, stop) = register(&req.run_id)?;
+    let applied = b.phase == Phase::Applied;
+    if id.is_some() {
+        b.phase = Phase::Rechecking;
+    }
+    let r = &mut b.receipt;
+    r.exit_code = None;
+    r.tests_run = None;
+    r.evidence_class = check.class;
+    r.check_output.clear();
+    r.set(RunStopped, "Check interrupted.");
+    f.begin(&b)?;
+    emit(TrialEvent::Pinned(check.clone()));
+    let r = &mut b.receipt;
+    let run = async {
+        let fresh = private_dir(&f.copies())?.join(format!("check-{}", Uuid::new_v4()));
+        diff::create_trial_copy(&f.root, &fresh, true)?;
+        if !applied {
+            diff::install(&fresh, &b.ops, false, &[])?;
+        }
+        check_copy(&req, &check, cmd, &fresh, r, &emit, &mut String::new()).await
+    };
+    let (verdict, reason) = tokio::select! {
+        biased;
+        _=stop.notified() => (RunStopped, "Cancelled.".into()),
+        result=run => result.unwrap_or((CheckNotRun, "Could not prepare the check copy.".into())),
+    };
+    if applied {
+        b.phase = Phase::Applied;
+        r.prior_verdict = Some(verdict);
+        r.set(Applied, &reason);
+    } else {
+        b.phase = Phase::Ready;
+        r.set(verdict, &reason);
+    }
+    b.stale()?;
+    f.settle(&b)?;
+    Ok(b.receipt)
 }
 
 pub fn accept_trial(
@@ -987,7 +1183,8 @@ fn transact(f: &Folder, b: &mut Bundle, undo: bool) -> Result<()> {
         } else {
             b.post = Some(diff::folder_fingerprint(&f.root)?);
             b.phase = Phase::Applied;
-            b.receipt.set(VerdictId::Applied, "");
+            let reason = b.receipt.reason.take().unwrap_or_default();
+            b.receipt.set(VerdictId::Applied, &reason);
         }
         b.save(&f.dir)
     })();

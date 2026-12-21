@@ -2,15 +2,15 @@
 
   › Give customers 10% off when their order is over $100.
 
-  ✓ Read 4   ✓ Edit 2   ✓ Check passed   ✓ Applied
-
+  Applied   ·   Check passed   ·   diff b421c338181f
   ╭─ Applied ────────────────────────────────────────────╮
-  │  ✓ 2 files written to main.                          │
-  │    2 files  +6 -1   npm test  passed                 │
-  │  Undo puts your files back. Done keeps the change.   │
-  │  [u] Undo    [Enter] Done                            │
+  │ ✓ Applied 2 files. Undo is available.                │
+  │   2 files  +6 -1  ·  5 tests · exit 0                │
+  │                                                      │
+  │ [u] Undo    [Enter] Done                             │
   ╰──────────────────────────────────────────────────────╯
 
+   src/cart.js   +3 -1
+   src/discounts.js   +3
 
-
- Sample: prepared change, no AI call.   [c] Check  [?] Help
+   [d] Diff [f] Files [c] Check [t] Shell [?] Help [q] Quit

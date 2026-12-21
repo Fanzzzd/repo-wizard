@@ -2,19 +2,20 @@
 
   › Give customers 10% off when their order is over $100.
 
-  ✓ Read 4 files   ✓ Edit 2 files   ✗ Check failed   ● Check failed
+  Check failed   ·   diff b421c338181f
 
-  ╭─ Check failed ───────────────────────────────────────────────────────────────────────────────╮
+  ╭─ Review ─────────────────────────────────────────────────────────────────────────────────────╮
   │                                                                                              │
-  │  ✗ The check still fails after 2 tries.                                                      │
+  │ ○ The check failed.                                                                          │
   │                                                                                              │
-  │    Changed   2 files   +6 -1                                                                 │
-  │    Check     npm test   failed                                                               │
-  │    Tries     2 of 2                                                                          │
+  │   Assertion failed.                                                                          │
+  │   Expected 1200.                                                                             │
+  │   Changed   2 files  +6 -1                                                                   │
+  │   Check     npm test  ·  5 tests · exit 1                                                    │
+  │   Tries     1 of 2                                                                           │
+  │   Accept writes the change to your folder.                                                   │
   │                                                                                              │
-  │  Review the diff before accepting.                                                           │
-  │                                                                                              │
-  │  [d] Diff  [r] Run again  [a] Accept  [u] Discard                                            │
+  │ [a] Accept anyway   [e] Refine   [u] Discard                                                 │
   │                                                                                              │
   ╰──────────────────────────────────────────────────────────────────────────────────────────────╯
 
@@ -24,5 +25,4 @@
 
 
 
-
- Sample project. Prepared change, no AI call.    [d] Diff  [f] Files  [t] Shell  [?] Help  [q] Quit
+ Scripted agent. Real check.               [d] Diff [f] Files [c] Check [t] Shell [?] Help [q] Quit

@@ -1,8 +1,8 @@
  [*] shop-app · main                                 SAMPLE
 
-  sample-agent reads the repo, makes the change, runs npm
-  test.
-  ○ Read   ○ Edit   ○ Check   ○ Result
+  sample-agent edits a private copy. Accept writes the
+  change.
+  Check   npm test
 
 
 
@@ -13,4 +13,4 @@
 
   › Give customers 10% off when their order is over $100.█
 
- Sample: prepared change, no AI call.           [Enter] Run
+             [Enter] Run  [Ctrl+J] New line  [Ctrl+C] Clear
