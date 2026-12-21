@@ -358,11 +358,15 @@ def provenance():
 def snapshot(size):
     """Run the real TUI on the bundled sample and return its Ready frame."""
     cols, rows = map(int, size.split("x"))
-    command = ["tui", "--demo", "--snapshot-json", size, "--until", "ready"]
-    out = subprocess.run([RW.resolve(), *command], capture_output=True, text=True, timeout=300)
+    command = ["tui", "--demo", "--color", "truecolor", "--snapshot-json", size, "--until", "ready"]
+    env = {k: v for k, v in os.environ.items() if k != "NO_COLOR"}
+    out = subprocess.run(
+        [RW.resolve(), *command], capture_output=True, text=True, timeout=300, env=env
+    )
     assert out.returncode == 0, (out.returncode, out.stderr[-600:])
     snap = json.loads(out.stdout)
     assert snap["schema"] == "rw.tui.snapshot/1" and snap["screen"] == "ready", snap["schema"]
+    assert snap["color"] == "truecolor", snap["color"]
     assert snap["size"] == {"cols": cols, "rows": rows} and len(snap["text"]) == rows
     assert snap["sample"] is True and snap["run"] == RUN, snap["run"]
     for row, line in zip(snap["rows"], snap["text"], strict=True):
