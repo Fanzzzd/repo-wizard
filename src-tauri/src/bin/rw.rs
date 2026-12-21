@@ -74,7 +74,7 @@ Run 'rw bench <subcommand> --help' for subcommand options.";
 const HELP: &str = "Usage: rw <command> [OPTIONS]
 
 Commands:
-  tui     rw tui [--repo DIR] [--demo] [...]   Interactive task review
+  tui     rw tui [--repo DIR] [--demo] [...]   One terminal, one session
   pack    rw pack (<prompt> | - | -- <prompt>) [--repo DIR] [--budget 12000] [--mode auto|naive]
   run     rw run (<prompt> | - | -- <prompt> | --prompt-file PATH|-) [--repo DIR] [...]
   doctor  rw doctor [--json] [--repo DIR]
@@ -84,7 +84,8 @@ Global flags:
   -h, --help     Show help (also supported on every subcommand)
   -V, --version  Show rw version
 
-Run 'rw <command> --help' for full command options.";
+Run 'rw <command> --help' for full command options.
+With no command in an interactive terminal, rw opens rw tui in this folder.";
 
 const PACK_ALLOWED: &[&str] = &["--repo", "--budget", "--mode"];
 const RUN_ALLOWED: &[&str] = &[
@@ -752,10 +753,20 @@ async fn dispatch_cli(args: impl IntoIterator<Item = String>) -> Result<Option<S
     }
 }
 
+fn opens_tui(first: Option<&str>, tty: bool) -> bool {
+    first.is_none() && tty
+}
+
 #[tokio::main]
 async fn main() -> Result<std::process::ExitCode> {
+    use std::io::{self, IsTerminal};
     let mut args = env::args().skip(1).peekable();
-    match args.peek().map(String::as_str) {
+    let tty = io::stdin().is_terminal() && io::stdout().is_terminal();
+    let first = args.peek().map(String::as_str);
+    if opens_tui(first, tty) {
+        return tui::entry(std::iter::empty()).await;
+    }
+    match first {
         Some("tui") => return tui::entry(args.skip(1)).await,
         Some("__sample-agent") => tui::demo::serve(&args.skip(1).collect::<Vec<_>>())?,
         _ => {
@@ -1696,6 +1707,22 @@ for raw in sys.stdin:
             .as_str()
             .is_some_and(|s| s.contains("http://")));
         Ok(())
+    }
+
+    #[tokio::test]
+    async fn bare_dispatch_prints_help() -> Result<()> {
+        assert_eq!(dispatch_cli([]).await?.as_deref(), Some(HELP));
+        Ok(())
+    }
+
+    #[test]
+    fn opens_tui_table() {
+        for tty in [true, false] {
+            assert_eq!(opens_tui(None, tty), tty);
+            assert!(!opens_tui(Some("tui"), tty));
+            assert!(!opens_tui(Some("--help"), tty));
+            assert!(!opens_tui(Some("run"), tty));
+        }
     }
 
     #[tokio::test]

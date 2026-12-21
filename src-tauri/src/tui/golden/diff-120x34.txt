@@ -30,5 +30,5 @@
 
 
 
- Not written yet. Accept from the result card.
- [j/k] Scroll   [Tab] Next file   [Shift+Tab] Previous   [Esc] Back   [?] Help
+
+ Not written yet.                                                        [j/k] Scroll  [Tab] File  [Esc] Back  [?] Help

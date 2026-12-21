@@ -57,13 +57,6 @@ pub fn prepare() -> Result<Sample> {
             &["init", "-b", "main"][..],
             &["add", "."],
             &["commit", "-m", "Sample shop"],
-            &[
-                "worktree",
-                "add",
-                "-b",
-                "wt/free-shipping",
-                "../free-shipping",
-            ],
         ] {
             let output = Command::new("git")
                 .current_dir(&root)
@@ -84,7 +77,7 @@ pub fn prepare() -> Result<Sample> {
                 .output()?;
             ensure!(
                 output.status.success(),
-                "Could not prepare sample worktrees"
+                "Could not prepare the sample repository"
             );
         }
     }

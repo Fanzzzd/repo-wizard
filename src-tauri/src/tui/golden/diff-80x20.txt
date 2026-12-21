@@ -1,4 +1,4 @@
- [*] Diff 2/2   src/cart.js   +3 -1                                      SAMPLE
+ [*] Diff 2/2   src/cart.js   +3 -1                       SAMPLE · sample-agent
 
          1 + import { discountFor } from './discounts.js';
          2 +
@@ -16,5 +16,5 @@
 
 
 
- Not written yet. Accept from the result card.
- [j/k] Scroll   [Tab] Next file   [Shift+Tab] Previous   [Esc] Back   [?] Help
+
+ Not written yet.                [j/k] Scroll  [Tab] File  [Esc] Back  [?] Help

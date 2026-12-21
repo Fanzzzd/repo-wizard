@@ -1,0 +1,34 @@
+ [*] Repo Wizard   shop-app · main   check npm test                                               SAMPLE · sample-agent
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+    /diff   Show the last change
+    /files  List files read and changed
+    /check  Run the check now
+    /undo   Put back the last kept change
+    /clear  Clear this session
+    /shell  Open your shell in this folder
+    /help   List every key
+    /quit   Quit
+
+  › /█
+
+ Sample project. Prepared change, no AI call.                                  [Enter] Run  [Tab] Complete  [Esc] Close

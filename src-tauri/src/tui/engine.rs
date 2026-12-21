@@ -4,13 +4,12 @@ use repo_wizard::{
     services::{
         acp_service,
         check_service::{self, CheckOutcome, CheckRequest},
-        context_graph_service::pack_harness_context,
-        git_service, harness_service,
+        harness_service,
         review_service::{self as review, StagedChange},
     },
     types::*,
 };
-use std::{path::PathBuf, time::Instant};
+use std::{path::Path, process::Command, time::Instant};
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
 
 /// The harness records verified and raw output, but no numeric failure code.
@@ -53,9 +52,9 @@ impl Executed {
 }
 
 pub enum Message {
-    Progress(usize, HarnessStreamEvent),
-    Result(usize, Box<Result<HarnessRunResult>>),
-    Check(usize, Result<CheckOutcome>),
+    Progress(HarnessStreamEvent),
+    Result(Box<Result<HarnessRunResult>>),
+    Check(Result<CheckOutcome>),
 }
 
 pub struct LiveEngine {
@@ -64,13 +63,27 @@ pub struct LiveEngine {
     auto: bool,
     tx: UnboundedSender<Message>,
     pub rx: UnboundedReceiver<Message>,
-    starts: std::collections::HashMap<usize, Instant>,
+    start: Option<Instant>,
     _temp: Option<demo::Sample>,
 }
 
 pub trait Engine {
     async fn execute(&mut self, app: &mut App, effect: Effect) -> Result<()>;
     async fn receive(&mut self, app: &mut App, message: Message);
+}
+
+fn branch(root: &Path) -> String {
+    let output = Command::new("git")
+        .current_dir(root)
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .args(["symbolic-ref", "--short", "-q", "HEAD"])
+        .output();
+    match output {
+        Ok(out) if out.status.success() => String::from_utf8_lossy(&out.stdout).trim().into(),
+        Ok(out) if out.status.code() == Some(1) => "detached".into(),
+        _ => "local".into(),
+    }
 }
 
 impl LiveEngine {
@@ -109,7 +122,7 @@ impl LiveEngine {
                 .map(|a| crate::sanitize_doctor_command(&a.command))
                 .unwrap_or_default()
         };
-        let folder = |root: PathBuf, branch: String| Folder {
+        let folder = Folder {
             command: if auto {
                 args.verify
                     .clone()
@@ -117,57 +130,27 @@ impl LiveEngine {
             } else {
                 None
             },
+            branch: if args.demo {
+                "main".into()
+            } else {
+                branch(&root)
+            },
             root,
-            branch,
         };
-        let trees = git_service::list_worktrees(&root)
-            .await
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|w| !w.is_bare && !w.prunable)
-            .filter_map(|w| {
-                let path = PathBuf::from(w.path).canonicalize().ok()?;
-                if args.demo && path.parent() != root.parent() {
-                    return None;
-                }
-                Some(folder(path, w.branch.unwrap_or_else(|| "detached".into())))
-            })
-            .collect::<Vec<_>>();
-        let main = trees
-            .iter()
-            .find(|t| t.root == root)
-            .cloned()
-            .unwrap_or_else(|| {
-                folder(
-                    root.clone(),
-                    if args.demo { "main" } else { "local" }.into(),
-                )
-            });
         let title = if args.demo && args.goal.is_none() {
             demo::TITLE
         } else {
             ""
         };
-        let mut tasks = vec![Task::new(
-            main.clone(),
+        let turn = Turn::new(
             title,
             args.goal
                 .as_deref()
                 .unwrap_or(if args.demo { demo::GOAL } else { "" }),
-        )];
-        if args.demo {
-            tasks.push(Task::new(
-                trees
-                    .iter()
-                    .find(|t| t.branch == "wt/free-shipping")
-                    .cloned()
-                    .unwrap_or(main),
-                "Free shipping over $50",
-                "Make shipping free when the order is over $50.",
-            ));
-        }
+        );
         let app = App {
-            project: root
+            project: folder
+                .root
                 .file_name()
                 .unwrap_or_default()
                 .to_string_lossy()
@@ -176,9 +159,10 @@ impl LiveEngine {
             demo: args.demo,
             missing_node,
             max_turns: args.max_turns,
-            tasks,
-            index: 0,
-            trees,
+            folder,
+            turn,
+            receipts: vec![],
+            quit_armed: false,
             overlay: None,
             scroll: 0,
             file: 0,
@@ -193,7 +177,7 @@ impl LiveEngine {
                 auto,
                 tx,
                 rx,
-                starts: Default::default(),
+                start: None,
                 _temp: sample,
             },
             app,
@@ -201,29 +185,24 @@ impl LiveEngine {
     }
 
     pub fn tick(&self, app: &mut App) {
-        for (&index, start) in &self.starts {
-            let task = &mut app.tasks[index];
-            task.elapsed = start.elapsed().as_secs();
-            if task.cancelling {
-                cancel(task);
+        if let Some(start) = self.start {
+            let turn = &mut app.turn;
+            turn.elapsed = start.elapsed().as_secs();
+            if turn.cancelling {
+                cancel(turn);
             }
         }
     }
     pub async fn close(&mut self, app: &mut App) -> Result<()> {
         // Do not abort a harness future while its transaction is on disk.
-        for task in &mut app.tasks {
-            cancel(task);
-        }
+        cancel(&mut app.turn);
         while app.busy() {
             tokio::select! {
                 Some(event)=self.rx.recv()=>self.receive(app,event).await,
                 _=tokio::time::sleep(std::time::Duration::from_millis(50))=>self.tick(app),
             }
         }
-        for task in &mut app.tasks {
-            release(task).await?;
-        }
-        Ok(())
+        release(&mut app.turn).await
     }
 
     async fn run(&mut self, app: &mut App) -> Result<()> {
@@ -231,21 +210,20 @@ impl LiveEngine {
             .config
             .clone()
             .context("No agent found. Run `rw doctor`.")?;
-        let index = app.index;
         let max_turns = Some(app.max_turns);
-        let task = app.current();
-        ensure!(!task.goal.text.trim().is_empty(), "Enter a goal first.");
-        release(task).await?;
+        let turn = &mut app.turn;
+        ensure!(!turn.goal.text.trim().is_empty(), "Enter a goal first.");
+        release(turn).await?;
         let run_id = uuid::Uuid::new_v4().to_string();
         let request = HarnessRunRequest {
             config,
             run_id: run_id.clone(),
-            root_path: task.folder.root.to_string_lossy().into_owned(),
-            prompt: task.goal.text.clone(),
+            root_path: app.folder.root.to_string_lossy().into_owned(),
+            prompt: turn.goal.text.clone(),
             model_id: self.model.clone(),
             settings: IgnoreSettings::default(),
             max_turns,
-            verify_cmd: task.folder.command.clone(),
+            verify_cmd: app.folder.command.clone(),
             auto_verify: self.auto,
             pack_mode: HarnessPackMode::AutoCast,
             token_budget: None,
@@ -263,16 +241,15 @@ impl LiveEngine {
             max_tool_calls: None,
             editable_root: None,
         };
-        task.run_id = Some(run_id);
-        task.phase = Phase::Running;
-        task.focused = false;
-        task.outcome = Outcome::default();
-        task.step = 0;
-        task.turn = 1;
-        task.elapsed = 0;
-        task.packed.clear();
-        task.notice.clear();
-        self.starts.insert(index, Instant::now());
+        turn.run_id = Some(run_id);
+        turn.phase = Phase::Running;
+        turn.outcome = Outcome::default();
+        turn.step = 0;
+        turn.attempt = 1;
+        turn.elapsed = 0;
+        turn.packed.clear();
+        turn.notice.clear();
+        self.start = Some(Instant::now());
         let tx = self.tx.clone();
         tokio::spawn(async move {
             let progress = tx.clone();
@@ -281,49 +258,50 @@ impl LiveEngine {
                     event,
                     HarnessStreamEvent::Chunk(_) | HarnessStreamEvent::Thought(_)
                 ) {
-                    let _ = progress.send(Message::Progress(index, event));
+                    let _ = progress.send(Message::Progress(event));
                 }
             })
             .await;
-            let _ = tx.send(Message::Result(index, Box::new(result)));
+            let _ = tx.send(Message::Result(Box::new(result)));
         });
         Ok(())
     }
 }
 
-fn cancel(task: &mut Task) {
-    if let Some(id) = &task.run_id {
-        task.cancelling = true;
-        task.notice = "Cancelling. Waiting for file cleanup.".into();
+fn cancel(turn: &mut Turn) {
+    if let Some(id) = &turn.run_id {
+        turn.cancelling = true;
+        turn.notice = "Cancelling. Waiting for file cleanup.".into();
         acp_service::cancel_acp_run(id);
         check_service::cancel_check(id);
     }
 }
-fn staged(task: &Task) -> Result<&StagedChange> {
-    task.outcome.staged.as_ref().context("No staged change.")
+fn staged(turn: &Turn) -> Result<&StagedChange> {
+    turn.outcome.staged.as_ref().context("No staged change.")
 }
-async fn release(task: &mut Task) -> Result<()> {
-    if let Some(stage) = &task.outcome.staged {
+async fn release(turn: &mut Turn) -> Result<()> {
+    if let Some(stage) = &turn.outcome.staged {
         review::release_staged(stage).await?;
     }
-    task.outcome.staged = None;
+    turn.outcome.staged = None;
     Ok(())
 }
-pub fn invalidate(task: &mut Task) {
-    if let Some(check) = &mut task.outcome.check {
+fn invalidate(turn: &mut Turn) {
+    if let Some(check) = &mut turn.outcome.check {
         check.stale = true;
     }
-    if task.phase.pending() {
-        task.phase = Phase::Unchecked;
+    if turn.phase.pending() {
+        turn.phase = Phase::Unchecked;
     }
 }
 
-async fn finish(task: &mut Task, result: HarnessRunResult) -> Result<()> {
+async fn finish(app: &mut App, result: HarnessRunResult) -> Result<()> {
+    let turn = &mut app.turn;
     if let Some(err) = &result.error {
         if result.operations.is_empty()
             && (err.contains("No edits parsed") || err.contains("No operations in proposal"))
         {
-            task.phase = Phase::NoChange;
+            turn.phase = Phase::NoChange;
             return Ok(());
         }
         ensure!(
@@ -338,16 +316,16 @@ async fn finish(task: &mut Task, result: HarnessRunResult) -> Result<()> {
         );
     }
     if result.operations.is_empty() {
-        task.phase = Phase::NoChange;
+        turn.phase = Phase::NoChange;
         return Ok(());
     }
-    let staged = review::stage_operations(&task.folder.root, &result.operations).await?;
+    let staged = review::stage_operations(&app.folder.root, &result.operations).await?;
     let files = staged
         .files()
         .map(|(p, a, b)| diff::compare(p, a, b))
         .collect::<Vec<_>>();
-    task.folder.command.clone_from(&result.verify_cmd);
-    task.outcome = Outcome {
+    app.folder.command.clone_from(&result.verify_cmd);
+    turn.outcome = Outcome {
         files,
         staged: Some(staged),
         check: Executed::harness(&result),
@@ -365,162 +343,188 @@ async fn finish(task: &mut Task, result: HarnessRunResult) -> Result<()> {
         },
         rechecked: false,
     };
-    task.phase = task.outcome.verdict();
-    if task.phase == Phase::NoChange {
-        release(task).await?;
+    turn.phase = turn.outcome.verdict();
+    if turn.phase == Phase::NoChange {
+        release(turn).await?;
     }
     Ok(())
+}
+
+fn keep(app: &mut App) {
+    let turn = &mut app.turn;
+    let outcome = &turn.outcome;
+    let (added, removed) = outcome.totals();
+    let receipt = Receipt {
+        title: turn.name().to_owned(),
+        goal: std::mem::take(&mut turn.goal).text,
+        files: outcome.files.len(),
+        added,
+        removed,
+        command: app.folder.command.clone(),
+        check: if outcome.passed() {
+            Kept::Passed
+        } else if outcome.check.as_ref().is_some_and(|check| !check.stale()) {
+            Kept::Failed
+        } else {
+            Kept::NotChecked
+        },
+    };
+    if app.receipts.len() == 50 {
+        app.receipts.remove(0);
+    }
+    app.receipts.push(receipt);
+    turn.title.clear();
+    turn.phase = Phase::Done;
+    turn.notice = if app.demo {
+        "Kept. Sample has one change. /undo to try again."
+    } else {
+        "Kept. /undo works until your next run."
+    }
+    .into();
 }
 
 impl Engine for LiveEngine {
     async fn execute(&mut self, app: &mut App, effect: Effect) -> Result<()> {
         use Effect::*;
-        if matches!(effect, Run | Accept | Undo | Check | Shell | Preview) {
-            ensure!(
-                !app.folder_busy(),
-                "Another task is working in this folder."
-            );
+        if matches!(effect, Run | Accept | Undo | Check | Shell | Clear) {
+            ensure!(!app.busy(), "A run is in progress. Esc cancels.");
         }
-        let index = app.index;
-        if matches!(effect, Accept | Undo | Shell) {
-            let root = app.task().folder.root.clone();
-            for (i, other) in app.tasks.iter_mut().enumerate() {
-                if i != index && other.folder.root == root {
-                    invalidate(other);
-                }
-            }
-        }
-        let task = app.current();
-        task.notice.clear();
+        let turn = &mut app.turn;
+        turn.notice.clear();
         match effect {
             Run => return self.run(app).await,
-            Preview => {
-                let root = task.folder.root.clone();
-                let goal = task.goal.text.clone();
-                task.packed = tokio::task::spawn_blocking(move || {
-                    pack_harness_context(
-                        &root,
-                        &goal,
-                        IgnoreSettings::default(),
-                        DEFAULT_TOKEN_BUDGET,
-                        HarnessPackMode::AutoCast,
-                    )
-                })
-                .await??
-                .files
-                .into_iter()
-                .map(|f| f.info)
-                .collect();
-            }
             Accept => {
-                if let Err(err) = review::apply_staged(staged(task)?).await {
-                    invalidate(task);
+                if let Err(err) = review::apply_staged(staged(turn)?).await {
+                    invalidate(turn);
                     return Err(err);
                 }
-                task.phase = Phase::Applied;
-                task.notice = format!(
+                turn.phase = Phase::Applied;
+                turn.notice = format!(
                     "Applied {} files. Press u to undo.",
-                    task.outcome.files.len()
+                    turn.outcome.files.len()
                 );
             }
-            Undo | Discard | Finish => {
+            Finish => keep(app),
+            Undo | Discard => {
                 if effect == Undo {
-                    review::revert_staged(staged(task)?).await?;
+                    review::revert_staged(staged(turn)?).await?;
                 }
-                release(task).await?;
-                if effect == Finish {
-                    task.phase = Phase::Done;
-                    task.notice = "Done. Undo copy removed.".into();
-                } else {
-                    task.phase = Phase::Draft;
-                    task.focused = true;
-                    task.outcome = Outcome::default();
-                    task.notice = if effect == Undo {
-                        "Files restored."
-                    } else {
-                        "Change discarded."
+                release(turn).await?;
+                if turn.phase == Phase::Done {
+                    if let Some(receipt) = app.receipts.pop() {
+                        turn.goal.insert(&receipt.goal);
                     }
-                    .into();
                 }
+                turn.phase = Phase::Draft;
+                turn.outcome = Outcome::default();
+                turn.notice = if effect == Undo {
+                    "Files restored."
+                } else {
+                    "Change discarded."
+                }
+                .into();
+            }
+            Clear => {
+                release(turn).await?;
+                app.receipts.clear();
+                *turn = Turn::new("", "");
+                turn.notice = "Session cleared.".into();
             }
             Check => {
-                let command = task.folder.command.clone().context("No check command.")?;
-                invalidate(task);
-                staged(task)?.verify(true)?;
+                let command = app
+                    .folder
+                    .command
+                    .clone()
+                    .context("No check command. Start with --verify CMD.")?;
+                if turn.phase == Phase::Applied {
+                    invalidate(turn);
+                    staged(turn)?.verify(true)?;
+                    turn.notice = "Checking applied files. Esc cancels.".into();
+                } else {
+                    turn.notice = "Checking. Esc cancels.".into();
+                }
                 let req = CheckRequest {
                     run_id: uuid::Uuid::new_v4().to_string(),
-                    root_path: task.folder.root.clone(),
+                    root_path: app.folder.root.clone(),
                     command,
                     timeout_secs: None,
                 };
-                task.run_id = Some(req.run_id.clone());
-                task.elapsed = 0;
-                task.notice = "Checking applied files. Esc cancels.".into();
+                turn.run_id = Some(req.run_id.clone());
+                turn.elapsed = 0;
                 let tx = self.tx.clone();
-                self.starts.insert(index, Instant::now());
+                self.start = Some(Instant::now());
                 tokio::spawn(async move {
-                    let _ = tx.send(Message::Check(
-                        index,
-                        check_service::run_check(req, |_| {}).await,
-                    ));
+                    let _ = tx.send(Message::Check(check_service::run_check(req, |_| {}).await));
                 });
             }
-            Cancel => cancel(task),
-            Quit => app.quitting = true,
-            Shell => invalidate(task),
+            Cancel => cancel(turn),
+            Quit => {
+                if turn.phase == Phase::Applied && !app.busy() {
+                    keep(app);
+                }
+                app.quitting = true;
+            }
+            Shell => invalidate(turn),
         }
         Ok(())
     }
     async fn receive(&mut self, app: &mut App, message: Message) {
-        let index = match &message {
-            Message::Progress(i, _) | Message::Result(i, _) | Message::Check(i, _) => *i,
-        };
-        let task = &mut app.tasks[index];
-        if let Message::Progress(_, event) = message {
-            task.progress(event);
+        let turn = &mut app.turn;
+        if let Message::Progress(event) = message {
+            if let HarnessStreamEvent::Verifying { command, .. } = &event {
+                app.folder.command = Some(command.clone());
+            }
+            turn.progress(event);
             return;
         }
-        self.starts.remove(&index);
-        task.run_id = None;
-        if index == app.index {
-            app.confirm = None;
-        }
-        if std::mem::take(&mut task.cancelling) {
-            if task.phase == Phase::Running {
-                task.phase = Phase::Draft;
-                task.focused = true;
+        self.start = None;
+        turn.run_id = None;
+        app.confirm = None;
+        if std::mem::take(&mut turn.cancelling) {
+            if turn.phase == Phase::Running {
+                turn.phase = Phase::Draft;
             }
-            task.notice = "Cancelled.".into();
+            turn.notice = "Cancelled.".into();
             return;
         }
         match message {
-            Message::Result(_, run) => {
+            Message::Result(run) => {
                 let result = match *run {
-                    Ok(run) => finish(task, run).await,
+                    Ok(run) => finish(app, run).await,
                     Err(err) => Err(err),
                 };
                 if let Err(err) = result {
-                    task.phase = Phase::Failed;
-                    task.notice = err.to_string();
+                    app.turn.phase = Phase::Failed;
+                    app.turn.notice = err.to_string();
                 }
             }
-            Message::Check(_, Ok(result)) => {
-                task.outcome.rechecked = true;
-                task.outcome.check = Executed::manual(&result);
-                task.outcome.diagnostic = result.tail;
-                if staged(task).and_then(|s| s.verify(true)).is_err() {
-                    invalidate(task);
+            Message::Check(Ok(result)) if turn.phase != Phase::Applied => {
+                let command = app.folder.command.as_deref().unwrap_or("Check");
+                turn.notice = if result.timed_out {
+                    "Check timed out.".into()
+                } else if result.passed {
+                    format!("{command} passed.")
+                } else {
+                    format!("{command} did not pass. /shell to look.")
+                };
+            }
+            Message::Check(Ok(result)) => {
+                turn.outcome.rechecked = true;
+                turn.outcome.check = Executed::manual(&result);
+                turn.outcome.diagnostic = result.tail;
+                if staged(turn).and_then(|s| s.verify(true)).is_err() {
+                    invalidate(turn);
                 }
-                task.notice = if result.timed_out {
+                turn.notice = if result.timed_out {
                     "Check timed out."
-                } else if task.outcome.passed() {
+                } else if turn.outcome.passed() {
                     "Check passed."
                 } else {
                     "Check did not pass."
                 }
                 .into();
             }
-            Message::Check(_, Err(err)) => task.notice = err.to_string(),
+            Message::Check(Err(err)) => turn.notice = err.to_string(),
             Message::Progress(..) => unreachable!(),
         }
     }

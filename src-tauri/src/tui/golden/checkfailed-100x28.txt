@@ -1,28 +1,28 @@
- [*] Repo Wizard   shop-app · main                                            SAMPLE · sample-agent
+ [*] Repo Wizard   shop-app · main   check npm test                           SAMPLE · sample-agent
 
- TASKS                        │  GOAL
-                              │  Give customers 10% off when their order is over $100.
- ▸ 10% off orders over $100   │
-   main · Check failed        │  ✓ Read 4 files   ✓ Edit 2 files   ✗ Check failed   ● Check failed
-                              │
-   Free shipping over $50     │  ╭─ Check failed ────────────────────────────────────────────────╮
-   wt/free-shipping · Draft   │  │                                                               │
-                              │  │  ✗ The check still fails after 2 tries.                       │
- WORKTREES                    │  │                                                               │
-   main                       │  │    Changed   2 files   +6 -1                                  │
-   wt/free-shipping           │  │    Check     npm test   failed                                │
-                              │  │    Tries     2 of 2                                           │
-                              │  │                                                               │
-                              │  │  Review the diff before accepting.                            │
-                              │  │                                                               │
-                              │  │  [d] Diff  [r] Run again  [a] Accept  [u] Discard             │
-                              │  │                                                               │
-                              │  ╰───────────────────────────────────────────────────────────────╯
-                              │
-                              │
-                              │
-                              │
-                              │
+  › Give customers 10% off when their order is over $100.
 
- Sample project in a temp folder. The agent step replays a prepared change. No AI call.
- [d] Diff   [f] Files   [n] New task   [t] Shell   [?] Help   [q] Quit
+  ✓ Read 4 files   ✓ Edit 2 files   ✗ Check failed   ● Check failed
+
+  ╭─ Check failed ───────────────────────────────────────────────────────────────────────────────╮
+  │                                                                                              │
+  │  ✗ The check still fails after 2 tries.                                                      │
+  │                                                                                              │
+  │    Changed   2 files   +6 -1                                                                 │
+  │    Check     npm test   failed                                                               │
+  │    Tries     2 of 2                                                                          │
+  │                                                                                              │
+  │  Review the diff before accepting.                                                           │
+  │                                                                                              │
+  │  [d] Diff  [r] Run again  [a] Accept  [u] Discard                                            │
+  │                                                                                              │
+  ╰──────────────────────────────────────────────────────────────────────────────────────────────╯
+
+
+
+
+
+
+
+
+ Sample project. Prepared change, no AI call.    [d] Diff  [f] Files  [t] Shell  [?] Help  [q] Quit

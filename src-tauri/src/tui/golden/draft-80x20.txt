@@ -1,12 +1,4 @@
- [*] shop-app · main   1/2 10% off orders over $100                      SAMPLE
-
-  GOAL
-  ╭──────────────────────────────────────────────────────────────────────────╮
-  │ Give customers 10% off when their order is over $100.█                   │
-  │                                                                          │
-  │                                                                          │
-  │                                                                          │
-  ╰──────────────────────────────────────────────────────────────────────────╯
+ [*] shop-app · main   check npm test                     SAMPLE · sample-agent
 
   sample-agent reads the repo, makes the change, runs npm test.
 
@@ -16,5 +8,13 @@
 
 
 
- Sample project. Prepared change, no AI call.
- [Enter] Run   [Ctrl+J] New line   [Esc] Commands   [?] Help
+
+
+
+
+
+
+
+  › Give customers 10% off when their order is over $100.█
+
+ Sample: prepared change, no AI call.            [Enter] Run  [Ctrl+J] New line

@@ -1,7 +1,6 @@
- [*] shop-app · main   1/2                           SAMPLE
+ [*] shop-app · main                                 SAMPLE
 
-  GOAL
-  Give customers 10% off when their order is over $100.
+  › Give customers 10% off when their order is over $100.
 
   ✓ Read 4   ✓ Edit 2   ○ Check not run   ● Unchecked
 
@@ -12,5 +11,6 @@
   │  [d] Diff  [r] Run again  [a] Accept  [u] Discard    │
   ╰──────────────────────────────────────────────────────╯
 
- Sample project. Prepared change, no AI call.
- [d] Diff  [f] Files  [n] New  [?] Help  [q] Quit
+
+
+ Sample: prepared change, no AI call.    [d] Diff  [?] Help

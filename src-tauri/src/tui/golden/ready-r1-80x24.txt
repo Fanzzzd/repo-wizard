@@ -1,0 +1,24 @@
+ [*] shop-app · main   check npm test                     SAMPLE · sample-agent
+
+  ✓ Free shipping over $50 · 1 file +4 · npm test passed
+
+  › Give customers 10% off when their order is over $100.
+
+  ✓ Read 4   ✓ Edit 2   ✓ Check passed   ● Ready
+
+  ╭─ Ready ──────────────────────────────────────────────────────────────────╮
+  │                                                                          │
+  │  ✓ The change passed your check.                                         │
+  │                                                                          │
+  │    Changed   2 files   +6 -1                                             │
+  │    Check     npm test   passed                                           │
+  │                                                                          │
+  │  Files unchanged. Accept writes the change.                              │
+  │  [Enter] Accept    [u] Discard                                           │
+  ╰──────────────────────────────────────────────────────────────────────────╯
+
+
+
+
+
+ Sample: prepared change, no AI call.   [d] Diff  [f] Files  [?] Help  [q] Quit

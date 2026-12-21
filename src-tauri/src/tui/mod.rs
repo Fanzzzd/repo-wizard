@@ -35,10 +35,12 @@ pub const HELP: &str = "Usage: rw tui [--repo DIR] [--agent ID|PATH] [--model ID
        [--verify CMD | --no-verify] [--max-turns 1|2]
        [--goal TEXT | --goal-file PATH]
        [--color auto|truecolor|256|16|never] [--ascii] [--demo]
-       [--snapshot-json WxH [--until draft|ready|applied|diff|files|help]]
+       [--snapshot-json WxH [--until draft|ready|applied|done|diff|files|help]]
 
+One terminal, one session, in --repo (default: this folder) on its current branch.
+For a second session open another terminal, for example rw tui --repo ../worktree.
 Use --demo for a temporary sample project with a prepared agent reply.
-Snapshots require --demo. Press Esc then ? for help.";
+Snapshots require --demo. Type /help or press ? for keys.";
 const NON_TTY: &str = "rw tui needs an interactive terminal. For scripts use `rw run`.";
 
 struct TuiArgs {
@@ -103,7 +105,7 @@ fn parse(args: impl Iterator<Item = String>, tty: bool) -> Result<Option<TuiArgs
     ensure!(
         matches!(
             until,
-            "draft" | "ready" | "applied" | "diff" | "files" | "help"
+            "draft" | "ready" | "applied" | "done" | "diff" | "files" | "help"
         ),
         "Invalid --until"
     );
@@ -182,7 +184,27 @@ pub async fn entry(args: impl Iterator<Item = String>) -> Result<ExitCode> {
             .map(|_| ExitCode::SUCCESS)
     };
     engine.close(&mut app).await?;
+    if args.snapshot.is_none() && result.is_ok() {
+        ledger(&app, &args.theme, io::stdout().lock())?;
+    }
     result
+}
+
+fn ledger(app: &App, theme: &Theme, mut out: impl io::Write) -> io::Result<()> {
+    writeln!(
+        out,
+        "{}",
+        theme.glyphs(&format!("rw tui · {} · {}", app.project, app.folder.branch))
+    )?;
+    for item in &app.receipts {
+        let (mark, tail) = ui::receipt_parts(item, true);
+        writeln!(
+            out,
+            "{}",
+            theme.glyphs(&format!("{mark} {}{tail}", item.title))
+        )?;
+    }
+    Ok(())
 }
 
 struct TerminalGuard;
@@ -299,15 +321,15 @@ async fn interactive(app: &mut App, engine: &mut LiveEngine, theme: &Theme) -> R
                     dirty=true;
                     if let Some(effect)=action{
                         if let Err(err)=engine.execute(app,effect).await{
-                            app.current().notice=err.to_string();
+                            app.turn.notice=err.to_string();
                         }else if effect==Effect::Shell{
                             drop(reader);drop(terminal);drop(guard);
                             let shell=env::var_os("SHELL").unwrap_or_else(||if cfg!(windows){"cmd.exe"}else{"/bin/sh"}.into());
                             let mut command=tokio::process::Command::new(shell);
-                            command.current_dir(&app.task().folder.root).kill_on_drop(true);
+                            command.current_dir(&app.folder.root).kill_on_drop(true);
                             tokio::select!{
                                 result=&mut shutdown=>{result?;return Ok(())}
-                                status=command.status()=>if let Err(err)=status{app.current().notice=err.to_string();}
+                                status=command.status()=>if let Err(err)=status{app.turn.notice=err.to_string();}
                             }
                             continue 'resume
                         }
@@ -316,9 +338,9 @@ async fn interactive(app: &mut App, engine: &mut LiveEngine, theme: &Theme) -> R
                 }
                 Some(message)=engine.rx.recv()=>{engine.receive(app,message).await;dirty=true;}
                 _=tick.tick(),if app.busy()=>{
-                    let old=app.task().elapsed;
+                    let old=app.turn.elapsed;
                     engine.tick(app);
-                    dirty=old!=app.task().elapsed;
+                    dirty=old!=app.turn.elapsed;
                 }
             }
         }

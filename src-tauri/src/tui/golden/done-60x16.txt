@@ -1,0 +1,16 @@
+ [*] shop-app · main                                 SAMPLE
+
+  ✓ 10% off orders over $100 · 2 files +6 -1 · passed
+
+
+
+
+
+
+
+
+
+
+  › █ Describe the change...
+
+ Kept. Sample has one change. /undo to try again.  [?] Help

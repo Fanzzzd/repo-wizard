@@ -12,11 +12,13 @@ pub enum Depth {
 pub enum Role {
     Base,
     Raised,
+    #[allow(dead_code)] // Preserve the palette order.
     Inset,
     Text,
     Label,
     Muted,
     Faint,
+    #[allow(dead_code)]
     Line,
     Violet,
     Focus,
@@ -80,6 +82,7 @@ impl Theme {
                 ('●', "*"),
                 ('○', "o"),
                 ('✗', "x"),
+                ('›', ">"),
                 ('▸', ">"),
                 ('·', "."),
                 ('…', "..."),

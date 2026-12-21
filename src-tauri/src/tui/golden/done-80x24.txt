@@ -1,0 +1,24 @@
+ [*] shop-app · main   check npm test                     SAMPLE · sample-agent
+
+  ✓ 10% off orders over $100 · 2 files +6 -1 · npm test passed
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  › █ Describe the change...
+
+ Kept. Sample has one change. /undo to try again.        [/] Commands  [?] Help

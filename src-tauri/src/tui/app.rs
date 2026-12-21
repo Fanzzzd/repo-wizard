@@ -33,6 +33,12 @@ impl Phase {
             Self::NoChange => "No change",
         }
     }
+    pub fn idle(self) -> bool {
+        matches!(
+            self,
+            Self::Draft | Self::Done | Self::Failed | Self::NoChange
+        )
+    }
     pub fn pending(self) -> bool {
         matches!(self, Self::Ready | Self::Unchecked | Self::CheckFailed)
     }
@@ -43,12 +49,10 @@ pub enum Overlay {
     Diff,
     Files,
     Help,
-    Worktrees,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Effect {
     Run,
-    Preview,
     Accept,
     Discard,
     Undo,
@@ -56,6 +60,7 @@ pub enum Effect {
     Check,
     Shell,
     Cancel,
+    Clear,
     Quit,
 }
 
@@ -98,6 +103,11 @@ impl Goal {
                     .next()
                     .map_or(0, str::len)
             }
+            (Key::Delete, _) | (Key::Char('d'), true) => {
+                if let Some(g) = self.text[self.cursor..].graphemes(true).next() {
+                    self.text.drain(self.cursor..self.cursor + g.len());
+                }
+            }
             (Key::Home, _) => self.cursor = start,
             (Key::End, _) => {
                 self.cursor += self.text[self.cursor..].split('\n').next().unwrap().len()
@@ -123,7 +133,6 @@ impl Goal {
     }
 }
 
-#[derive(Clone)]
 pub struct Folder {
     pub root: PathBuf,
     pub branch: String,
@@ -161,38 +170,51 @@ impl Outcome {
     }
 }
 
-pub struct Task {
-    pub folder: Folder,
+#[derive(Debug, PartialEq, Eq)]
+pub enum Kept {
+    Passed,
+    Failed,
+    NotChecked,
+}
+
+pub struct Receipt {
+    pub title: String,
+    pub goal: String,
+    pub files: usize,
+    pub added: usize,
+    pub removed: usize,
+    pub command: Option<String>,
+    pub check: Kept,
+}
+
+pub struct Turn {
     pub title: String,
     pub goal: Goal,
     pub phase: Phase,
-    pub focused: bool,
     pub packed: Vec<HarnessFile>,
     pub outcome: Outcome,
     pub run_id: Option<String>,
     pub cancelling: bool,
     pub elapsed: u64,
     pub step: usize,
-    pub turn: usize,
+    pub attempt: usize,
     pub notice: String,
 }
-impl Task {
-    pub fn new(folder: Folder, title: &str, text: &str) -> Self {
+impl Turn {
+    pub fn new(title: &str, text: &str) -> Self {
         let mut goal = Goal::default();
         goal.insert(text);
         Self {
-            folder,
             title: title.into(),
             goal,
             phase: Phase::Draft,
-            focused: true,
             packed: vec![],
             outcome: Outcome::default(),
             run_id: None,
             cancelling: false,
             elapsed: 0,
             step: 0,
-            turn: 1,
+            attempt: 1,
             notice: String::new(),
         }
     }
@@ -203,7 +225,7 @@ impl Task {
                 .lines()
                 .next()
                 .filter(|s| !s.is_empty())
-                .unwrap_or("New task")
+                .unwrap_or("Untitled")
         } else {
             &self.title
         }
@@ -215,12 +237,9 @@ impl Task {
             | Stream::Repairing { turn, .. }
             | Stream::Applying { turn } => {
                 self.step = 1;
-                self.turn = turn;
+                self.attempt = turn;
             }
-            Stream::Verifying { command, .. } => {
-                self.step = 2;
-                self.folder.command = Some(command);
-            }
+            Stream::Verifying { .. } => self.step = 2,
             Stream::Done { .. } | Stream::Failed(_) => self.step = 3,
             _ => (),
         }
@@ -233,13 +252,14 @@ pub struct App {
     pub demo: bool,
     pub missing_node: bool,
     pub max_turns: usize,
-    pub tasks: Vec<Task>,
-    pub index: usize,
-    pub trees: Vec<Folder>,
+    pub folder: Folder,
+    pub turn: Turn,
+    pub receipts: Vec<Receipt>,
     pub overlay: Option<Overlay>,
     pub scroll: usize,
     pub file: usize,
     pub confirm: Option<(Effect, &'static str)>,
+    pub quit_armed: bool,
     pub quitting: bool,
 }
 
@@ -250,33 +270,42 @@ fn cycle(index: usize, len: usize, back: bool) -> usize {
     (index + if back { len - 1 } else { 1 }) % len
 }
 
+const COMMANDS: &[(&str, &str)] = &[
+    ("/diff", "Show the last change"),
+    ("/files", "List files read and changed"),
+    ("/check", "Run the check now"),
+    ("/undo", "Put back the last kept change"),
+    ("/clear", "Clear this session"),
+    ("/shell", "Open your shell in this folder"),
+    ("/help", "List every key"),
+    ("/quit", "Quit"),
+];
+
+pub fn commands(prefix: &str) -> impl Iterator<Item = (&'static str, &'static str)> + '_ {
+    COMMANDS
+        .iter()
+        .copied()
+        .filter(move |(name, _)| prefix.starts_with('/') && name.starts_with(prefix))
+}
+
 impl App {
-    pub fn task(&self) -> &Task {
-        &self.tasks[self.index]
-    }
-    pub fn current(&mut self) -> &mut Task {
-        &mut self.tasks[self.index]
-    }
     pub fn busy(&self) -> bool {
-        self.tasks.iter().any(|t| t.run_id.is_some())
-    }
-    pub fn folder_busy(&self) -> bool {
-        self.tasks
-            .iter()
-            .any(|t| t.run_id.is_some() && t.folder.root == self.task().folder.root)
+        self.turn.run_id.is_some()
     }
     pub fn open(&mut self, overlay: Overlay) {
         self.scroll = 0;
         self.file = 0;
         self.overlay = Some(overlay);
     }
-    fn new_task(&mut self, folder: Folder) {
-        self.index = self.tasks.len();
-        self.tasks.push(Task::new(folder, "", ""));
+    fn disarm(&mut self) {
+        if std::mem::take(&mut self.quit_armed) {
+            self.turn.notice.clear();
+        }
     }
     pub fn paste(&mut self, text: &str) {
-        if self.task().focused && self.overlay.is_none() && self.confirm.is_none() {
-            self.current().goal.insert(text);
+        self.disarm();
+        if self.turn.phase.idle() && self.overlay.is_none() && self.confirm.is_none() {
+            self.turn.goal.insert(text);
         }
     }
     fn ask(&mut self, e: Effect, question: &'static str) -> Option<Effect> {
@@ -284,16 +313,12 @@ impl App {
         None
     }
     fn quit(&mut self) -> Option<Effect> {
-        if self.tasks.iter().any(|t| t.phase == Phase::Applied) {
+        if self.busy() {
+            self.ask(Effect::Quit, "Cancel the run and quit?")
+        } else if self.turn.phase == Phase::Applied {
             self.ask(Effect::Quit, "Keep the change and remove the undo copy?")
-        } else if self.busy() {
-            self.ask(Effect::Quit, "Cancel active runs and quit?")
-        } else if self
-            .tasks
-            .iter()
-            .any(|t| t.phase.pending() || (t.phase == Phase::Draft && !t.goal.text.is_empty()))
-        {
-            self.ask(Effect::Quit, "Discard unsaved tasks and quit?")
+        } else if self.turn.phase.pending() {
+            self.ask(Effect::Quit, "Discard this change and quit?")
         } else {
             Some(Effect::Quit)
         }
@@ -301,17 +326,16 @@ impl App {
     fn overlay_key(&mut self, overlay: Overlay, key: Key) {
         let len = match overlay {
             Overlay::Diff => self
-                .task()
+                .turn
                 .outcome
                 .files
                 .get(self.file)
                 .map_or(0, |f| f.rows.len()),
-            Overlay::Files => self.task().packed.len() + self.task().outcome.files.len() + 3,
+            Overlay::Files => self.turn.packed.len() + self.turn.outcome.files.len() + 3,
             Overlay::Help => HELP.len(),
-            Overlay::Worktrees => self.trees.len(),
         };
         match key {
-            Key::Esc => self.overlay = None,
+            Key::Esc | Key::Char('q') => self.overlay = None,
             Key::Char('j') | Key::Down => {
                 self.scroll = (self.scroll + 1).min(len.saturating_sub(1))
             }
@@ -319,18 +343,74 @@ impl App {
             Key::Tab | Key::BackTab if overlay == Overlay::Diff => {
                 self.file = cycle(
                     self.file,
-                    self.task().outcome.files.len(),
+                    self.turn.outcome.files.len(),
                     key == Key::BackTab,
                 );
                 self.scroll = 0;
             }
-            Key::Enter if overlay == Overlay::Worktrees => {
-                self.new_task(self.trees[self.scroll].clone());
-                self.overlay = None;
-            }
             Key::Char('?') => self.open(Overlay::Help),
             _ => (),
         }
+    }
+    fn command(&mut self) -> Option<Effect> {
+        use Effect::*;
+        let input = std::mem::take(&mut self.turn.goal).text;
+        let name = commands(&input)
+            .next()
+            .map_or(input.as_str(), |(name, _)| name);
+        match name {
+            "/diff" if self.turn.outcome.files.is_empty() => {
+                self.turn.notice = "No change to show yet.".into()
+            }
+            "/diff" => self.open(Overlay::Diff),
+            "/files" if self.turn.packed.is_empty() && self.turn.outcome.files.is_empty() => {
+                self.turn.notice = "No files to show yet.".into()
+            }
+            "/files" => self.open(Overlay::Files),
+            "/check" if self.folder.command.is_none() => {
+                self.turn.notice = "No check command. Start with --verify CMD.".into()
+            }
+            "/check" => return Some(Check),
+            "/undo" if self.turn.phase == Phase::Done && self.turn.outcome.staged.is_some() => {
+                return Some(Undo)
+            }
+            "/undo" => self.turn.notice = "Nothing to undo.".into(),
+            "/clear" => return Some(Clear),
+            "/shell" => return Some(Shell),
+            "/help" => self.open(Overlay::Help),
+            "/quit" | "/exit" => return self.quit(),
+            _ => self.turn.notice = format!("Unknown command {name}. Type /help."),
+        }
+        None
+    }
+    fn prompt(&mut self, event: KeyEvent) -> Option<Effect> {
+        use Key::{Char, Enter, Esc, Tab};
+        let goal = &mut self.turn.goal;
+        match event.code {
+            Enter
+                if event.modifiers.intersects(
+                    KeyModifiers::SHIFT | KeyModifiers::CONTROL | KeyModifiers::ALT,
+                ) =>
+            {
+                goal.insert("\n")
+            }
+            Enter if goal.text.starts_with('/') => return self.command(),
+            Enter if goal.text[..goal.cursor].ends_with('\\') => {
+                goal.text.replace_range(goal.cursor - 1..goal.cursor, "\n");
+            }
+            Enter => return (!goal.text.trim().is_empty()).then_some(Effect::Run),
+            Char('?') if goal.text.is_empty() => self.open(Overlay::Help),
+            Tab => {
+                let completion = commands(&goal.text).next();
+                if let Some((name, _)) = completion {
+                    goal.text = name.into();
+                    goal.cursor = name.len();
+                }
+            }
+            Esc if goal.text.starts_with('/') => *goal = Goal::default(),
+            key => goal.edit(key, event.modifiers.contains(KeyModifiers::CONTROL)),
+        }
+        None
     }
     pub fn key(&mut self, event: KeyEvent) -> Option<Effect> {
         use Effect::*;
@@ -341,30 +421,45 @@ impl App {
         }
         let key = event.code;
         let ctrl = event.modifiers.contains(KeyModifiers::CONTROL);
+        let interrupt = ctrl && key == Char('c');
+        if !interrupt {
+            self.disarm();
+        }
         if let Some((effect, _)) = self.confirm.take() {
             return matches!(key, Char('y' | 'Y') | Enter).then_some(effect);
         }
-        if ctrl && key == Char('c') {
-            return if self.task().run_id.is_some() {
-                self.ask(Cancel, "Cancel this run?")
+        let phase = self.turn.phase;
+        if interrupt {
+            if self.busy() {
+                return self.ask(Cancel, "Cancel this run?");
+            }
+            if !phase.idle() || self.quit_armed {
+                return self.quit();
+            }
+            if self.turn.goal.text.is_empty() {
+                self.quit_armed = true;
+                self.turn.notice = "Press Ctrl+C again to quit.".into();
             } else {
-                self.quit()
-            };
+                self.turn.goal = Goal::default();
+            }
+            return None;
+        }
+        if ctrl && key == Char('d') {
+            if phase.idle() && !self.turn.goal.text.is_empty() {
+                self.turn.goal.edit(key, true);
+                return None;
+            }
+            return self.quit();
         }
         if let Some(view) = self.overlay {
             self.overlay_key(view, key);
             return None;
         }
-        let phase = self.task().phase;
-        if self.task().focused {
-            match (key, ctrl) {
-                (Esc, _) => self.current().focused = false,
-                (Enter, false) => return Some(Run),
-                (Enter, true) => self.current().goal.insert("\n"),
-                (Char('?'), false) => self.open(Overlay::Help),
-                _ => self.current().goal.edit(key, ctrl),
-            }
-            return None;
+        if key == Esc && self.busy() {
+            return self.ask(Cancel, "Cancel this run?");
+        }
+        if phase.idle() {
+            return self.prompt(event);
         }
         match key {
             Char('q') => self.quit(),
@@ -372,42 +467,18 @@ impl App {
                 self.open(Overlay::Help);
                 None
             }
-            Key::Tab | Key::BackTab | Char('j' | 'k') => {
-                self.index = cycle(
-                    self.index,
-                    self.tasks.len(),
-                    matches!(key, Key::BackTab | Char('k')),
-                );
-                None
-            }
-            Char('n') => {
-                if self.trees.len() > 1 {
-                    self.open(Overlay::Worktrees)
-                } else {
-                    self.new_task(self.task().folder.clone())
-                }
-                None
-            }
-            Esc if self.task().run_id.is_some() => self.ask(Cancel, "Cancel this run?"),
-            _ if self.task().run_id.is_some() => None,
-            Char('r') if matches!(phase, Draft | Failed | NoChange | CheckFailed | Unchecked) => {
-                Some(Run)
-            }
-            Char('e') | Enter if matches!(phase, Failed | NoChange | Draft) => {
-                self.current().phase = Draft;
-                self.current().focused = true;
-                None
-            }
+            _ if self.busy() || phase == Running => None,
+            Char('r') if matches!(phase, CheckFailed | Unchecked) => Some(Run),
             Char('f') => {
                 self.open(Overlay::Files);
-                (phase == Draft).then_some(Preview)
+                None
             }
-            Char('d') if !self.task().outcome.files.is_empty() => {
+            Char('d') if !self.turn.outcome.files.is_empty() => {
                 self.open(Overlay::Diff);
                 None
             }
             Char('t') => Some(Shell),
-            Enter if phase == Ready && self.task().outcome.passed() => Some(Accept),
+            Enter if phase == Ready && self.turn.outcome.passed() => Some(Accept),
             Char('a') if matches!(phase, Unchecked | CheckFailed) => {
                 self.ask(Accept, "Accept without a passing check?")
             }
@@ -421,21 +492,25 @@ impl App {
 }
 
 pub const HELP: &[&str] = &[
-    "Goal    Enter Run   Ctrl+J New line   Esc Commands",
-    "        Left/Right   Home/End   Ctrl+U Clear   Ctrl+W Word",
-    "Draft   r Run   e Edit goal   f Preview files",
-    "Tasks   n New   Tab/j Next   Shift+Tab/k Previous",
-    "Run     Esc Cancel   Ctrl+C Cancel or quit",
-    "Ready   Enter Accept   u Discard   d Diff   f Files",
+    "Prompt   Enter Run   Ctrl+J or Shift+Enter New line",
+    "         Ctrl+C Clear, twice to quit   Ctrl+D Quit",
+    "         Left/Right  Home/End  Ctrl+U Clear  Ctrl+W Word",
+    "Slash    /diff  /files  /check  /undo",
+    "         /clear  /shell  /help  /quit",
+    "Run      Esc or Ctrl+C Cancel",
+    "Ready    Enter Accept   u Discard   d Diff   f Files",
     "Failed or unchecked   a Accept anyway   r Run again",
-    "Applied   u Undo   Enter Done   c Check again",
-    "Diff    Tab/Shift+Tab Change file   j/k Scroll",
-    "Views   j/k Scroll   Esc Back   t Shell   ? Help   q Quit",
+    "Applied  u Undo   Enter Done   c Check again",
+    "Result   t Shell   ? Help   q Quit",
+    "Diff     Tab/Shift+Tab Change file   j/k Scroll",
+    "Views    j/k Scroll   Esc or q Back",
+    "",
+    "One terminal is one session, in one folder and branch.",
+    "For another, open a terminal: rw tui --repo DIR.",
     "",
     "A passing check means your check passed.",
     "It does not prove the change is right.",
 ];
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -449,17 +524,16 @@ mod tests {
             branch: "main".into(),
             command: Some("test".into()),
         };
-        let mut task = Task::new(folder.clone(), "Example", "edit");
-        task.phase = phase;
-        task.focused = false;
+        let mut turn = Turn::new("Example", "edit");
+        turn.phase = phase;
         if phase == Running {
-            task.run_id = Some("run".into());
+            turn.run_id = Some("run".into());
         }
         if phase == Ready {
-            task.outcome.check = Some(Executed::fixture(0));
+            turn.outcome.check = Some(Executed::fixture(0));
         }
         if phase.pending() || phase == Applied {
-            task.outcome.files = vec![
+            turn.outcome.files = vec![
                 FileStat {
                     rows: vec![(' ', "a".into()), ('+', "b".into())],
                     ..Default::default()
@@ -473,9 +547,10 @@ mod tests {
             demo: false,
             missing_node: false,
             max_turns: 2,
-            tasks: vec![task, Task::new(folder, "Second", "")],
-            index: 0,
-            trees: vec![],
+            turn,
+            folder,
+            receipts: vec![],
+            quit_armed: false,
             overlay: None,
             scroll: 0,
             file: 0,
@@ -488,10 +563,6 @@ mod tests {
     fn phase_key_table() {
         use Effect::*;
         for (phase, key, action, confirm) in [
-            (Draft, 'r', Run, false),
-            (Draft, 'f', Preview, false),
-            (Draft, 't', Shell, false),
-            (Draft, 'q', Quit, true),
             (Running, '!', Cancel, true),
             (Running, 'q', Quit, true),
             (Ready, '\r', Accept, false),
@@ -506,9 +577,6 @@ mod tests {
             (Applied, '\r', Finish, false),
             (Applied, 'c', Check, false),
             (Applied, 'q', Quit, true),
-            (Done, 'q', Quit, false),
-            (Failed, 'r', Run, false),
-            (NoChange, 'r', Run, false),
         ] {
             let mut app = state(phase);
             let key = match key {
@@ -524,41 +592,35 @@ mod tests {
             }
             assert_eq!(result, Some(action), "{phase:?} {key:?}");
         }
-        for phase in [Unchecked, CheckFailed, Running, Done] {
+        for phase in [Unchecked, CheckFailed, Running] {
             assert_eq!(state(phase).key(Enter.into()), None);
         }
-        for phase in [
-            Draft,
-            Running,
-            Ready,
-            Unchecked,
-            CheckFailed,
-            Applied,
-            Done,
-            Failed,
-            NoChange,
-        ] {
+        for phase in [Running, Ready, Unchecked, CheckFailed, Applied] {
             let mut app = state(phase);
-            app.key(Char('n').into());
-            assert_eq!(app.tasks.len(), 3);
-            assert!(app.task().focused);
-            app.key(Esc.into());
-            for (key, index) in [(Tab, 0), (BackTab, 2), (Char('j'), 0), (Char('k'), 2)] {
-                app.key(key.into());
-                assert_eq!(app.index, index);
+            for key in [Char('n'), Tab, BackTab, Char('j'), Char('k'), Char('e')] {
+                assert_eq!(app.key(key.into()), None);
+                assert_eq!(app.turn.phase, phase);
+                assert!(app.overlay.is_none() && app.confirm.is_none());
+            }
+            app.paste("ignored");
+            assert_eq!(app.turn.goal.text, "edit");
+            for view in [Overlay::Help, Overlay::Diff, Overlay::Files] {
+                app.open(view);
+                assert_eq!(app.key(Char('q').into()), None);
+                assert_eq!(app.overlay, None);
             }
         }
     }
 
     #[test]
     fn overlays_scroll_cycle_and_return() {
-        for phase in [Draft, Running, Ready, Unchecked, CheckFailed, Applied] {
+        for phase in [Running, Ready, Unchecked, CheckFailed, Applied] {
             for (key, view) in [
                 ('?', Overlay::Help),
                 ('f', Overlay::Files),
                 ('d', Overlay::Diff),
             ] {
-                if phase == Running && key != '?' || phase == Draft && key == 'd' {
+                if phase == Running && key != '?' {
                     continue;
                 }
                 let mut app = state(phase);
@@ -576,7 +638,7 @@ mod tests {
                 }
                 app.key(Esc.into());
                 assert!(app.overlay.is_none());
-                assert_eq!(app.task().phase, phase);
+                assert_eq!(app.turn.phase, phase);
             }
         }
     }
@@ -591,38 +653,127 @@ mod tests {
         app.key(Key::Left.into());
         app.key(Key::Backspace.into());
         app.key(Key::Right.into());
-        assert_eq!(app.task().goal.text, "你好e\u{301}");
+        assert_eq!(app.turn.goal.text, "你好e\u{301}");
         app.key(Key::Home.into());
         app.key(Char('a').into());
         app.key(Key::End.into());
         app.key(ctrl('j'));
         app.paste("q\none two");
         app.key(ctrl('w'));
-        assert_eq!(app.task().goal.text, "a你好e\u{301}\nq\none ");
+        assert_eq!(app.turn.goal.text, "a你好e\u{301}\nq\none ");
         assert_eq!(app.key(Enter.into()), Some(Effect::Run));
-        assert_eq!(app.task().phase, Draft);
+        assert_eq!(app.turn.phase, Draft);
         app.key(Esc.into());
-        assert!(!app.task().focused);
+
+        assert_eq!(app.turn.goal.text, "a你好e\u{301}\nq\none ");
+    }
+
+    fn ctrl(c: char) -> KeyEvent {
+        KeyEvent::new(Char(c), KeyModifiers::CONTROL)
     }
 
     #[test]
-    fn same_folder_blocks_tasks_and_new_tasks_can_select_worktrees() {
-        let mut app = state(Running);
-        app.trees = vec![
-            app.task().folder.clone(),
-            Folder {
-                root: "other".into(),
-                branch: "other".into(),
-                command: None,
-            },
-        ];
-        app.key(Char('n').into());
-        assert_eq!(app.overlay, Some(Overlay::Worktrees));
-        app.key(Char('j').into());
-        app.key(Enter.into());
-        assert!(!app.folder_busy());
-        app.key(Esc.into());
-        app.key(BackTab.into());
-        assert!(app.folder_busy());
+    fn prompt_runs_goals_and_commands() {
+        use Effect::*;
+        for phase in [Draft, Failed, NoChange, Done] {
+            let mut app = state(phase);
+            app.key(Char('?').into());
+            app.key(Char('q').into());
+            assert_eq!(app.turn.goal.text, "edit?q");
+            assert_eq!(app.key(Enter.into()), Some(Run));
+            app.key(ctrl('c'));
+            assert_eq!(app.key(Enter.into()), None);
+            app.key(Char('?').into());
+            assert_eq!(app.overlay, Some(Overlay::Help));
+            app.key(Esc.into());
+            for (name, effect) in [
+                ("/quit", Quit),
+                ("/exit", Quit),
+                ("/shell", Shell),
+                ("/clear", Clear),
+                ("/ch", Check),
+            ] {
+                app.paste(name);
+                assert_eq!(app.key(Enter.into()), Some(effect));
+                assert!(app.turn.goal.text.is_empty());
+            }
+            app.paste("/he");
+            app.key(Enter.into());
+            assert_eq!(app.overlay, Some(Overlay::Help));
+            app.key(Char('q').into());
+            for (name, notice) in [
+                ("/nope", "Unknown command /nope. Type /help."),
+                ("/diff", "No change to show yet."),
+                ("/files", "No files to show yet."),
+                ("/undo", "Nothing to undo."),
+                ("/check", "No check command. Start with --verify CMD."),
+            ] {
+                app.folder.command = None;
+                app.paste(name);
+                assert_eq!(app.key(Enter.into()), None);
+                assert_eq!(app.turn.notice, notice);
+            }
+            app.paste("/un");
+            app.key(Tab.into());
+            assert_eq!(app.turn.goal.text, "/undo");
+            app.key(Esc.into());
+            assert!(app.turn.goal.text.is_empty());
+            app.paste("a\\");
+            assert_eq!(app.key(Enter.into()), None);
+            for modifier in [
+                KeyModifiers::SHIFT,
+                KeyModifiers::ALT,
+                KeyModifiers::CONTROL,
+            ] {
+                assert_eq!(app.key(KeyEvent::new(Enter, modifier)), None);
+            }
+            app.key(ctrl('j'));
+            assert_eq!(app.turn.goal.text, "a\n\n\n\n\n");
+        }
+    }
+
+    #[test]
+    fn ctrl_c_and_ctrl_d() {
+        use Effect::*;
+        for phase in [Draft, Failed, NoChange, Done] {
+            let mut app = state(phase);
+            app.paste("👩‍💻a");
+            app.key(Key::Left.into());
+            app.key(Key::Left.into());
+            assert_eq!(app.key(ctrl('d')), None);
+            assert_eq!(app.turn.goal.text, "edita");
+            app.key(Key::Delete.into());
+            assert_eq!(app.turn.goal.text, "edit");
+            assert_eq!(app.key(ctrl('c')), None);
+            assert!(app.turn.goal.text.is_empty() && !app.quit_armed);
+            assert_eq!(app.key(ctrl('c')), None);
+            assert!(app.quit_armed);
+            assert_eq!(app.turn.notice, "Press Ctrl+C again to quit.");
+            app.key(Esc.into());
+            assert!(!app.quit_armed);
+            assert_eq!(app.key(ctrl('c')), None);
+            assert_eq!(app.key(ctrl('c')), Some(Quit));
+            assert_eq!(app.key(ctrl('d')), Some(Quit));
+        }
+        for phase in [Ready, Unchecked, CheckFailed, Applied] {
+            let mut app = state(phase);
+            for key in [ctrl('c'), ctrl('d')] {
+                assert_eq!(app.key(key), None);
+                assert_eq!(app.confirm.unwrap().0, Quit);
+                assert_eq!(app.key(Char('n').into()), None);
+            }
+        }
+        for phase in [Running, Draft, Applied] {
+            let mut app = state(phase);
+            app.turn.run_id = Some("busy".into());
+            for key in [Esc.into(), ctrl('c')] {
+                assert_eq!(app.key(key), None);
+                assert_eq!(app.confirm, Some((Cancel, "Cancel this run?")));
+                assert_eq!(app.key(Enter.into()), Some(Cancel));
+            }
+            app.turn.goal = Goal::default();
+            app.key(ctrl('d'));
+            assert_eq!(app.confirm, Some((Quit, "Cancel the run and quit?")));
+        }
     }
 }

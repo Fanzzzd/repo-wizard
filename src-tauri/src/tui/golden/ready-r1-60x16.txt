@@ -1,0 +1,16 @@
+ [*] shop-app · main                                 SAMPLE
+
+  ✓ Free shipping over $50 · 1 file +4 · passed
+
+  › Give customers 10% off when their order is over $100.
+
+  ✓ Read 4   ✓ Edit 2   ✓ Check passed   ● Ready
+
+  ╭─ Ready ──────────────────────────────────────────────╮
+  │  ✓ The change passed your check.                     │
+  │    2 files  +6 -1   npm test  passed                 │
+  │  Files unchanged. Accept writes the change.          │
+  │  [Enter] Accept    [u] Discard                       │
+  ╰──────────────────────────────────────────────────────╯
+
+ Sample: prepared change, no AI call.    [d] Diff  [?] Help

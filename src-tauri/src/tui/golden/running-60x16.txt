@@ -1,7 +1,6 @@
- [*] shop-app · main   1/2                           SAMPLE
+ [*] shop-app · main                                 SAMPLE
 
-  GOAL
-  Give customers 10% off when their order is over $100.
+  › Give customers 10% off when their order is over $100.
 
   ╭─ Working ────────────────────────────────────────────╮
   │  ✓ Read     4 files                                  │
@@ -12,5 +11,6 @@
 
   The check tries the edit here, then restores files.
 
- Sample project. Prepared change, no AI call.
- [Esc] Cancel run   [n] New task   [?] Help   [q] Quit
+
+
+ Sample: prepared change, no AI call.      [Esc] Cancel run

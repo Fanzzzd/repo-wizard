@@ -12,5 +12,5 @@
     7    9   }
 
 
- Not written yet. Accept from the result card.
- [j/k] Scroll  [Tab/Shift+Tab] File  [Esc] Back  [?] Help
+
+ Not written yet.      [j/k] Scroll  [Tab] File  [Esc] Back
