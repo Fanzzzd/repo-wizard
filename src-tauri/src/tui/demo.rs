@@ -9,7 +9,11 @@ use std::{
 };
 
 pub const GOAL: &str = "Give customers 10% off when their order is over $100.";
-pub const TITLE: &str = "10% off orders over $100";
+pub const GOALS: [&str; 3] = [
+    GOAL,
+    "Now also cap discount at $50.",
+    "Actually keep the old behavior for gift cards.",
+];
 pub const AGENT: &str = "sample-agent";
 macro_rules! project {
     ($($name:literal),*) => { &[$(($name, include_str!(concat!("../../../samples/shop-app/project/", $name)))),*] };
@@ -122,7 +126,7 @@ fn sample_agent_stdio() {
 
 pub const EDIT_FILES: [&str; 2] = ["src/cart.js", "src/discounts.js"];
 
-fn edit_sample() -> Result<()> {
+fn edit_sample(target: usize) -> Result<()> {
     let root = env::current_dir()?;
     ensure!(
         root.file_name()
@@ -138,8 +142,53 @@ fn edit_sample() -> Result<()> {
     }
     let cart_text = fs::read_to_string(cart)?;
     let discounts_text = fs::read_to_string(discounts)?;
-    if cart_text.contains("discountFor(subtotal)") {
+    let add_test = |name: &str, src: &str| -> Result<()> {
+        ensure!(
+            fs::canonicalize("test")? == root.join("test"),
+            "Unexpected sample path."
+        );
+        fs::File::create_new(name)?.write_all(src.as_bytes())?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(name, fs::Permissions::from_mode(0o644))?;
+        }
+        Ok(())
+    };
+    let stage = if cart_text.contains("giftCard") {
+        3
+    } else if discounts_text.contains("Math.min(") {
+        2
+    } else {
+        usize::from(cart_text.contains("discountFor(subtotal)"))
+    };
+    if target <= stage {
         return Ok(());
+    }
+    ensure!(stage + 1 == target, "Unexpected sample contents.");
+    if discounts_text.contains("Math.min(") {
+        let eligible = "  const eligible = items.reduce(\n    (sum, item) => sum + (item.giftCard ? 0 : item.price * item.quantity),\n    0\n  );\n  return subtotal - discountFor(eligible);";
+        fs::write(
+            cart,
+            cart_text.replace("  return subtotal - discountFor(subtotal);", eligible),
+        )?;
+        return add_test(
+            "test/gift.test.js",
+            include_str!("../../../samples/shop-app/steps/gift.test.js"),
+        );
+    }
+    if cart_text.contains("discountFor(subtotal)") {
+        fs::write(
+            discounts,
+            discounts_text.replace(
+                "Math.round(subtotal * 0.1)",
+                "Math.min(5000, Math.round(subtotal * 0.1))",
+            ),
+        )?;
+        return add_test(
+            "test/cap.test.js",
+            include_str!("../../../samples/shop-app/steps/cap.test.js"),
+        );
     }
     ensure!(
         cart_text.contains("return subtotal;") && discounts_text.contains("return 0;"),
@@ -183,7 +232,15 @@ pub fn serve(args: &[String]) -> Result<()> {
             Some("session/new") => json!({"sessionId":"sample"}),
             Some("session/set_model") => json!({"modelId":request["params"]["modelId"]}),
             Some("session/prompt") => {
-                edit_sample()?;
+                let ask = request["params"]["prompt"][0]["text"]
+                    .as_str()
+                    .unwrap_or_default();
+                let Some(target) = GOALS.iter().rposition(|goal| ask.contains(goal)) else {
+                    bail!("Unknown sample instruction.")
+                };
+                for stage in 1..=target + 1 {
+                    edit_sample(stage)?;
+                }
                 writeln!(
                     out,
                     "{}",

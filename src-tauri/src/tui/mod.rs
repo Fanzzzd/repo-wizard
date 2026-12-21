@@ -1,6 +1,5 @@
 mod app;
 pub mod demo;
-mod diff;
 mod engine;
 mod snapshot;
 mod theme;
@@ -38,11 +37,11 @@ use tokio::sync::mpsc;
 pub const HELP: &str = "Usage: rw tui [--repo DIR] [--agent ID|PATH] [--model ID]
        [--verify CMD | --no-verify] [--setup CMD] [--max-tries 1|2]
        [--agent-timeout S] [--check-timeout S] [--trust]
-       [--goal TEXT | --goal-file PATH]
+       [--new] [--goal TEXT | --goal-file PATH]
        [--color auto|truecolor|256|16|never] [--ascii] [--demo]
-       [--snapshot-json WxH [--until draft|ready|applied|done|diff|files|help]]
+       [--snapshot-json WxH [--until draft|ready|steps3|applied|done|diff|files|help]]
 
-One terminal, one session, in --repo (default: this folder) on its current branch.
+Resume the last task (--new or --goal starts another) in --repo (default: this folder) on its current branch.
 For a second session open another terminal, for example rw tui --repo ../worktree.
 Use --demo for a temporary sample project with a scripted agent and real npm test.
 --trust records your acknowledgment. A trial copy is not a sandbox. The agent,
@@ -64,6 +63,7 @@ struct TuiArgs {
     trust: bool,
     goal: Option<String>,
     demo: bool,
+    new: bool,
     theme: Theme,
     snapshot: Option<(u16, u16)>,
     until: String,
@@ -86,11 +86,12 @@ fn parse(args: impl Iterator<Item = String>, tty: bool) -> Result<Option<TuiArgs
             "--goal-file",
             "--color",
             "--ascii",
+            "--new",
             "--demo",
             "--snapshot-json",
             "--until",
         ],
-        &["--no-verify", "--demo", "--ascii", "--trust"],
+        &["--new", "--no-verify", "--demo", "--ascii", "--trust"],
         false,
         HELP,
     )?
@@ -121,7 +122,7 @@ fn parse(args: impl Iterator<Item = String>, tty: bool) -> Result<Option<TuiArgs
     ensure!(
         matches!(
             until,
-            "draft" | "ready" | "applied" | "done" | "diff" | "files" | "help"
+            "draft" | "steps3" | "ready" | "applied" | "done" | "diff" | "files" | "help"
         ),
         "Invalid --until"
     );
@@ -220,6 +221,7 @@ fn parse(args: impl Iterator<Item = String>, tty: bool) -> Result<Option<TuiArgs
         trust: opts.get("--trust").is_some(),
         goal,
         demo,
+        new: opts.get("--new").is_some(),
         theme: Theme { depth, ascii },
         snapshot,
         until: until.into(),
@@ -276,12 +278,18 @@ fn ledger(app: &App, theme: &Theme, mut out: impl io::Write) -> io::Result<()> {
     {
         writeln!(out, "{}", theme.glyphs(&result.verdict_sentence))?;
     }
-    for item in &app.receipts {
-        let (mark, tail) = ui::receipt_parts(item, true);
+    for s in app
+        .published()
+        .rev()
+        .take(50)
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+    {
         writeln!(
             out,
             "{}",
-            theme.glyphs(&format!("{mark} {}{tail}", item.title))
+            theme.glyphs(&format!("{}  {}", s.ordinal, s.ask))
         )?;
     }
     Ok(())
@@ -305,7 +313,10 @@ impl TerminalGuard {
         if terminal::supports_keyboard_enhancement().unwrap_or(false) {
             execute!(
                 io::stdout(),
-                PushKeyboardEnhancementFlags(KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES)
+                PushKeyboardEnhancementFlags(
+                    KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES
+                        | KeyboardEnhancementFlags::REPORT_EVENT_TYPES
+                )
             )?;
             KEYBOARD_ENHANCED.store(true, Ordering::Release);
         }

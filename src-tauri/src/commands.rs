@@ -3,7 +3,7 @@ use crate::error::Result;
 use crate::services::{
     acp_service, archaeology_service, check_service, cli_service, context_graph_service,
     evokit_service, file_search_service, git_service, project_service, pty_service, review_service,
-    trial_check, trial_engine, trial_lock, watcher_service,
+    trial_check, trial_engine, trial_lock, trial_task as task, watcher_service,
 };
 use crate::types::{
     AcpAgentConfig, AcpDiscoveredAgent, AcpProbeResult, AcpStreamEvent, ArenaAnalysis,
@@ -511,4 +511,244 @@ pub async fn analyze_repo_archaeology(
     })
     .await
     .map_err(anyhow::Error::from)??)
+}
+
+#[tauri::command]
+pub async fn open_or_create_task(
+    root_path: PathBuf,
+    task_id: Option<String>,
+    force_new: bool,
+) -> Result<task::Task> {
+    Ok(task::open_or_create_task(
+        &root_path,
+        task_id.as_deref(),
+        force_new,
+    )?)
+}
+
+#[tauri::command]
+pub async fn list_tasks(root_path: PathBuf) -> Result<Vec<task::Task>> {
+    Ok(task::list_tasks(&root_path)?)
+}
+
+#[tauri::command]
+pub async fn get_task(root_path: PathBuf, task_id: String) -> Result<task::Task> {
+    Ok(task::get_task(&root_path, &task_id)?)
+}
+
+#[tauri::command]
+pub async fn view_step(
+    root_path: PathBuf,
+    task_id: String,
+    step_id: String,
+) -> Result<task::StepView> {
+    Ok(task::view_step(&root_path, &task_id, &step_id)?)
+}
+
+#[tauri::command]
+pub async fn step_files(
+    root_path: PathBuf,
+    task_id: String,
+    from_step: Option<String>,
+    to_step: String,
+) -> Result<Vec<task::StepFile>> {
+    Ok(task::step_files(
+        &root_path,
+        &task_id,
+        from_step.as_deref(),
+        &to_step,
+    )?)
+}
+
+#[tauri::command]
+pub async fn use_step(
+    root_path: PathBuf,
+    task_id: String,
+    expected_generation: u64,
+    target_step_id: Option<String>,
+) -> Result<task::Task> {
+    let lock = trial_lock::TrialLock::acquire(&root_path, "Desktop")?;
+    Ok(task::use_step(
+        &lock,
+        &task_id,
+        expected_generation,
+        target_step_id.as_deref(),
+    )?)
+}
+
+#[tauri::command]
+pub async fn task_accept(
+    root_path: PathBuf,
+    task_id: String,
+    expected_generation: u64,
+    step_id: String,
+    diff_sha256: String,
+    allow_non_green: bool,
+    subset_paths: Option<Vec<String>>,
+) -> Result<task::Outcome> {
+    let lock = trial_lock::TrialLock::acquire(&root_path, "Desktop")?;
+    Ok(task::task_accept(
+        &lock,
+        &task_id,
+        expected_generation,
+        &step_id,
+        &diff_sha256,
+        allow_non_green,
+        subset_paths,
+    )?)
+}
+
+#[tauri::command]
+pub async fn task_undo_write(
+    root_path: PathBuf,
+    task_id: String,
+    expected_generation: u64,
+) -> Result<task::Task> {
+    let lock = trial_lock::TrialLock::acquire(&root_path, "Desktop")?;
+    Ok(task::task_undo_write(&lock, &task_id, expected_generation)?)
+}
+
+#[tauri::command]
+pub async fn task_clear_pending(
+    root_path: PathBuf,
+    task_id: String,
+    expected_generation: u64,
+) -> Result<task::Task> {
+    let lock = trial_lock::TrialLock::acquire(&root_path, "Desktop")?;
+    Ok(task::task_clear_pending(
+        &lock,
+        &task_id,
+        expected_generation,
+    )?)
+}
+
+#[tauri::command]
+pub async fn task_delete(
+    root_path: PathBuf,
+    task_id: String,
+    expected_generation: u64,
+) -> Result<()> {
+    let lock = trial_lock::TrialLock::acquire(&root_path, "Desktop")?;
+    Ok(task::task_delete(&lock, &task_id, expected_generation)?)
+}
+
+#[tauri::command]
+pub async fn task_run_step(
+    root_path: PathBuf,
+    task_id: String,
+    expected_generation: u64,
+    req: trial_engine::TrialRequest,
+    on_event: Channel<task::TaskEvent>,
+) -> Result<task::Outcome> {
+    let lock = trial_lock::TrialLock::acquire(&root_path, "Desktop")?;
+    Ok(task::task_run_step(
+        &lock,
+        &task_id,
+        expected_generation,
+        req,
+        std::sync::Arc::new(move |event| {
+            let _ = on_event.send(event);
+        }),
+    )
+    .await?)
+}
+
+#[tauri::command]
+pub async fn task_replay_step(
+    root_path: PathBuf,
+    task_id: String,
+    expected_generation: u64,
+    source_step_id: String,
+    req: trial_engine::TrialRequest,
+    on_event: Channel<task::TaskEvent>,
+) -> Result<task::Outcome> {
+    let lock = trial_lock::TrialLock::acquire(&root_path, "Desktop")?;
+    Ok(task::task_replay_step(
+        &lock,
+        &task_id,
+        expected_generation,
+        &source_step_id,
+        req,
+        std::sync::Arc::new(move |event| {
+            let _ = on_event.send(event);
+        }),
+    )
+    .await?)
+}
+
+#[tauri::command]
+pub async fn task_retry_step(
+    root_path: PathBuf,
+    task_id: String,
+    expected_generation: u64,
+    source_step_id: String,
+    req: trial_engine::TrialRequest,
+    on_event: Channel<task::TaskEvent>,
+) -> Result<task::Outcome> {
+    let lock = trial_lock::TrialLock::acquire(&root_path, "Desktop")?;
+    Ok(task::task_retry_step(
+        &lock,
+        &task_id,
+        expected_generation,
+        &source_step_id,
+        req,
+        std::sync::Arc::new(move |event| {
+            let _ = on_event.send(event);
+        }),
+    )
+    .await?)
+}
+
+#[tauri::command]
+pub async fn task_recheck_step(
+    root_path: PathBuf,
+    task_id: String,
+    expected_generation: u64,
+    step_id: String,
+    req: trial_engine::TrialRequest,
+    on_event: Channel<task::TaskEvent>,
+) -> Result<task::Outcome> {
+    let lock = trial_lock::TrialLock::acquire(&root_path, "Desktop")?;
+    Ok(task::task_recheck_step(
+        &lock,
+        &task_id,
+        expected_generation,
+        &step_id,
+        req,
+        std::sync::Arc::new(move |event| {
+            let _ = on_event.send(event);
+        }),
+    )
+    .await?)
+}
+
+#[tauri::command]
+pub async fn task_amend_step(
+    root_path: PathBuf,
+    task_id: String,
+    expected_generation: u64,
+    step_id: String,
+    amendment: String,
+) -> Result<()> {
+    Ok(task::task_amend_step(
+        &root_path,
+        &task_id,
+        expected_generation,
+        &step_id,
+        amendment,
+    )
+    .await?)
+}
+
+#[tauri::command]
+pub async fn task_result(
+    root_path: PathBuf,
+    task_id: String,
+    expected_generation: u64,
+) -> Result<Option<task::OutcomeView>> {
+    Ok(task::task_result(
+        &root_path,
+        &task_id,
+        expected_generation,
+    )?)
 }

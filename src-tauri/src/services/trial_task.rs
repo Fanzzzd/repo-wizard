@@ -1,0 +1,1329 @@
+//! A folder owns one writer. The task index only names immutable proposals.
+//! File transactions use their own journal so a partial write cannot edit history.
+use super::{
+    trial_check::VerdictId,
+    trial_diff::{self as diff, folder_fingerprint, ChangeOp, Operation},
+    trial_engine::{
+        self as engine, read, save, Bundle, Folder, Phase, TrialEvent, TrialReceipt, TrialRequest,
+    },
+    trial_lock::{key, now, private_dir, TrialLock},
+    trial_sanitize::{redact, sanitize_filename, sanitize_plain},
+};
+use anyhow::{ensure, Context, Result};
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::{BTreeMap, HashMap},
+    fs,
+    path::{Path, PathBuf},
+    sync::{Arc, LazyLock, Mutex},
+};
+use tokio::sync::{mpsc, oneshot};
+use uuid::Uuid;
+
+#[path = "trial_lines.rs"]
+mod lines;
+pub use lines::FileStat;
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Task {
+    pub schema: String,
+    pub id: String,
+    pub root: PathBuf,
+    pub created_at: u64,
+    pub generation: u64,
+    pub next_ordinal: u64,
+    pub pointer: Option<String>,
+    pub folder_line: FolderLine,
+    pub redo: Vec<String>,
+    pub steps: Vec<Step>,
+    pub writes: Vec<TaskWrite>,
+    pub active: Option<ActiveRun>,
+    pub closed: bool,
+    pub last_attempt: Option<StepAttempt>,
+    transaction: Option<TaskWrite>,
+}
+#[derive(Clone, Debug, Serialize, Deserialize, Default)]
+pub struct FolderLine {
+    pub epoch: u64,
+    pub fingerprint: String,
+    pub context_head: Option<String>,
+    pub write_id: Option<String>,
+    pub at: Option<u64>,
+    pub file_count: usize,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Step {
+    pub id: String,
+    pub ordinal: u64,
+    pub parent: Option<String>,
+    pub epoch: u64,
+    pub ask: String,
+    pub amendments: Vec<String>,
+    pub retry_of: Option<String>,
+    pub run_id: String,
+    pub bundle_id: String,
+    pub diff_sha256: String,
+    pub base_fingerprint: String,
+    pub verdict_at_publish: VerdictId,
+    pub touched: Vec<StepFileStat>,
+    pub attempts: Vec<StepAttempt>,
+    pub state: StepState,
+    pub created_at: u64,
+    pub omitted: usize,
+    pub checks: Vec<String>,
+    #[serde(default)]
+    pub replayed: Vec<String>,
+}
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum StepState {
+    Running,
+    Published,
+    Failed,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct StepFileStat {
+    pub path: String,
+    pub kind: String,
+    pub added: usize,
+    pub removed: usize,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct StepAttempt {
+    pub run_id: String,
+    pub verdict_id: VerdictId,
+    pub reason: Option<String>,
+    pub at: u64,
+    pub superseded_by: Option<String>,
+    pub ask: String,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ActiveRun {
+    pub step_id: String,
+    pub run_id: String,
+    pub generation: u64,
+    pub checking: bool,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct TaskWrite {
+    pub id: String,
+    pub step_id: String,
+    pub run_id: String,
+    pub journal_id: String,
+    pub paths: Vec<String>,
+    pub partial: bool,
+    pub at: u64,
+    pub undone_at: Option<u64>,
+    pub previous_head: Option<String>,
+}
+#[derive(Serialize)]
+pub struct StepView {
+    pub receipt: TrialReceipt,
+    pub files: Vec<StepFile>,
+    pub usable: bool,
+    pub stale_paths: Vec<String>,
+}
+#[derive(Serialize)]
+pub struct StepFile {
+    pub operation: Operation,
+    pub before: Option<String>,
+    pub after: Option<String>,
+    #[serde(flatten)]
+    pub stat: FileStat,
+}
+#[derive(Serialize, Debug)]
+pub struct Outcome {
+    pub task: Task,
+    pub receipt: TrialReceipt,
+}
+#[derive(Serialize, Clone)]
+#[serde(tag = "type", content = "data", rename_all = "camelCase")]
+pub enum TaskEvent {
+    Started(ActiveRun),
+    Progress { run_id: String, event: TrialEvent },
+}
+pub type Emit = Arc<dyn Fn(TaskEvent) + Send + Sync>;
+const SCHEMA: &str = "rw.task/1";
+fn uuid() -> String {
+    Uuid::new_v4().to_string()
+}
+fn run_id() -> String {
+    format!("task-{}", uuid())
+}
+fn clean(text: &str) -> String {
+    sanitize_plain(&redact(text))
+}
+fn location(root: &Path) -> Result<Folder> {
+    let root = root.canonicalize()?;
+    let dir = engine::state_location()?;
+    Ok(Folder {
+        folder: dir.join(key(&root)),
+        root,
+        dir,
+    })
+}
+fn path(f: &Folder, id: &str) -> Result<PathBuf> {
+    engine::bundle_path(&f.dir, id)?;
+    Ok(f.folder.join("tasks").join(format!("{id}.json")))
+}
+fn load(f: &Folder, id: &str) -> Result<Task> {
+    let t: Task = read(&path(f, id)?)?;
+    ensure!(
+        t.schema == SCHEMA && t.id == id && t.root == f.root,
+        "Mismatched task or folder."
+    );
+    Ok(t)
+}
+pub fn get_task(root: &Path, id: &str) -> Result<Task> {
+    load(&location(root)?, id)
+}
+pub fn list_tasks(root: &Path) -> Result<Vec<Task>> {
+    let f = location(root)?;
+    let mut all = Vec::new();
+    let tasks = f.folder.join("tasks");
+    if tasks.try_exists()? {
+        for entry in fs::read_dir(tasks)? {
+            let p = entry?.path();
+            if p.extension().is_some_and(|x| x == "json") {
+                all.push(load(
+                    &f,
+                    p.file_stem()
+                        .unwrap()
+                        .to_str()
+                        .context("Invalid task name")?,
+                )?);
+            }
+        }
+    }
+    all.sort_by_key(|t| std::cmp::Reverse(t.created_at));
+    Ok(all)
+}
+impl Task {
+    fn new(f: &Folder, id: String) -> Result<Self> {
+        Ok(Self {
+            schema: SCHEMA.into(),
+            id,
+            root: f.root.clone(),
+            created_at: now(),
+            generation: 0,
+            next_ordinal: 1,
+            pointer: None,
+            folder_line: FolderLine {
+                fingerprint: folder_fingerprint(&f.root)?.digest,
+                ..Default::default()
+            },
+            redo: vec![],
+            steps: vec![],
+            writes: vec![],
+            active: None,
+            closed: false,
+            last_attempt: None,
+            transaction: None,
+        })
+    }
+    fn commit(&mut self, f: &Folder) -> Result<()> {
+        self.generation += 1;
+        save(&path(f, &self.id)?, self)
+    }
+    pub fn step(&self, id: &str) -> Result<&Step> {
+        self.steps
+            .iter()
+            .find(|s| s.id == id && s.state == StepState::Published)
+            .context("Unknown step.")
+    }
+    pub fn current(&self) -> Option<&Step> {
+        self.step(self.pointer.as_deref()?).ok()
+    }
+    pub fn last_write(&self) -> Option<&TaskWrite> {
+        self.writes
+            .last()
+            .filter(|w| Some(&w.id) == self.folder_line.write_id.as_ref() && w.undone_at.is_none())
+    }
+    pub fn chain<'a>(&'a self, mut id: Option<&'a str>) -> Result<Vec<&'a Step>> {
+        let mut v = vec![];
+        while let Some(key) = id {
+            ensure!(v.len() < self.steps.len(), "Invalid step ancestry.");
+            let step = self.step(key)?;
+            v.push(step);
+            id = step.parent.as_deref();
+        }
+        v.reverse();
+        Ok(v)
+    }
+    pub fn base_step(&self, s: &Step) -> Option<&Step> {
+        self.step(s.parent.as_deref()?)
+            .ok()
+            .filter(|p| p.epoch == s.epoch)
+    }
+    fn bundle(&self, f: &Folder, s: &Step) -> Result<Bundle> {
+        let b = Bundle::load(&f.dir, &s.bundle_id)?;
+        ensure!(
+            b.root == self.root
+                && b.phase == Phase::Ready
+                && b.receipt.diff_sha256 == s.diff_sha256
+                && b.base.digest == s.base_fingerprint
+                && (s.bundle_id == s.run_id || s.checks.contains(&s.bundle_id)),
+            "The step and its receipt disagree."
+        );
+        Ok(b)
+    }
+    fn pending(&self, f: &Folder, id: &str) -> Result<Bundle> {
+        let step = self.step(id)?;
+        let mut b = self.bundle(f, step)?;
+        ensure!(
+            step.epoch == self.folder_line.epoch && self.folder_line.fingerprint == b.base.digest,
+            "This step belongs to an earlier folder version."
+        );
+        ensure!(!b.stale()?, "{}", b.receipt.verdict_sentence);
+        ensure!(
+            b.receipt.can_accept() || empty_step(&b),
+            "This result cannot be used."
+        );
+        Ok(b)
+    }
+}
+fn idle(f: &Folder, id: &str, generation: u64) -> Result<Task> {
+    let t = load(f, id)?;
+    ensure!(
+        !t.closed && t.generation == generation && t.active.is_none() && t.transaction.is_none(),
+        "Task changed. Refresh before continuing."
+    );
+    Ok(t)
+}
+fn empty_step(b: &Bundle) -> bool {
+    b.ops.is_empty() && b.receipt.verdict_id == VerdictId::NoChange
+}
+fn compare(from: Option<Bundle>, to: Bundle) -> Result<Vec<ChangeOp>> {
+    let Some(from) = from else { return Ok(to.ops) };
+    ensure!(
+        from.base == to.base,
+        "Steps have different folder versions."
+    );
+    let mut ops = BTreeMap::new();
+    for op in from.ops {
+        ops.insert(
+            op.path.clone(),
+            ChangeOp {
+                path: op.path,
+                before: op.after,
+                after: op.before,
+            },
+        );
+    }
+    for op in to.ops {
+        if let Some(prev) = ops.get_mut(&op.path) {
+            ensure!(prev.after == op.before, "Inconsistent base image.");
+            prev.after = op.after;
+        } else {
+            ops.insert(op.path.clone(), op);
+        }
+    }
+    Ok(ops
+        .into_values()
+        .filter(|op| op.before != op.after)
+        .collect())
+}
+fn file(op: ChangeOp) -> StepFile {
+    let operation = op.operation();
+    let text = |img: diff::FileImage| match std::str::from_utf8(&img.bytes) {
+        Ok(s) if !s.contains('\0') => clean(s),
+        _ => format!("[binary, {} bytes]", img.bytes.len()),
+    };
+    let before = op.before.map(text);
+    let after = op.after.map(text);
+    let mut stat = lines::compare(
+        Path::new(&sanitize_filename(&op.path)),
+        before.as_deref().map(str::as_bytes),
+        after.as_deref(),
+    );
+    stat.kind = operation.kind.clone();
+    if stat.rows.is_empty()
+        || operation.mode_before != operation.mode_after
+        || operation.symlink_before != operation.symlink_after
+    {
+        stat.rows.insert(
+            0,
+            (
+                ' ',
+                format!(
+                    "{}   mode {:o} -> {:o}   symlink {} -> {}",
+                    operation.kind,
+                    operation.mode_before.unwrap_or(0),
+                    operation.mode_after.unwrap_or(0),
+                    operation.symlink_before,
+                    operation.symlink_after
+                ),
+            ),
+        );
+    }
+    StepFile {
+        operation,
+        before,
+        after,
+        stat,
+    }
+}
+fn stats(from: Option<Bundle>, to: Bundle) -> Result<Vec<StepFileStat>> {
+    Ok(compare(from, to)?
+        .into_iter()
+        .map(|op| {
+            let stat = file(op).stat;
+            StepFileStat {
+                path: stat.path,
+                kind: stat.kind,
+                added: stat.added,
+                removed: stat.removed,
+            }
+        })
+        .collect())
+}
+fn files(f: &Folder, t: &Task, from: Option<&str>, to: &str) -> Result<Vec<StepFile>> {
+    let b = t.bundle(f, t.step(to)?)?;
+    let a = from.map(|id| t.bundle(f, t.step(id)?)).transpose()?;
+    Ok(compare(a, b)?.into_iter().map(file).collect())
+}
+pub fn step_files(root: &Path, id: &str, from: Option<&str>, to: &str) -> Result<Vec<StepFile>> {
+    let f = location(root)?;
+    files(&f, &load(&f, id)?, from, to)
+}
+fn view(f: &Folder, t: &Task, id: &str) -> Result<StepView> {
+    let s = t.step(id)?;
+    let b = t.bundle(f, s)?;
+    let live = folder_fingerprint(&f.root)?;
+    let usable = b.base == live
+        && s.epoch == t.folder_line.epoch
+        && b.base.digest == t.folder_line.fingerprint
+        && (b.receipt.can_accept() || empty_step(&b));
+    Ok(StepView {
+        receipt: b.receipt,
+        files: b.ops.into_iter().map(file).collect(),
+        usable,
+        stale_paths: b.base.changed_paths(&live),
+    })
+}
+pub fn view_step(root: &Path, id: &str, step: &str) -> Result<StepView> {
+    let f = location(root)?;
+    view(&f, &load(&f, id)?, step)
+}
+pub fn review_locked(lock: &TrialLock, t: &Task, step: &str) -> Result<(StepView, Vec<StepFile>)> {
+    let f = inspect(lock)?;
+    let index = load(&f, &t.id)?;
+    ensure!(
+        index.generation == t.generation,
+        "The task changed during review."
+    );
+    let t = index;
+    let s = t.step(step)?;
+    let delta = files(&f, &t, t.base_step(s).map(|p| p.id.as_str()), step)?;
+    let mut v = view(&f, &t, step)?;
+    if !v.usable && !v.stale_paths.is_empty() {
+        v.receipt.stale_paths.clone_from(&v.stale_paths);
+        v.receipt.set(VerdictId::Stale, "");
+    }
+    Ok((v, delta))
+}
+pub fn use_step(lock: &TrialLock, id: &str, generation: u64, target: Option<&str>) -> Result<Task> {
+    let f = Folder::open(lock)?;
+    let mut t = idle(&f, id, generation)?;
+    if let Some(id) = target {
+        t.pending(&f, id)?;
+    } else {
+        ensure!(
+            folder_fingerprint(&f.root)?.digest == t.folder_line.fingerprint,
+            "The folder changed. Run again."
+        );
+    }
+    let next = target.map(str::to_owned);
+    if next != t.pointer {
+        if t.current()
+            .is_some_and(|s| t.base_step(s).map(|p| &p.id) == next.as_ref())
+        {
+            t.redo.push(t.pointer.take().unwrap());
+        } else if t.redo.last() == next.as_ref() {
+            t.redo.pop();
+        } else {
+            t.redo.clear();
+        }
+        t.pointer = next;
+    }
+    t.last_attempt = None;
+    t.commit(&f)?;
+    Ok(t)
+}
+
+fn attempt(step: &Step, verdict_id: VerdictId, reason: Option<String>) -> StepAttempt {
+    StepAttempt {
+        run_id: step.run_id.clone(),
+        verdict_id,
+        reason,
+        at: now(),
+        superseded_by: None,
+        ask: std::iter::once(&step.ask)
+            .chain(&step.amendments)
+            .cloned()
+            .collect::<Vec<_>>()
+            .join("\n"),
+    }
+}
+fn interrupted(t: &mut Task, reason: &str) -> Result<()> {
+    let active = t.active.take().context("No active run.")?;
+    let step = t
+        .steps
+        .iter_mut()
+        .find(|s| s.id == active.step_id)
+        .context("Missing active step.")?;
+    let mut a = attempt(
+        step,
+        VerdictId::RunStopped,
+        Some(sanitize_filename(&redact(reason))),
+    );
+    a.run_id = active.run_id;
+    step.attempts.push(a.clone());
+    if !active.checking {
+        step.state = StepState::Failed;
+    }
+    t.last_attempt = Some(a);
+    Ok(())
+}
+fn applied(f: &Folder) -> Result<Option<String>> {
+    let p = f.folder.join("applied.json");
+    if p.try_exists()? {
+        Ok(Some(read(&p)?))
+    } else {
+        Ok(None)
+    }
+}
+fn reconcile(f: &Folder, t: &mut Task) -> Result<()> {
+    let mut changed = false;
+    if t.active.is_some() {
+        interrupted(t, "The previous session ended unexpectedly.")?;
+        changed = true;
+    }
+    if let Some(mut w) = t.transaction.take() {
+        let journal = engine::bundle_path(&f.dir, &w.journal_id)?;
+        if journal.try_exists()? {
+            let b = Bundle::load(&f.dir, &w.journal_id)?;
+            ensure!(b.root == f.root, "Journal folder mismatch.");
+            if b.phase == Phase::Applied || b.phase == Phase::Undone {
+                w.paths = b.ops.iter().map(|o| o.path.clone()).collect();
+                w.partial = b.receipt.partial;
+                t.folder_line = FolderLine {
+                    epoch: t.folder_line.epoch + 1,
+                    fingerprint: b.post.context("Missing post-write fingerprint.")?.digest,
+                    context_head: (!w.partial).then(|| w.step_id.clone()),
+                    write_id: Some(w.id.clone()),
+                    at: Some(w.at),
+                    file_count: w.paths.len(),
+                };
+                t.writes.push(w);
+                t.pointer = None;
+                t.last_attempt = None;
+                t.redo.clear();
+            } else if b.phase == Phase::Ready {
+                let last = f.folder.join("last.json");
+                if last.try_exists()? && read::<String>(&last)? == w.journal_id {
+                    fs::remove_file(last)?;
+                }
+                fs::remove_file(journal)?;
+            }
+        }
+        changed = true;
+    }
+    // Undo may also have completed in the CLI, independently of this index.
+    if let Some(w) = t.last_write() {
+        let b = Bundle::load(&f.dir, &w.journal_id)?;
+        ensure!(b.root == f.root, "Wrong undo journal.");
+        if b.phase == Phase::Undone {
+            t.folder_line = FolderLine {
+                epoch: t.folder_line.epoch + 1,
+                context_head: w.previous_head.clone(),
+                fingerprint: folder_fingerprint(&f.root)?.digest,
+                ..Default::default()
+            };
+            t.writes.last_mut().unwrap().undone_at = Some(now());
+            t.pointer = None;
+            t.redo.clear();
+            t.last_attempt = None;
+            changed = true;
+        } else if applied(f)?.as_ref() != Some(&w.journal_id) {
+            t.folder_line.write_id = None;
+            changed = true;
+        } else if let Some(post) = b.post {
+            // A rolled-back Undo restores bytes but may change modification times.
+            if post.digest != t.folder_line.fingerprint {
+                t.folder_line.fingerprint = post.digest;
+                changed = true;
+            }
+        }
+    }
+    if changed {
+        t.commit(f)?;
+    }
+    Ok(())
+}
+fn import_last(f: &Folder, t: &mut Task) -> Result<()> {
+    let p = f.folder.join("last.json");
+    if !p.try_exists()? {
+        return Ok(());
+    }
+    let id: String = read(&p)?;
+    if id.starts_with("task-") || !engine::bundle_path(&f.dir, &id)?.try_exists()? {
+        return Ok(());
+    }
+    let mut b = Bundle::load(&f.dir, &id)?;
+    if b.root != t.root || !matches!(b.phase, Phase::Ready | Phase::Applied) {
+        return Ok(());
+    }
+    let written = b.phase == Phase::Applied;
+    if written {
+        if applied(f)?.as_ref() != Some(&id) {
+            return Ok(());
+        }
+    } else if !b.receipt.can_accept() {
+        return Ok(());
+    }
+    let mut s = new_step(t, "Previous trial".into(), None, None);
+    if written {
+        let mut receipt = b.receipt.clone();
+        receipt.set(receipt.check_verdict(), "");
+        receipt.applied = false;
+        receipt.apply_status = engine::ApplyStatus::NotApplied;
+        b.receipt = receipt;
+        b.phase = Phase::Ready;
+        t.transaction = Some(write_intent(t, &s, id));
+    }
+    b.receipt.run_id.clone_from(&s.run_id);
+    b.post = None;
+    b.save(&f.dir)?;
+    s.state = StepState::Published;
+    s.base_fingerprint = b.base.digest.clone();
+    t.folder_line.fingerprint.clone_from(&b.base.digest);
+    s.verdict_at_publish = b.receipt.verdict_id;
+    s.diff_sha256 = b.receipt.diff_sha256.clone();
+    s.touched = stats(None, b)?;
+    t.pointer = Some(s.id.clone());
+    t.steps.push(s);
+    Ok(())
+}
+pub fn open_or_create_task(root: &Path, id: Option<&str>, force_new: bool) -> Result<Task> {
+    open_locked(&TrialLock::acquire(root, "Desktop")?, id, force_new)
+}
+pub fn open_locked(lock: &TrialLock, id: Option<&str>, force_new: bool) -> Result<Task> {
+    // Folder::open recovers the same journal as reclaim_locked, without
+    // refreshing (and potentially overwriting) a historical receipt.
+    let f = Folder::open(lock)?;
+    let dir = private_dir(&f.folder.join("tasks"))?;
+    let active = f.folder.join("active_task.json");
+    let previous = if active.try_exists()? {
+        Some(read::<String>(&active)?)
+    } else {
+        None
+    };
+    let requested = id.or_else(|| previous.as_deref().filter(|_| !force_new));
+    let key = requested.map(str::to_owned).unwrap_or_else(uuid);
+    if let Some(prev) = previous.as_deref().filter(|prev| *prev != key) {
+        if path(&f, prev)?.try_exists()? {
+            let mut last = load(&f, prev)?;
+            reconcile(&f, &mut last)?;
+        }
+    }
+    let mut t = if path(&f, &key)?.try_exists()? {
+        ensure!(!force_new, "Task already exists.");
+        load(&f, &key)?
+    } else {
+        let mut new = Task::new(&f, key)?;
+        if !force_new && previous.is_none() && fs::read_dir(dir)?.next().is_none() {
+            import_last(&f, &mut new)?;
+        }
+        new.commit(&f)?;
+        new
+    };
+    reconcile(&f, &mut t)?;
+    save(&active, &t.id)?;
+    Ok(t)
+}
+fn write_intent(t: &Task, s: &Step, journal_id: String) -> TaskWrite {
+    TaskWrite {
+        id: uuid(),
+        step_id: s.id.clone(),
+        run_id: s.run_id.clone(),
+        journal_id,
+        paths: vec![],
+        partial: false,
+        at: now(),
+        undone_at: None,
+        previous_head: t.folder_line.context_head.clone(),
+    }
+}
+pub fn task_accept(
+    lock: &TrialLock,
+    id: &str,
+    generation: u64,
+    step: &str,
+    hash: &str,
+    allow_non_green: bool,
+    subset: Option<Vec<String>>,
+) -> Result<Outcome> {
+    let f = Folder::open(lock)?;
+    let mut t = idle(&f, id, generation)?;
+    ensure!(
+        t.pointer.as_deref() == Some(step) && t.last_attempt.is_none(),
+        "Return to the current step before accepting."
+    );
+    let mut b = t.pending(&f, step)?;
+    ensure!(
+        b.receipt.diff_sha256 == hash && b.receipt.can_accept(),
+        "The displayed change does not match."
+    );
+    ensure!(
+        b.receipt.green || allow_non_green,
+        "Use Accept anyway for this result."
+    );
+    let journal = uuid();
+    b.receipt.run_id.clone_from(&journal);
+    t.transaction = Some(write_intent(&t, t.step(step)?, journal.clone()));
+    t.commit(&f)?;
+    b.save(&f.dir)?;
+    let result = engine::accept_locked(lock, &journal, allow_non_green, subset);
+    let f = Folder::open(lock)?;
+    reconcile(&f, &mut t)?;
+    let receipt = result?;
+    ensure!(
+        receipt.verdict_id == VerdictId::Applied,
+        "{}",
+        receipt.verdict_sentence
+    );
+    Ok(Outcome { task: t, receipt })
+}
+pub fn task_undo_write(lock: &TrialLock, id: &str, generation: u64) -> Result<Task> {
+    let f = Folder::open(lock)?;
+    let mut t = idle(&f, id, generation)?;
+    ensure!(
+        t.pointer.is_none(),
+        "Use /back to return to the folder first."
+    );
+    let w = t.last_write().context("No write to undo.")?;
+    ensure!(
+        applied(&f)?.as_ref() == Some(&w.journal_id)
+            && folder_fingerprint(&f.root)?.digest == t.folder_line.fingerprint,
+        "Folder changed since Accept. Undo refused."
+    );
+    engine::undo_locked(lock, Some(&w.journal_id))?;
+    reconcile(&f, &mut t)?;
+    Ok(t)
+}
+fn inspect(lock: &TrialLock) -> Result<Folder> {
+    if let Some(state) = &lock.temporary_state {
+        let dir = state.path().to_owned();
+        Ok(Folder {
+            folder: dir.join(key(&lock.root)),
+            dir,
+            root: lock.root.clone(),
+        })
+    } else {
+        location(&lock.root)
+    }
+}
+pub fn written_locked(lock: &TrialLock, t: &Task) -> Result<OutcomeView> {
+    written(&inspect(lock)?, t)
+}
+fn written(f: &Folder, t: &Task) -> Result<OutcomeView> {
+    let w = t.last_write().context("No write to review.")?;
+    let mut b = Bundle::load(&f.dir, &w.journal_id)?;
+    ensure!(
+        b.root == f.root
+            && b.phase == Phase::Applied
+            && applied(f)?.as_ref() == Some(&w.journal_id),
+        "Write superseded."
+    );
+    b.stale()?;
+    Ok(OutcomeView {
+        receipt: b.receipt,
+        files: b.ops.into_iter().map(file).collect(),
+    })
+}
+#[derive(Serialize)]
+pub struct OutcomeView {
+    pub receipt: TrialReceipt,
+    pub files: Vec<StepFile>,
+}
+pub fn task_clear_pending(lock: &TrialLock, id: &str, generation: u64) -> Result<Task> {
+    clear(lock, id, generation, false)
+}
+pub fn task_delete(lock: &TrialLock, id: &str, generation: u64) -> Result<()> {
+    clear(lock, id, generation, true).map(drop)
+}
+fn clear(lock: &TrialLock, id: &str, generation: u64, delete: bool) -> Result<Task> {
+    let f = Folder::open(lock)?;
+    let mut t = idle(&f, id, generation)?;
+    let mut remove = vec![];
+    let mut keep = std::collections::BTreeSet::new();
+    if !delete {
+        for w in &t.writes {
+            for s in t.chain(Some(&w.step_id))? {
+                keep.insert(s.id.clone());
+            }
+        }
+    }
+    t.steps.retain(|s| {
+        if keep.contains(&s.id) {
+            return true;
+        }
+        remove.push(s.run_id.clone());
+        remove.extend(s.checks.clone());
+        remove.extend(s.attempts.iter().map(|a| a.run_id.clone()));
+        false
+    });
+    t.pointer = None;
+    t.redo.clear();
+    t.last_attempt = None;
+    if delete {
+        let active = f.folder.join("active_task.json");
+        if active.try_exists()? && read::<String>(&active)? == id {
+            fs::remove_file(active)?;
+        }
+        fs::remove_file(path(&f, id)?)?;
+    } else {
+        t.commit(&f)?;
+    }
+    let undo = applied(&f)?;
+    let last = f.folder.join("last.json");
+    for id in remove {
+        let p = engine::bundle_path(&f.dir, &id)?;
+        if !id.starts_with("task-") || undo.as_ref() == Some(&id) || !p.try_exists()? {
+            continue;
+        }
+        let b = Bundle::load(&f.dir, &id)?;
+        if b.phase == Phase::Ready && b.root == f.root {
+            if last.try_exists()? && read::<String>(&last)? == id {
+                fs::remove_file(&last)?;
+            }
+            fs::remove_file(p)?;
+        }
+    }
+    Ok(t)
+}
+
+pub struct Brief {
+    pub text: String,
+    pub omitted: usize,
+}
+fn instruction(s: &Step, accepted: bool) -> String {
+    let mut line = format!("{}. {}", s.ordinal, s.ask);
+    if accepted {
+        line.push_str("  [already in the folder]");
+    }
+    for amendment in &s.amendments {
+        line.push_str("\n   + ");
+        line.push_str(amendment);
+    }
+    line
+}
+pub fn compose_task_brief(t: &Task, s: &Step) -> Result<Brief> {
+    let chain = t.chain(s.parent.as_deref())?;
+    let seeded = t
+        .base_step(s)
+        .is_some_and(|p| p.verdict_at_publish != VerdictId::NoChange);
+    let mut intro = "You are continuing one task.".to_string();
+    if seeded {
+        intro.push_str(" The working directory already holds the result of the earlier steps.");
+    }
+    intro.push_str("\nInstructions so far, oldest first. A later instruction overrides an earlier one where they conflict.\n");
+    let mut tail = format!(
+        "Current instruction:\n{}\nKeep every earlier instruction the current one does not change.",
+        instruction(s, false)
+    );
+    if s.retry_of.is_some() {
+        tail.push_str(
+            "\nAn earlier attempt at this instruction was set aside. Do it a different way.",
+        );
+    }
+    let entries = chain
+        .iter()
+        .flat_map(|prev| {
+            prev.replayed
+                .iter()
+                .cloned()
+                .chain(std::iter::once(instruction(prev, prev.epoch < s.epoch)))
+        })
+        .chain(s.replayed.iter().cloned())
+        .collect::<Vec<_>>();
+    let mut history = Vec::new();
+    let mut used = intro.len() + tail.len();
+    const CAP: usize = 16 * 1024;
+    ensure!(
+        used <= CAP,
+        "Current instruction exceeds the 16 KB brief limit."
+    );
+    for line in entries.iter().rev() {
+        if used + line.len() + 1 > CAP {
+            break;
+        }
+        used += line.len() + 1;
+        history.push(line);
+    }
+    let omitted = loop {
+        let omitted = entries.len() - history.len();
+        if omitted == 0 {
+            break 0;
+        }
+        let msg = format!("[{omitted} earlier instructions omitted]\n");
+        if used + msg.len() <= CAP {
+            intro.push_str(&msg);
+            break omitted;
+        }
+        used -= history
+            .pop()
+            .context("Leave room for the omission count in the 16 KB brief.")?
+            .len()
+            + 1;
+    };
+    for item in history.iter().rev() {
+        intro.push_str(item);
+        intro.push('\n');
+    }
+    intro.push_str(&tail);
+    Ok(Brief {
+        text: intro,
+        omitted,
+    })
+}
+fn new_step(t: &mut Task, ask: String, parent: Option<String>, retry_of: Option<String>) -> Step {
+    let run_id = run_id();
+    let ordinal = t.next_ordinal;
+    t.next_ordinal += 1;
+    Step {
+        id: uuid(),
+        ordinal,
+        parent,
+        epoch: t.folder_line.epoch,
+        ask,
+        amendments: vec![],
+        retry_of,
+        run_id: run_id.clone(),
+        bundle_id: run_id,
+        diff_sha256: String::new(),
+        base_fingerprint: t.folder_line.fingerprint.clone(),
+        verdict_at_publish: VerdictId::RunStopped,
+        touched: vec![],
+        attempts: vec![],
+        state: StepState::Running,
+        created_at: now(),
+        omitted: 0,
+        checks: vec![],
+        replayed: vec![],
+    }
+}
+fn active(t: &mut Task, s: &Step, checking: bool, run_id: String) {
+    t.active = Some(ActiveRun {
+        step_id: s.id.clone(),
+        run_id,
+        generation: t.generation + 1,
+        checking,
+    });
+    t.last_attempt = None;
+}
+fn owns(t: &Task, run: &str) -> bool {
+    t.active.as_ref().is_some_and(|a| {
+        a.run_id == run
+            && a.generation == t.generation
+            && t.steps.iter().any(|s| {
+                s.id == a.step_id
+                    && s.epoch == t.folder_line.epoch
+                    && (a.checking || s.run_id == run && s.state == StepState::Running)
+            })
+    })
+}
+fn settle(f: &Folder, id: &str, run: &str, result: Result<TrialReceipt>) -> Result<Outcome> {
+    let mut t = load(f, id)?;
+    ensure!(owns(&t, run), "This run was superseded.");
+    let receipt = match result {
+        Ok(r) => r,
+        Err(e) => {
+            interrupted(&mut t, &e.to_string())?;
+            t.commit(f)?;
+            return Err(e);
+        }
+    };
+    let a = t.active.take().unwrap();
+    ensure!(receipt.run_id == a.run_id, "Unexpected result.");
+    let mut b = Bundle::load(&f.dir, run)?;
+    ensure!(
+        b.phase == Phase::Ready && b.root == t.root,
+        "Trial did not settle."
+    );
+    if !matches!(
+        b.receipt.verdict_id,
+        VerdictId::RunStopped | VerdictId::Stale
+    ) {
+        b.stale()?;
+    }
+    let receipt = b.receipt.clone();
+    let index = t.steps.iter().position(|s| s.id == a.step_id).unwrap();
+    let s = &t.steps[index];
+    let mut record = attempt(s, receipt.verdict_id, receipt.reason.clone());
+    record.run_id.clone_from(&receipt.run_id);
+    if a.checking {
+        ensure!(
+            receipt.diff_sha256 == s.diff_sha256 && t.pointer.as_ref() == Some(&s.id),
+            "Step changed during check."
+        );
+        let step = &mut t.steps[index];
+        step.attempts.push(record);
+        step.checks.push(run.into());
+        if receipt.can_accept() {
+            step.bundle_id = run.into();
+        } else {
+            t.last_attempt = step.attempts.last().cloned();
+        }
+    } else {
+        let from = t.base_step(s).map(|p| t.bundle(f, p)).transpose()?;
+        let reverted = empty_step(&b) && from.as_ref().is_some_and(|p| !p.ops.is_empty());
+        let identical = from
+            .as_ref()
+            .is_some_and(|p| p.receipt.diff_sha256 == receipt.diff_sha256);
+        if (receipt.can_accept() || reverted) && !identical && b.base.digest == s.base_fingerprint {
+            let touched = stats(from, b)?;
+            let step = &mut t.steps[index];
+            step.state = StepState::Published;
+            step.verdict_at_publish = receipt.verdict_id;
+            step.diff_sha256.clone_from(&receipt.diff_sha256);
+            step.touched = touched;
+            step.attempts.push(record);
+            t.pointer = Some(step.id.clone());
+            t.redo.clear();
+        } else {
+            t.last_attempt = Some(record.clone());
+            if identical && receipt.verdict_id == VerdictId::NoChange {
+                let parent = s.parent.clone();
+                let failed = t.steps.remove(index);
+                let p = t
+                    .steps
+                    .iter_mut()
+                    .find(|p| Some(&p.id) == parent.as_ref())
+                    .context("Missing parent.")?;
+                p.attempts.extend(failed.attempts);
+                p.attempts.push(record);
+                t.next_ordinal -= 1;
+            } else {
+                let s = &mut t.steps[index];
+                s.state = StepState::Failed;
+                s.attempts.push(record);
+            }
+        }
+    }
+    t.commit(f)?;
+    Ok(Outcome { task: t, receipt })
+}
+struct Amendment {
+    generation: u64,
+    step: String,
+    text: String,
+    reply: oneshot::Sender<Result<()>>,
+}
+type Inbox = HashMap<(PathBuf, String), mpsc::UnboundedSender<Amendment>>;
+static STEERING: LazyLock<Mutex<Inbox>> = LazyLock::new(Default::default);
+struct Owner((PathBuf, String));
+impl Drop for Owner {
+    fn drop(&mut self) {
+        STEERING.lock().unwrap().remove(&self.0);
+    }
+}
+pub async fn task_amend_step(
+    root: &Path,
+    id: &str,
+    generation: u64,
+    step: &str,
+    text: String,
+) -> Result<()> {
+    let (reply, done) = oneshot::channel();
+    let text = clean(&text);
+    ensure!(!text.trim().is_empty(), "Empty amendment.");
+    let key = (root.canonicalize()?, id.to_owned());
+    let late = "Run ended. Review the new step before sending.";
+    STEERING
+        .lock()
+        .unwrap()
+        .get(&key)
+        .context(late)?
+        .send(Amendment {
+            generation,
+            step: step.into(),
+            text,
+            reply,
+        })
+        .map_err(|_| anyhow::anyhow!(late))?;
+    done.await.context(late)?
+}
+fn supersede(f: &Folder, t: &mut Task, msg: &Amendment) -> Result<()> {
+    let a = t.active.as_ref().context("No running step.")?;
+    ensure!(
+        msg.generation == t.generation && msg.step == a.step_id && owns(t, &a.run_id),
+        "The running step changed."
+    );
+    let mut next = t.clone();
+    let mut s = next.steps.pop().context("No running step.")?;
+    let mut old = attempt(
+        &s,
+        VerdictId::RunStopped,
+        Some("Superseded by amendment.".into()),
+    );
+    s.run_id = run_id();
+    s.bundle_id.clone_from(&s.run_id);
+    old.superseded_by = Some(s.run_id.clone());
+    s.attempts.push(old);
+    s.amendments.push(msg.text.clone());
+    s.omitted = compose_task_brief(&next, &s)?.omitted;
+    active(&mut next, &s, false, s.run_id.clone());
+    next.steps.push(s);
+    next.commit(f)?;
+    *t = next;
+    Ok(())
+}
+fn emitter(out: &Emit, run_id: String) -> engine::Emit {
+    let out = out.clone();
+    Arc::new(move |event| {
+        out(TaskEvent::Progress {
+            run_id: run_id.clone(),
+            event,
+        })
+    })
+}
+async fn drive(
+    lock: &TrialLock,
+    f: &Folder,
+    t: &mut Task,
+    mut req: TrialRequest,
+    out: Emit,
+) -> Result<Outcome> {
+    let (tx, mut inbox) = mpsc::unbounded_channel();
+    let _owner = Owner((f.root.clone(), t.id.clone()));
+    STEERING.lock().unwrap().insert(_owner.0.clone(), tx);
+    loop {
+        let s = t.steps.last().context("Missing step.")?;
+        req.run_id.clone_from(&s.run_id);
+        let run = req.run_id.clone();
+        req.prompt = compose_task_brief(t, s)?.text;
+        let parent = t.base_step(s);
+        let seed = if let Some(p) = parent {
+            let b = t.pending(f, &p.id)?;
+            (!b.ops.is_empty()).then(|| p.bundle_id.clone())
+        } else {
+            None
+        };
+        ensure!(
+            folder_fingerprint(&f.root)?.digest == s.base_fingerprint,
+            "The folder changed. Run again."
+        );
+        out(TaskEvent::Started(t.active.clone().unwrap()));
+        let future = engine::run_locked(
+            req.clone(),
+            lock,
+            seed.as_deref(),
+            emitter(&out, run.clone()),
+        );
+        tokio::pin!(future);
+        loop {
+            tokio::select! {
+                biased;
+                result = &mut future => return settle(f, &t.id, &run, result),
+                Some(msg) = inbox.recv() => {
+                    if let Err(err) = supersede(f, t, &msg) {
+                        let _ = msg.reply.send(Err(err));
+                        continue;
+                    }
+                    engine::cancel_trial(&run);
+                    // Wait for process-group teardown and cleanup of both copies.
+                    // Never import the cancelled attempt's bytes.
+                    let _ = future.await;
+                    Folder::open(lock)?;
+                    let _ = msg.reply.send(Ok(()));
+                    break;
+                }
+            }
+        }
+    }
+}
+pub async fn task_run_step(
+    lock: &TrialLock,
+    id: &str,
+    generation: u64,
+    req: TrialRequest,
+    out: Emit,
+) -> Result<Outcome> {
+    start(lock, id, generation, req, None, false, out).await
+}
+pub async fn task_replay_step(
+    lock: &TrialLock,
+    id: &str,
+    generation: u64,
+    source: &str,
+    req: TrialRequest,
+    out: Emit,
+) -> Result<Outcome> {
+    start(lock, id, generation, req, Some(source), true, out).await
+}
+pub async fn task_retry_step(
+    lock: &TrialLock,
+    id: &str,
+    generation: u64,
+    source: &str,
+    req: TrialRequest,
+    out: Emit,
+) -> Result<Outcome> {
+    start(lock, id, generation, req, Some(source), false, out).await
+}
+async fn start(
+    lock: &TrialLock,
+    id: &str,
+    generation: u64,
+    req: TrialRequest,
+    source: Option<&str>,
+    replay: bool,
+    out: Emit,
+) -> Result<Outcome> {
+    let f = Folder::open(lock)?;
+    ensure!(
+        req.root_path.canonicalize()? == f.root,
+        "Mismatched task folder."
+    );
+    let mut t = idle(&f, id, generation)?;
+    let live = folder_fingerprint(&f.root)?;
+    let mut parent = t
+        .pointer
+        .clone()
+        .or_else(|| t.folder_line.context_head.clone());
+    let mut ask = clean(&req.prompt);
+    let mut amendments = vec![];
+    let mut replayed = vec![];
+    if let Some(source) = source {
+        let prior = t.step(source)?;
+        if replay {
+            parent = t
+                .folder_line
+                .context_head
+                .clone()
+                .filter(|_| live.digest == t.folder_line.fingerprint);
+            let accepted = t.chain(parent.as_deref())?;
+            for p in t.chain(prior.parent.as_deref())? {
+                if !accepted.iter().any(|a| a.id == p.id) {
+                    replayed.extend(p.replayed.iter().cloned());
+                    replayed.push(instruction(p, false));
+                }
+            }
+        } else {
+            ensure!(
+                prior.epoch == t.folder_line.epoch,
+                "Replay from the folder instead."
+            );
+            parent = prior.parent.clone();
+        }
+        replayed.extend(prior.replayed.iter().cloned());
+        ask = prior.ask.clone();
+        amendments = prior.amendments.clone();
+    }
+    ensure!(!ask.trim().is_empty(), "Enter an instruction.");
+    if live.digest != t.folder_line.fingerprint {
+        ensure!(
+            replay || t.pointer.is_none(),
+            "The folder changed. Replay the step."
+        );
+        t.folder_line = FolderLine {
+            epoch: t.folder_line.epoch + 1,
+            fingerprint: live.digest,
+            ..Default::default()
+        };
+        parent = None;
+        t.pointer = None;
+        t.redo.clear();
+    }
+    let mut s = new_step(&mut t, ask, parent, source.map(str::to_owned));
+    s.amendments = amendments;
+    s.replayed = replayed;
+    s.omitted = compose_task_brief(&t, &s)?.omitted;
+    active(&mut t, &s, false, s.run_id.clone());
+    t.steps.push(s);
+    t.commit(&f)?;
+    let result = drive(lock, &f, &mut t, req, out).await;
+    if let Err(e) = &result {
+        let mut latest = load(&f, id)?;
+        if latest.generation == t.generation && latest.active.is_some() {
+            interrupted(&mut latest, &e.to_string())?;
+            latest.commit(&f)?;
+        }
+    }
+    result
+}
+pub async fn task_recheck_step(
+    lock: &TrialLock,
+    id: &str,
+    generation: u64,
+    step: &str,
+    mut req: TrialRequest,
+    out: Emit,
+) -> Result<Outcome> {
+    let f = Folder::open(lock)?;
+    let mut t = idle(&f, id, generation)?;
+    ensure!(
+        t.pointer.as_deref() == Some(step),
+        "Only the current step can be rechecked."
+    );
+    let mut b = t.pending(&f, step)?;
+    let run = run_id();
+    req.run_id.clone_from(&run);
+    b.receipt.run_id.clone_from(&run);
+    b.save(&f.dir)?;
+    let s = t.step(step)?.clone();
+    active(&mut t, &s, true, run.clone());
+    t.commit(&f)?;
+    out(TaskEvent::Started(t.active.unwrap()));
+    let result = engine::recheck_locked(req, lock, Some(&run), emitter(&out, run.clone())).await;
+    settle(&f, id, &run, result)
+}
+pub fn resume_locked(lock: &TrialLock, id: &str) -> Result<Task> {
+    let f = Folder::open(lock)?;
+    let mut t = load(&f, id)?;
+    reconcile(&f, &mut t)?;
+    Ok(t)
+}
+pub fn task_result(root: &Path, id: &str, generation: u64) -> Result<Option<OutcomeView>> {
+    let f = location(root)?;
+    let t = load(&f, id)?;
+    ensure!(
+        t.generation == generation,
+        "The task changed during review."
+    );
+    if t.last_attempt.is_some() {
+        return Ok(attempt_receipt(&f, &t)?.map(|receipt| OutcomeView {
+            receipt,
+            files: vec![],
+        }));
+    }
+    if let Some(s) = t.current() {
+        let mut b = t.bundle(&f, s)?;
+        b.stale()?;
+        return Ok(Some(OutcomeView {
+            receipt: b.receipt,
+            files: b.ops.into_iter().map(file).collect(),
+        }));
+    }
+    t.last_write().map(|_| written(&f, &t)).transpose()
+}
+pub fn attempt_locked(lock: &TrialLock, t: &Task) -> Result<Option<TrialReceipt>> {
+    attempt_receipt(&inspect(lock)?, t)
+}
+fn attempt_receipt(f: &Folder, t: &Task) -> Result<Option<TrialReceipt>> {
+    let Some(a) = &t.last_attempt else {
+        return Ok(None);
+    };
+    if !engine::bundle_path(&f.dir, &a.run_id)?.try_exists()? {
+        return Ok(None);
+    }
+    let b = Bundle::load(&f.dir, &a.run_id)?;
+    ensure!(b.root == f.root, "Wrong folder.");
+    Ok((b.receipt.verdict_id == a.verdict_id).then_some(b.receipt))
+}
+
+#[cfg(all(test, unix))]
+#[path = "trial_task_tests.rs"]
+mod tests;

@@ -1,20 +1,20 @@
- [*] shop-app · main   check npm test                     SAMPLE · sample-agent
+  shop-app · main · npm test                          SAMPLE · sample-agent
+  ══ in your folder · 0 files pending ════════════════════════════════════════
+  Describe the change
+  Agent    sample-agent
+  Check    npm test
 
-  sample-agent edits a private copy. Accept writes the change.
-  Check   npm test
+  Scripted edits in a temporary folder · real npm test
 
 
 
 
-    /diff   Show the last change
-    /files  List changed files
-    /check  Run the check in a fresh copy
-    /undo   Restore files from the last Accept
-    /clear  Clear this session
-    /shell  Open your shell in this folder
-    /help   List commands and keys
-    /quit   Quit
+
+
+
+  Tab complete · Enter command · Esc cancel
 
   › /█
 
- Scripted agent. Real check.           [Enter] Run  [Tab] Complete  [Esc] Close
+
+  Enter send · Ctrl+J newline · Ctrl+U clear · /help

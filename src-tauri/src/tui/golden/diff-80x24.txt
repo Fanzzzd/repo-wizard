@@ -1,15 +1,13 @@
- [*] Diff 2/2   src/discounts.js   +3                     SAMPLE · sample-agent
+  Diff 2/4 · Whole change
 
-         1 + const BIG_ORDER = 10000;
-         2 +
-    1    3   export function discountFor(subtotal) {
-         4 +   if (subtotal > BIG_ORDER) return Math.round(subtotal * 0.1);
-    2    5     return 0;
-    3    6   }
-
-
-
-
+  src/discounts.js  +3
+          1 + const BIG_ORDER = 10000;
+          2 +
+     1    3   export function discountFor(subtotal) {
+          4 +   if (subtotal > BIG_ORDER) return Math.min(5000, Math.round(sub
+  total * 0.1));
+     2    5     return 0;
+     3    6   }
 
 
 
@@ -21,4 +19,6 @@
 
 
 
-                                [Tab] File  [j/k] Scroll  [f] Files  [Esc] Back
+
+
+  Left/Right file · Tab scope · Up/Down scroll · Esc back

@@ -1,6 +1,6 @@
 use std::path::Path;
 
-#[derive(Default)]
+#[derive(Default, serde::Serialize)]
 pub struct FileStat {
     pub path: String,
     pub kind: String,

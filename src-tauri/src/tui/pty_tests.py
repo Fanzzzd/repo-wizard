@@ -33,8 +33,13 @@ for line in sys.stdin:
         goal = msg["params"]["prompt"][0]["text"]
         with open(os.environ["OBSERVED"], "a") as log:
             print(json.dumps([goal, os.getcwd(), os.getpid()]),file=log)
-        if goal == "wait":
+        if ". wait" in goal and "+ clean" not in goal:
+            Path("data").write_text("transient")
             time.sleep(40)
+        if "+ clean" in goal:
+            assert "transient" not in Path("data").read_text()
+        if ". fail-check" in goal:
+            Path("hidden").write_text("fail")
         f = Path("data")
         f.write_text(f.read_text() + "!")
         f.chmod(0o755)
@@ -65,6 +70,8 @@ class Terminal:
                                      stderr=self.slave, start_new_session=True, env=env)
         self.data = b""
         self.mark = 0
+        self.x=self.y=0
+        self.canvas={}
 
     def __enter__(self):
         return self
@@ -77,6 +84,7 @@ class Terminal:
         os.close(self.slave)
 
     def size(self, cols, rows):
+        self.canvas={}
         fcntl.ioctl(self.slave, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
 
     def send(self, data):
@@ -90,6 +98,24 @@ class Terminal:
                 return False
             previous = len(self.data)
             self.data += chunk
+            # Ratatui sends only changed cells. Reassemble absolute cursor writes.
+            def draw(text):
+                for ch in text.decode(errors="replace"):
+                    if ch=="\r": self.x=0
+                    elif ch=="\n": self.y+=1
+                    else:
+                        self.canvas[(self.x,self.y)]=ch
+                        self.x+=1
+            offset=0
+            for seq in CSI.finditer(chunk):
+                draw(chunk[offset:seq.start()])
+                code=seq[0]
+                if code.endswith(b"H") and b";" in code:
+                    self.y,self.x=map(int,code[2:-1].split(b";"))
+                if code.endswith(b"2J"):
+                    self.canvas={}
+                offset=seq.end()
+            draw(chunk[offset:])
             if b"\033[?u\033[c" in self.data[max(0, previous-6):]:
                 os.write(self.master, b"\033[?1u\033[?1;2c")
 
@@ -100,10 +126,16 @@ class Terminal:
         while not condition():
             self.read()
             if time.monotonic() > deadline:
-                raise AssertionError(CSI.sub(b"", self.data[-1800:]))
+                raise AssertionError(CSI.sub(b"", self.data[-1300:]))
 
     def expect(self, text):
-        self.wait(lambda: text.replace(b" ", b"") in CSI.sub(b"", self.data[self.mark:]).replace(b" ", b""))
+        def match():
+            if len(self.data)<=self.mark: return False
+            plain=CSI.sub(b"",self.data[self.mark:]).replace(b" ",b"")
+            if text.replace(b" ",b"") in plain: return True
+            view="".join(self.canvas.get((x,y)," ") for y in range(1,35) for x in range(1,121))
+            return text.replace(b" ",b"") in view.encode().replace(b" ",b"")
+        self.wait(match)
 
     def restored(self, code=0):
         self.wait(lambda: self.proc.poll() is not None)
@@ -112,13 +144,49 @@ class Terminal:
         assert self.proc.returncode == code, self.data[-800:]
         assert termios.tcgetattr(self.slave) == self.original
         for start, stop in [(b"?1049h", b"?1049l"), (b"?25l", b"?25h"),
-                            (b"?2004h", b"?2004l"), (b">1u", b"<1u")]:
+                            (b"?2004h", b"?2004l"), (b">3u", b"<1u")]:
             assert self.data.rfind(stop) > self.data.rfind(start) >= 0, (start, self.data[-400:])
         assert b"unsafe" not in self.data and b"38;2;" not in self.data
 
 
+keys = b"dfuqatcey?"
+enter = b"\r"
+clear = b"\x15"
+esc = b"\x1b"
+
+
+def task():
+    folder = next(state.glob("*/active_task.json"))
+    return json.loads((folder.parent / "tasks" / (json.loads(folder.read_text())+".json")).read_text())
+
+
+def current(n):
+    snapshot = task()
+    return snapshot["active"] is None and any(
+        s["ordinal"] == n and s["id"] == snapshot["pointer"] for s in snapshot["steps"])
+
+
+def typed(t):
+    for c in keys:
+        t.send(bytes([c]))
+        t.wait(lambda: any(bytes([c])+cursor in CSI.sub(b"",t.data[t.mark:]) for cursor in [b"_","█".encode()]))
+    t.send(clear + enter)
+
+
+def finish(t, key=b"/quit\r"):
+    t.send(key)
+    t.restored()
+
+
+def confirm(t, command):
+    t.send(command + enter)
+    t.expect(b"y confirm")
+    t.send(b"y")
+
+
 def lifecycle():
     data = root / "data"
+    original = data.stat().st_mtime_ns
     with Terminal("--ascii", "--color", "never") as t:
         t.expect(b"Describe the change")
         with Terminal() as second:
@@ -131,106 +199,148 @@ def lifecycle():
             assert other.returncode == 14 and b"rw tui, pid" in other.stderr
         t.send(b"/foo\r")
         t.expect(b"Unknown command")
-        t.send(b"\x15dfuqat?\n\x1b[13;2u\x1b[200~one\ntwo\x1b[201~")
+        t.send(clear+enter)
+        typed(t)
+        t.send(keys+b"\n\x1b[13;2u\x1b[200~one\ntwo\x1b[201~")
         t.expect(b"two")
         assert not observed.exists()
-        t.send(b"\r")
+        t.send(enter)
         t.expect(b"Trust this folder?")
-        t.send(b"n")
+        t.send(enter)
         t.expect(b"two")
         assert not observed.exists()
-        t.send(b"\r")
+        t.send(enter)
         t.expect(b"Trust this folder?")
-        t.send(b"y")
-        t.expect(b"After Accept")
-        assert json.loads(observed.read_text().splitlines()[0])[0] == "dfuqat?\n\none\ntwo"
-        assert data.read_text() == "base" and not (root / "setup").exists()
-        t.send(b"eagain\r")
-        t.wait(lambda: len(observed.read_text().splitlines()) == 2)
-        t.expect(b"After Accept")
-        assert data.read_text() == "base"
-        t.send(b"d")
-        t.expect(b"base!!")
-        t.send(b"f")
-        t.expect(b"modify")
-        t.send(b"\r")
-        t.expect(b"Undo is available")
-        assert data.read_text() == "base!!" and data.stat().st_mode & 0o777 == 0o755
-        t.send(b"c")
-        t.expect(b"Undo is available")
-        t.send(b"t")
-        t.expect(b"cooked shell")
-        t.mark = t.data.rfind(b"cooked shell")
-        t.expect(b"Undo is available")
-        t.send(b"u")
-        t.expect(b"restored")
-        assert data.read_text() == "base" and data.stat().st_mode & 0o777 == 0o640
-        t.send(b"/help\r")
-        t.expect(b"List changed files")
-        t.send(b"q/shell\r")
-        t.expect(b"cooked shell")
-        t.mark = t.data.rfind(b"cooked shell")
-        t.expect(b"Describe the change")
+        t.send(b"y\r\r")
+        t.expect(b"passed in a fresh copy")
+        assert "dfuqatcey?\n\none\ntwo" in json.loads(observed.read_text().splitlines()[0])[0]
+        typed(t)
+        t.send(b"\x1b[200~/accept\ny\n\x1b[201~\r")
+        t.expect(b"commands cannot run")
+        t.send(clear+b"/accept\r")
+        t.expect(b"y confirm")
+        t.send(b"\x1b[200~y\x1b[201~\r")
+        t.expect(b"Enter send")
+        assert data.stat().st_mtime_ns == original and not (root / "setup").exists()
         t.send(b"wait\r")
-        t.wait(lambda: len(observed.read_text().splitlines()) == 3)
+        t.wait(lambda: len(observed.read_text().splitlines()) == 2)
+        typed(t)
         t.size(50, 12)
         t.proc.send_signal(signal.SIGWINCH)
         t.expect(b"Resize to at least")
         t.size(60, 16)
         t.proc.send_signal(signal.SIGWINCH)
         t.expect(b"Working")
-        t.send(b"\x1b")
+        t.send(b"clean\r")
+        t.wait(lambda: current(2))
+        t.expect(b"/accept writes")
+        assert len(observed.read_text().splitlines()) == 3
+        assert task()["steps"][-1]["amendments"] == ["clean"]
+        for cmd, expected in [(b"/diff",b"base!!"),(b"/latest",b"This step"),
+                              (b"/diff step",b"This step"),(b"/files",b"modify"),
+                              (b"/output",b"passed"),(b"/history",b"Published")]:
+            t.send(cmd+enter)
+            t.expect(expected)
+            if cmd==b"/diff":
+                t.send(b"\t")
+                t.expect(b"This step")
+                t.send(b"\x1b[6~\x1b[5~\x1b[B\x1b[A\x1b[D\x1b[Cdfu")
+            t.send(esc)
+            t.expect(b"Enter send")
+        t.send(b"\x1b[A")
+        t.expect(b"Preview step")
+        typed(t)
+        t.send(esc)
+        t.expect(b"Enter send")
+        for name, n in [(b"/back",1),(b"/redo",2),(b"/use 1",1)]:
+            t.send(name+enter)
+            t.wait(lambda: current(n))
+        t.send(b"fork\r")
+        t.wait(lambda: current(3))
+        t.expect(b"/accept writes")
+        assert "wait" not in json.loads(observed.read_text().splitlines()[-1])[0]
+        assert data.stat().st_mtime_ns == original
+        finish(t)
+    with Terminal() as t:
+        t.expect(b"fork")
+        assert current(3)
+        t.send(b"/check\r")
+        t.wait(lambda: task()["steps"][-1]["checks"] and current(3))
+        t.expect(b"/accept writes")
+        confirm(t,b"/accept")
+        t.expect(b"Undo is available")
+        typed(t)
+        assert data.read_text() == "base!!" and data.stat().st_mode & 0o777 == 0o755
+        t.send(b"continue\r")
+        t.wait(lambda: current(4))
+        t.expect(b"/accept writes")
+        assert "[already in the folder]" in json.loads(observed.read_text().splitlines()[-1])[0]
+        assert data.read_text() == "base!!"
+        t.send(b"/back\r")
+        t.expect(b"Undo is available")
+        confirm(t,b"/undo-write")
+        t.expect(b"Files restored")
+        assert data.read_text() == "base" and data.stat().st_mode & 0o777 == 0o640
+        t.send(b"/help\r")
+        t.expect(b"List changed files")
+        t.send(esc)
+        t.expect(b"Enter send")
+        t.send(b"/shell\r")
+        t.expect(b"cooked shell")
+        t.mark = t.data.rfind(b"cooked shell")
+        t.expect(b"Describe the change")
+        n=len(observed.read_text().splitlines())
+        t.send(b"wait\r")
+        t.wait(lambda:len(observed.read_text().splitlines())>n)
+        t.send(b"draft")
+        t.expect(b"t"+"█".encode())
+        t.send(esc)
         t.expect(b"Cancelled")
         assert not list(state.glob("*/copies"))
-        t.send(b"q")
-        t.restored()
+        finish(t,b"\x04")
 
 
 def recovery():
     with Terminal("--goal","wait") as t:
         t.expect(b"wait")
         n = len(observed.read_text().splitlines())
-        t.send(b"\r")
+        t.send(enter)
         t.wait(lambda: len(observed.read_text().splitlines()) > n)
         t.proc.kill()
         t.proc.wait()
     with Terminal() as t:
         t.expect(b"previous session ended")
         assert not list(state.glob("*/copies"))
-        t.send(b"\r/quit\r")
-        t.restored()
+        assert task()["last_attempt"]["verdict_id"] == "run_stopped"
+        finish(t,clear+b"/quit\r")
 
 
 def commands():
     data = root / "data"
-    with Terminal("--goal", "change") as t:
-        t.expect(b"change")
-        t.send(b"\r")
-        t.expect(b"After Accept")
-        t.send(b"\r")
+    with Terminal("--new") as t:
+        t.expect(b"Describe the change")
+        t.send(b"fail-check\r")
+        t.expect(b"The check failed")
+        typed(t)
+        t.send(b"/accept\r")
+        t.expect(b"No passing check")
+        confirm(t,b"/accept anyway")
         t.expect(b"Undo is available")
-        t.send(b"\r")
-        t.expect(b"Kept.")
-        for name, marker in [(b"/diff", b"Diff 1/1"), (b"/files", b"modify")]:
-            t.send(name + b"\r")
-            t.expect(marker)
-            t.send(b"q")
-            t.expect(b"Describe the change")
-        t.send(b"/check\r")
-        t.expect(b"passed in a fresh copy")
-        t.send(b"/undo\r")
+        confirm(t,b"/undo")
         t.expect(b"Files restored")
-        assert data.read_text() == "base"
-        t.send(b"/clear\r")
-        t.expect(b"Session cleared")
-        t.send(b"edit\r")
-        t.expect(b"After Accept")
+        assert data.read_text()=="base"
+        t.send(b"change\r")
+        t.expect(b"/accept writes")
+        t.send(b"/retry\r")
+        t.wait(lambda: current(3))
+        t.expect(b"/accept writes")
         data.write_text("outside")
-        t.send(b"\r")
+        confirm(t,b"/accept")
         t.expect(b"folder changed")
-        assert data.read_text() == "outside"
-        t.send(b"\r/quit\r")
-        t.restored()
+        assert data.read_text()=="outside"
+        confirm(t,b"/clear")
+        t.expect(b"Session cleared")
+        finish(t)
 
 
 with TemporaryDirectory() as temp:

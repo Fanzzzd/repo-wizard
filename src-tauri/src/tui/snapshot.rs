@@ -55,9 +55,7 @@ fn screen(app: &App) -> String {
         return "running".into();
     }
     let t = &app.turn;
-    if t.done {
-        "done"
-    } else if t.applied() {
+    if t.applied() {
         "applied"
     } else if let Some(r) = &t.result {
         if r.green {
@@ -116,51 +114,75 @@ async fn press(app: &mut App, engine: &mut LiveEngine, key: KeyCode) -> Result<(
     Ok(())
 }
 
-async fn drive(app: &mut App, engine: &mut LiveEngine, until: &str) -> Result<()> {
-    if until == "draft" {
-        return Ok(());
-    }
-    press(app, engine, KeyCode::Enter).await?;
-    if screen(app) == "ready" {
-        match until {
-            "applied" | "done" => {
-                press(app, engine, KeyCode::Enter).await?;
-                if until == "done" {
-                    press(app, engine, KeyCode::Enter).await?;
-                }
-            }
-            "diff" => {
-                press(app, engine, KeyCode::Char('d')).await?;
-                press(app, engine, KeyCode::Tab).await?;
-            }
-            "files" => press(app, engine, KeyCode::Char('f')).await?,
-            "help" => press(app, engine, KeyCode::Char('?')).await?,
-            _ => (),
-        }
-    }
-    Ok(())
+async fn command(app: &mut App, engine: &mut LiveEngine, cmd: &str) -> Result<()> {
+    app.turn.goal.insert(cmd);
+    press(app, engine, KeyCode::Enter).await
 }
-
+async fn drive(app: &mut App, engine: &mut LiveEngine, until: &str) -> Result<Vec<Value>> {
+    let mut records = vec![];
+    if until == "draft" {
+        return Ok(records);
+    }
+    let count = if matches!(until, "steps3" | "diff" | "files" | "applied" | "done") {
+        3
+    } else {
+        1
+    };
+    for (i, goal) in demo::GOALS.iter().take(count).enumerate() {
+        if i > 0 {
+            app.turn.goal.insert(goal);
+        }
+        press(app, engine, KeyCode::Enter).await?;
+        if screen(app) != "ready" {
+            return Ok(records);
+        }
+        let (view, delta) = repo_wizard::services::trial_task::review_locked(
+            engine.lock(),
+            &app.task,
+            &app.task.current().context("Missing sample step.")?.id,
+        )?;
+        records.push(json!({"ask":goal,"run":facts(app),"receipt":view.receipt,"files":view.files,"delta":delta}));
+    }
+    match until {
+        "applied" | "done" => {
+            command(app, engine, "/accept").await?;
+            press(app, engine, KeyCode::Char('y')).await?;
+        }
+        "diff" => command(app, engine, "/diff").await?,
+        "files" => command(app, engine, "/files").await?,
+        "help" => command(app, engine, "/help").await?,
+        _ => (),
+    }
+    Ok(records)
+}
 pub async fn export(
     app: &mut App,
     engine: &mut LiveEngine,
     args: &TuiArgs,
     size: (u16, u16),
 ) -> Result<ExitCode> {
-    drive(app, engine, &args.until).await?;
-    let frame = render(app, &args.theme, size)?;
+    let records = drive(app, engine, &args.until).await?;
+    let mut frame = render(app, &args.theme, size)?;
+    if records.len() == 3 {
+        if args.until == "steps3" {
+            frame["screen"] = json!("steps3");
+        }
+        frame["steps"] = json!(records);
+    }
     println!("{frame}");
-    Ok(if frame["screen"] == args.until {
-        ExitCode::SUCCESS
-    } else {
-        3.into()
-    })
+    Ok(
+        if frame["screen"] == args.until || args.until == "done" && app.turn.applied() {
+            ExitCode::SUCCESS
+        } else {
+            3.into()
+        },
+    )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tui::{engine::fold, parse};
+    use crate::tui::parse;
     use crossterm::event::{KeyCode::*, KeyModifiers};
     use repo_wizard::services::{
         trial_check::{
@@ -232,87 +254,101 @@ mod tests {
             .output()?;
         assert!(!baseline.status.success());
         assert!(String::from_utf8_lossy(&baseline.stdout).contains("orders over $100 get 10% off"));
-        press(&mut app, &mut engine, Char('d')).await?;
+        press(&mut app, &mut engine, Tab).await?;
         assert_eq!(app.overlay, Some(Overlay::Diff));
-        press(&mut app, &mut engine, Char('f')).await?;
-        assert_eq!(app.overlay, Some(Overlay::Files));
-        press(&mut app, &mut engine, Enter).await?;
+        press(&mut app, &mut engine, Esc).await?;
+        command(&mut app, &mut engine, "/check").await?;
+        assert_eq!(facts(&app), serde_json::from_str::<Value>(RECORD)?);
+        assert_eq!(app.task.steps.len(), 1);
+        command(&mut app, &mut engine, "/accept").await?;
+        press(&mut app, &mut engine, Char('y')).await?;
         assert!(app.turn.applied());
         for file in demo::EDIT_FILES {
             assert!(
                 fs::read_to_string(app.folder.root.join(file))?.contains("discountFor(subtotal)")
             );
         }
-        press(&mut app, &mut engine, Char('c')).await?;
-        assert_eq!(facts(&app), serde_json::from_str::<Value>(RECORD)?);
-        press(&mut app, &mut engine, Char('u')).await?;
+        command(&mut app, &mut engine, "/undo").await?;
+        press(&mut app, &mut engine, Char('y')).await?;
         original(&app)?;
-        assert_eq!(app.receipts.len(), 1);
-        assert!(app.receipts[0].undone && app.turn.goal.text.is_empty());
-        app.paste("next goal");
-        assert_eq!(app.key(Enter.into()), Some(Effect::Run));
+        assert!(app.task.writes[0].undone_at.is_some());
         engine.close(&mut app).await
     }
     #[tokio::test]
-    async fn refine_replaces_the_receipt_and_stale_disables_accept() -> Result<()> {
-        if skip() {
-            return Ok(());
-        }
-        let (mut engine, mut app) = ready().await?;
-        let prior = app.turn.result.clone().unwrap();
-        press(&mut app, &mut engine, Char('e')).await?;
-        for c in "double check".chars() {
-            assert_eq!(app.key(Char(c).into()), None)
-        }
-        assert_eq!(app.key(Enter.into()), Some(Effect::Refine));
-        press(&mut app, &mut engine, Enter).await?;
-        let next = app.turn.result.as_ref().unwrap();
-        assert_ne!(next.run_id, prior.run_id);
-        assert_eq!(next.diff_sha256, prior.diff_sha256);
-        original(&app)?;
-        fs::write(app.folder.root.join("drift.txt"), "outside")?;
-        press(&mut app, &mut engine, Enter).await?;
-        assert_eq!(app.turn.result.as_ref().unwrap().verdict_id, Stale);
-        assert!(text(&render(&app, &theme(), (60, 16))?).contains("drift.txt"));
-        assert!(!app.turn.pending());
-        original(&app)?;
-        engine.close(&mut app).await
-    }
-    #[tokio::test]
-    async fn done_preserves_the_receipt_and_slash_undo() -> Result<()> {
+    async fn real_three_step_sample_branches_and_rejects_drift() -> Result<()> {
         if skip() {
             return Ok(());
         }
         let (mut engine, mut app) = sample()?;
-        drive(&mut app, &mut engine, "done").await?;
-        assert_eq!(screen(&app), "done");
-        assert_eq!(facts(&app), serde_json::from_str::<Value>(RECORD)?);
-        assert_eq!(app.receipts.len(), 1);
-        assert_eq!(app.receipts[0].title, demo::TITLE);
-        for (name, view) in [
-            ("/files", Overlay::Files),
-            ("/diff", Overlay::Diff),
-            ("/help", Overlay::Help),
-        ] {
-            app.paste(name);
-            press(&mut app, &mut engine, Enter).await?;
-            assert_eq!(app.overlay, Some(view));
-            press(&mut app, &mut engine, Esc).await?;
+        let steps = drive(&mut app, &mut engine, "steps3").await?;
+        assert_eq!(steps.len(), 3, "{}", app.turn.notice);
+        let recording: Value =
+            serde_json::from_str(include_str!("../../../samples/shop-app/demo_task.json"))?;
+        for (i, step) in steps.iter().enumerate() {
+            assert_eq!(recording["steps"][i]["run"], step["run"]);
+            assert_eq!(recording["steps"][i]["ask"], step["ask"]);
+            assert_eq!(recording["steps"][i]["files"], step["files"]);
+            assert_eq!(recording["steps"][i]["delta"], step["delta"]);
+            let r = &step["receipt"];
+            assert_eq!(r["tests_run"], 5 + i * 2);
+            assert_eq!(r["verdict_id"], "passed");
+            assert_eq!(r["protected_edits"], json!([]));
+            assert_eq!(r["operations"].as_array().unwrap().len(), 2 + i);
+            assert_eq!(step["delta"].as_array().unwrap().len(), 2);
+            assert_eq!(r["check_command"], "npm test");
         }
-        for cmd in ["/check", "/undo", "/clear"] {
-            app.paste(cmd);
-            press(&mut app, &mut engine, Enter).await?;
+        original(&app)?;
+        for size in SIZES {
+            let frame = render(&app, &theme(), size)?;
+            assert_eq!(frame["color"], "truecolor");
+            assert!(text(&frame).contains("The check passed in a fresh copy."));
         }
-        assert!(app.receipts.is_empty() && app.turn.result.is_none());
+        for name in ["/back", "/redo", "/use 2"] {
+            command(&mut app, &mut engine, name).await?;
+        }
+        app.turn.goal.insert(demo::GOALS[2]);
+        press(&mut app, &mut engine, Enter).await?;
+        assert_eq!(app.task.current().unwrap().ordinal, 4);
+        assert!(app.task.redo.is_empty());
+        command(&mut app, &mut engine, "/accept").await?;
+        fs::write(app.folder.root.join("drift.txt"), "outside")?;
+        assert!(press(&mut app, &mut engine, Char('y')).await.is_err());
+        assert_eq!(app.turn.result.as_ref().unwrap().verdict_id, Stale);
         original(&app)?;
         engine.close(&mut app).await
+    }
+    #[tokio::test]
+    async fn confirmation_needs_a_fresh_key_and_paste_never_executes() -> Result<()> {
+        if skip() {
+            return Ok(());
+        }
+        let (mut engine, mut app) = ready().await?;
+        for paste in ["/accept\ny\n", "/accept"] {
+            app.paste(paste);
+            press(&mut app, &mut engine, Enter).await?;
+            assert!(app.confirm.is_none());
+            assert_eq!(app.turn.goal.text, paste);
+            app.turn.goal = Goal::default();
+        }
+        for key in [Enter, Char('n'), Esc] {
+            command(&mut app, &mut engine, "/accept").await?;
+            let mut repeat = KeyEvent::from(Char('y'));
+            repeat.kind = crossterm::event::KeyEventKind::Repeat;
+            assert_eq!(app.key(repeat), None);
+            app.paste("y");
+            assert!(app.confirm.is_some());
+            press(&mut app, &mut engine, key).await?;
+            assert!(app.confirm.is_none());
+            original(&app)?;
+        }
+        Ok(())
     }
     #[test]
     fn prompt_accepts_shortcuts_as_text_and_preserves_unknown_commands() -> Result<()> {
         let (_engine, mut app) = sample()?;
         app.turn = Turn::default();
-        for c in "dfuqat?".chars() {
-            assert_eq!(app.key(Char(c).into()), None)
+        for c in "dfuqatcey?".chars() {
+            assert_eq!(app.key(Char(c).into()), None);
         }
         assert_eq!(
             app.key(KeyEvent::new(Char('j'), KeyModifiers::CONTROL)),
@@ -320,15 +356,19 @@ mod tests {
         );
         assert_eq!(app.key(KeyEvent::new(Enter, KeyModifiers::SHIFT)), None);
         app.paste("q\n/quit");
-        assert_eq!(app.turn.goal.text, "dfuqat?\n\nq\n/quit");
+        assert_eq!(app.turn.goal.text, "dfuqatcey?\n\nq\n/quit");
         assert_eq!(app.key(Enter.into()), Some(Effect::Run));
         app.turn = Turn::default();
-        app.paste("/foo");
+        for c in "/foo".chars() {
+            app.key(Char(c).into());
+        }
         assert_eq!(app.key(Enter.into()), None);
         assert_eq!(app.turn.notice, "Unknown command /foo. Type /help.");
         assert_eq!(app.turn.goal.text, "/foo");
         app.key(Esc.into());
-        app.paste("/sh");
+        for c in "/sh".chars() {
+            app.key(Char(c).into());
+        }
         app.key(Tab.into());
         assert_eq!(app.key(Enter.into()), Some(Effect::Shell));
         Ok(())
@@ -340,7 +380,7 @@ mod tests {
         app.paste("你好👩‍💻e\u{301}");
         app.key(Left.into());
         let frame = render(&app, &theme(), (60, 16))?;
-        let line = frame["text"][13].as_str().unwrap();
+        let line = frame["text"][12].as_str().unwrap();
         assert_eq!(line.split_once('█').unwrap().0.width(), 10, "{line}");
         app.key(Backspace.into());
         assert_eq!(app.turn.goal.text, "你好e\u{301}");
@@ -452,7 +492,7 @@ mod tests {
                     "{id:?}"
                 );
                 assert!(plain.contains(ui::hints(&app)));
-                assert_eq!(plain.contains("] Accept"), app.turn.pending());
+                assert_eq!(plain.contains("/accept"), app.turn.pending());
                 if id == Refused {
                     assert!(!plain.contains("Accept"));
                 }
@@ -474,10 +514,9 @@ mod tests {
         let (_engine, mut app) = ready().await?;
         let bad = "a\x1b]52;c;danger\x07\x1b[2J\u{202e}b";
         app.project = bad.into();
-        app.turn.title = bad.into();
-        for _ in 0..51 {
-            fold(&mut app, false);
-        }
+        let mut step = app.task.steps[0].clone();
+        step.ask = bad.into();
+        app.task.steps = vec![step; 51];
         let mut out = vec![];
         crate::tui::ledger(&app, &theme(), &mut out)?;
         let safe = String::from_utf8(out)?;
@@ -490,58 +529,64 @@ mod tests {
         if skip() {
             return Ok(());
         }
-        let (_engine, mut app) = ready().await?;
+        let (mut engine, mut app) = sample()?;
+        let empty = app.task.clone();
+        drive(&mut app, &mut engine, "steps3").await?;
+        let full = app.task.clone();
         let base = app.turn.result.clone().unwrap();
         for name in [
             "draft",
             "running",
-            "ready",
             "unchecked",
             "checkfailed",
-            "applied",
             "diff",
-            "running-r1",
-            "ready-r1",
-            "done",
+            "preview",
+            "steps3",
+            "ready",
             "slash",
+            "applied",
         ] {
             app.overlay = None;
-            app.receipts.clear();
-            app.turn.done = false;
+            app.task = full.clone();
+            app.preview = None;
             app.turn.run_id = None;
             app.turn.result = Some(base.clone());
             app.turn.goal = Goal::default();
-            if name.ends_with("-r1") {
-                fold(&mut app, false);
-                app.receipts[0].title = "Free shipping over $50".into();
-            }
             match name {
                 "draft" | "slash" => {
+                    app.task = empty.clone();
                     app.turn.result = None;
                     app.turn
                         .goal
                         .insert(if name == "slash" { "/" } else { demo::GOAL });
                 }
-                "running" | "running-r1" => {
+                "running" => {
                     app.turn.run_id = Some("active".into());
                     app.turn.elapsed = 14;
                     app.turn.step = "Agent attempt 1.".into();
-                    app.turn.activity = "Updating the discount calculation.".into();
+                    app.turn.prompt = "Update the cart".into();
                 }
                 "unchecked" => set_verdict(app.turn.result.as_mut().unwrap(), NotChecked),
                 "checkfailed" => set_verdict(app.turn.result.as_mut().unwrap(), CheckFailed),
-                "applied" | "done" => {
-                    set_verdict(app.turn.result.as_mut().unwrap(), Applied);
-                    if name == "done" {
-                        fold(&mut app, false);
-                        app.turn.done = true;
-                        app.turn.notice = "Kept. /undo restores the previous files.".into();
-                    }
+                "ready" => {
+                    engine.execute(&mut app, Effect::Preview(-1))?;
+                    engine.execute(&mut app, Effect::Preview(-1))?;
+                    app.task.steps.truncate(1);
+                    app.task.pointer = Some(app.task.steps[0].id.clone());
+                    app.preview = None;
+                }
+                "applied" => {
+                    engine.execute(&mut app, Effect::Preview(0))?;
+                    command(&mut app, &mut engine, "/accept").await?;
+                    press(&mut app, &mut engine, Char('y')).await?;
+                    app.task.writes.last_mut().unwrap().at = 0;
                 }
                 "diff" => {
                     app.open(Overlay::Diff);
                     app.file = 1;
                 }
+                "preview" => engine.execute(&mut app, Effect::Preview(-1))?,
+                "steps3" => engine.execute(&mut app, Effect::Preview(0))?,
                 _ => (),
             }
             for size in SIZES {

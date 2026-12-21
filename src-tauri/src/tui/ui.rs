@@ -12,9 +12,7 @@ use ratatui::{
     style::{Modifier, Style},
     Frame,
 };
-use repo_wizard::services::{
-    trial_check::VerdictId, trial_engine::TrialReceipt, trial_sanitize::sanitize_filename,
-};
+use repo_wizard::services::{trial_check::VerdictId, trial_sanitize::sanitize_plain};
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
@@ -52,509 +50,523 @@ impl Canvas<'_> {
             Style::new().bg(self.theme.color(role)),
         );
     }
-    fn panel(&mut self, x: u16, y: u16, w: u16, h: u16, title: &str) {
-        let role = Faint;
-        let rule = "─".repeat((w - 2).into());
-        self.text(x, y, w, &format!("╭{rule}╮"), role);
-        self.text(x, y + h - 1, w, &format!("╰{rule}╯"), role);
-        for i in 1..h - 1 {
-            self.text(x, y + i, 1, "│", role);
-            self.text(x + w - 1, y + i, 1, "│", role);
-        }
-        if !title.is_empty() {
-            self.bold(x + 2, y, w - 4, &format!(" {title} "), Label);
-        }
-    }
+
     fn top(&mut self, app: &App) {
-        let chip = if app.demo && self.w >= 72 {
-            format!("SAMPLE · {}", app.agent)
-        } else if app.demo {
-            "SAMPLE".into()
+        let cmd = app.folder.command.as_deref().unwrap_or("no check");
+        let project = format!("{} · {} · {cmd}", app.project, app.folder.branch);
+        let n = app.selected().map_or(0, |s| s.ordinal);
+        let total = app.published().next_back().map_or(0, |s| s.ordinal);
+        let status = if app.preview.is_some() {
+            "preview"
+        } else if app.task.pointer.is_some() {
+            "not in your folder"
         } else {
-            app.agent.clone()
+            "in your folder"
         };
-        let chip = self.theme.glyphs(&chip);
-        let cw = chip.width().min(usize::from(self.w / 3)) as u16;
-        let end = self.w - 1 - cw;
-        self.background(end, 0, cw, 1, Raised);
-        self.bold(end, 0, cw, &chip, Label);
-        self.bold(1, 0, 3, "[*]", Violet);
-        let prefix = if self.w >= 96 { "Repo Wizard   " } else { "" };
-        let bar = match app.overlay {
-            Some(Overlay::Diff) => {
-                let files = &app.turn.files;
-                let file = &files[app.file];
-                format!(
-                    "Diff {}/{}   {}   {}",
-                    app.file + 1,
-                    files.len(),
-                    file.path,
-                    file.stats()
-                )
-            }
-            Some(view) => format!("{view:?}"),
-            None => format!("{} · {}", app.project, app.folder.branch),
+        let mut right = if n == 0 && total > 0 {
+            format!("{total} in history · /history")
+        } else if total > 0 {
+            format!("step {n} of {total} · {status}")
+        } else {
+            String::new()
         };
-        let mut left = self.theme.glyphs(&format!("{prefix}{bar}"));
-        let title_width = left.width();
-        if self.w >= 72 && app.overlay.is_none() {
-            if let Some(cmd) = &app.folder.command {
-                left += &format!("   check {}", clip(&self.theme.glyphs(cmd), 28));
+        if app.demo {
+            let tag = if self.w >= 90 || total == 0 {
+                "SAMPLE · sample-agent"
             } else {
-                left += "   no check";
-            }
+                "SAMPLE"
+            };
+            right = format!("{tag}   {right}");
         }
-        let left = clip(&left, usize::from(end - 6));
-        self.text(5, 0, end - 6, &left, Text);
-        if title_width < left.width() {
-            self.buf.set_style(
-                Rect::new(
-                    5 + title_width as u16,
-                    0,
-                    (left.width() - title_width) as u16,
-                    1,
-                ),
-                self.theme.style(Muted),
-            );
-        }
-    }
-
-    fn footer(&mut self, app: &App) {
-        let w = self.w - 2;
-        let y = self.h - 1;
-        if let Some((effect, question)) = &app.confirm {
-            let lines = wrap_words(&self.theme.glyphs(question), w - 4);
-            let count = lines.len().min(usize::from(self.h - 5)) as u16;
-            self.background(0, y - count - 2, self.w, count + 3, Raised);
-            for (i, line) in lines.iter().take(count.into()).enumerate() {
-                self.bold(3, y - count - 1 + i as u16, w - 4, line, Text);
-            }
-            self.bold(
-                3,
-                y - 1,
-                w - 4,
-                if *effect == Effect::Allow {
-                    "[y] Allow once   [n/Enter] Deny"
-                } else {
-                    "[y/n]   Enter confirms   Esc cancels"
-                },
-                Violet,
-            );
-            return;
-        }
-        let hints = hints(app);
-        let right = self.w - 1 - hints.len() as u16;
-        self.text(right, y, hints.len() as u16, hints, Label);
-        let t = &app.turn;
-        if !t.notice.is_empty() {
-            self.text(
-                1,
-                y - 1,
-                w,
-                &clip(&self.theme.glyphs(&t.notice), w.into()),
-                Amber,
-            );
-        } else if app.demo && right > 36 {
-            self.text(1, y, right - 2, "Scripted agent. Real check.", Muted);
-        }
-    }
-
-    fn band(&mut self, top: u16, lines: &[String], pad: u16) {
-        let h = lines.len() as u16 + 2 * pad;
-        self.background(0, top, self.w, h, Raised);
-        if matches!(self.theme.depth, Depth::Rgb | Depth::Indexed) {
-            self.background(0, top, 1, h, Focus);
-        }
-        self.bold(2, top + pad, 1, "›", Violet);
-        for (i, line) in lines.iter().enumerate() {
-            self.text(4, top + pad + i as u16, self.w - 6, line, Text);
-        }
-    }
-
-    fn prompt(&mut self, goal: &Goal, refine: bool) -> u16 {
-        let mut text = goal.text.clone();
-        text.insert(goal.cursor, '█');
-        let lines = wrap(&text, self.w - 6);
-        let cursor = lines.iter().position(|s| s.contains('█')).unwrap_or(0);
-        let offset = cursor.saturating_sub(3);
-        let visible = &lines[offset..lines.len().min(offset + 4)];
-        let top = self.h - 3 - visible.len() as u16;
-        self.band(top, visible, 1);
-        if goal.text.is_empty() {
-            self.text(
-                6,
-                top + 1,
-                self.w - 8,
-                if refine {
-                    "Describe the follow-up..."
-                } else {
-                    "Describe the change..."
-                },
-                Muted,
-            );
-        }
-        top
-    }
-
-    fn slash(&mut self, prefix: &str, end: u16) {
-        let list = commands(prefix).collect::<Vec<_>>();
-        let top = end - list.len() as u16;
-        for (i, (name, description)) in list.iter().enumerate() {
-            let y = top + i as u16;
-            self.text(0, y, self.w, &" ".repeat(self.w.into()), Text);
-            if i == 0 {
-                self.bold(4, y, 8, name, Violet);
-            } else {
-                self.text(4, y, 8, name, Label);
-            }
-            self.text(12, y, self.w - 14, description, Muted);
-        }
-    }
-
-    fn receipts(&mut self, items: &[Receipt], end: u16, turn_rows: u16) -> u16 {
-        let spare = end.saturating_sub(2 + turn_rows);
-        if items.is_empty() || spare < 2 {
-            return 2;
-        }
-        let shown = items.len().min(usize::from(spare - 1));
-        let hidden = items.len() - shown;
         let w = self.w - 4;
-        for (i, item) in items[hidden..].iter().enumerate() {
-            let y = 2 + i as u16;
-            if i == 0 && hidden > 0 && shown >= 2 {
-                self.text(2, y, w, &format!("… {} earlier turns", hidden + 1), Muted);
-                continue;
+        if project.width() + right.width() + 2 > w as usize && self.w < 80 && n > 0 {
+            right = if app.demo {
+                format!("SAMPLE · step {n} of {total}")
+            } else {
+                format!("step {n} of {total}")
+            };
+        }
+        let len = (right.width() as u16).min(w - 2);
+        self.bold(
+            2,
+            0,
+            w - len - 1,
+            &clip(&project, (w - len - 1).into()),
+            Label,
+        );
+        self.text(self.w - 2 - len, 0, len, &right, Violet);
+    }
+    fn ladder(&mut self, app: &App) -> u16 {
+        let t = &app.task;
+        let compact = self.h < 21;
+        let mut y = if compact { 1 } else { 2 };
+        let head = app.selected().map(|s| s.id.as_str());
+        let chain = t.chain(head).unwrap_or_default();
+        let limit = if compact {
+            1
+        } else if self.h < 28 {
+            3
+        } else {
+            6
+        };
+        let steps = &chain[chain.len().saturating_sub(limit)..];
+        let mut line = false;
+        for s in steps {
+            if !line && s.epoch == t.folder_line.epoch {
+                self.boundary(app, y);
+                line = true;
+                y += 1;
             }
-            let (mark, tail) = receipt_parts(item, self.w >= 72);
-            let tail = self.theme.glyphs(&tail);
-            let space = usize::from(w).saturating_sub(2 + tail.width());
-            let title = clip(&self.theme.glyphs(&item.title), space);
-            let x = self.text(
+            let (a, r) = s
+                .touched
+                .iter()
+                .fold((0, 0), |(a, r), f| (a + f.added, r + f.removed));
+            let stats = format!("+{a} -{r}");
+            let active = head == Some(&s.id);
+            let id = if active && app.task.last_attempt.is_none() {
+                app.turn
+                    .result
+                    .as_ref()
+                    .map_or(s.verdict_at_publish, |r| r.check_verdict())
+            } else {
+                s.verdict_at_publish
+            };
+            let mark = match id {
+                VerdictId::Passed => "✓",
+                VerdictId::CheckFailed => "✗",
+                _ => "○",
+            };
+            let label = format!(
+                "{} {:>2} {mark}  ",
+                if active { "▸" } else { " " },
+                s.ordinal
+            );
+            let x = self.bold(1, y, 12, &label, if active { Violet } else { Muted });
+            let end = self.w - 2 - stats.len() as u16;
+            let ask = std::iter::once(&s.ask)
+                .chain(&s.amendments)
+                .cloned()
+                .collect::<Vec<_>>()
+                .join(" + ");
+            self.text(
+                x,
+                y,
+                end - x - 1,
+                &clip(&self.theme.glyphs(&ask), (end - x - 1).into()),
+                if active { Text } else { Label },
+            );
+            self.text(end, y, self.w - end, &stats, Label);
+            y += 1;
+        }
+        if !line {
+            self.boundary(app, y);
+            y += 1;
+        }
+        y + u16::from(!compact)
+    }
+    fn boundary(&mut self, app: &App, y: u16) {
+        let line = &app.task.folder_line;
+        let detail = if let Some(w) = app.task.last_write() {
+            let time = w.at / 60000;
+            format!(
+                "{} files · {:02}:{:02} UTC · /undo",
+                line.file_count,
+                (time / 60) % 24,
+                time % 60
+            )
+        } else if app.preview.is_some() || app.task.last_attempt.is_some() {
+            "folder version".into()
+        } else if app.task.pointer.is_some() {
+            format!("{} files pending", app.turn.files.len())
+        } else {
+            "0 files pending".into()
+        };
+        let title = format!("══ in your folder · {detail} ");
+        let x = self.text(2, y, self.w - 4, &title, Muted);
+        self.text(
+            x,
+            y,
+            self.w - x - 2,
+            &"═".repeat((self.w - x - 2).into()),
+            Faint,
+        );
+    }
+    fn sheet(&mut self, app: &App, mut y: u16, end: u16) {
+        let t = &app.turn;
+        let w = self.w - 4;
+        let compact = self.h < 21;
+        if app.busy() {
+            let status = if t.cancelling {
+                "Stopping"
+            } else if t.amending {
+                "Restarting"
+            } else {
+                "Working"
+            };
+            let parent = app.task.current().map_or(String::new(), |s| {
+                format!(" · step {} · still current", s.ordinal)
+            });
+            self.bold(
                 2,
                 y,
-                w - tail.width().min(w.into()) as u16,
-                &format!("{mark} {title}"),
-                Label,
+                w,
+                &format!("{status} {}s{parent} · {}", t.elapsed, t.step),
+                Violet,
             );
-            self.text(x, y, self.w - 2 - x, &tail, Muted);
-        }
-        3 + shown as u16
-    }
-
-    fn draft(&mut self, app: &App, top: u16, end: u16) {
-        let mut info = vec![if app.agent.is_empty() {
-            "No agent found. Run `rw doctor`.".into()
-        } else {
-            format!(
-                "{} edits a private copy. Accept writes the change.",
-                app.agent
-            )
-        }];
-        if let Some(setup) = &app.folder.setup {
-            info.push(format!("Setup   {setup}"))
-        }
-        info.push(format!(
-            "Check   {}",
-            app.folder.command.as_deref().unwrap_or("off")
-        ));
-        let mut y = top;
-        for line in info {
-            for part in wrap_words(&self.theme.glyphs(&line), self.w - 4) {
-                if y >= end {
-                    return;
-                }
-                self.text(2, y, self.w - 4, &part, Label);
+            y += 1;
+            if !t.prompt.is_empty() {
+                self.text(2, y, w, &format!("Requested  {}", t.prompt), Label);
+                y += 1;
+            }
+            if !compact {
                 y += 1;
             }
         }
-    }
-    fn running(&mut self, app: &App, top: u16) {
-        let turn = &app.turn;
-        let w = self.w - 4;
-        self.panel(2, top, w, 7, "Working");
-        let step = if turn.cancelling {
-            "Stopping and removing copies."
-        } else {
-            &turn.step
+        let Some(r) = &t.result else {
+            if !app.busy() {
+                self.bold(2, y, w, "Describe the change", Text);
+                self.text(
+                    2,
+                    y + 1,
+                    w,
+                    &format!(
+                        "Agent    {}",
+                        if app.agent.is_empty() {
+                            "No agent found. Run rw doctor."
+                        } else {
+                            &app.agent
+                        }
+                    ),
+                    Label,
+                );
+                self.text(
+                    2,
+                    y + 2,
+                    w,
+                    &format!(
+                        "Check    {}",
+                        app.folder.command.as_deref().unwrap_or("No check selected")
+                    ),
+                    Label,
+                );
+                if let Some(setup) = &app.folder.setup {
+                    self.text(2, y + 3, w, &format!("Setup    {setup}"), Label);
+                }
+                if app.demo {
+                    self.text(
+                        2,
+                        y + 4,
+                        w,
+                        "Scripted edits in a temporary folder · real npm test",
+                        Violet,
+                    );
+                }
+            }
+            return;
         };
-        self.bold(5, top + 1, w - 14, step, Violet);
+        if y >= end {
+            return;
+        }
+        let passed = r.green && r.check_verdict() == VerdictId::Passed;
+        let color = if passed { Emerald } else { Amber };
+        self.bold(2, y, 9, "Check", Label);
+        let sentence = if passed {
+            format!("✓ {}", r.verdict_sentence)
+        } else {
+            r.verdict_sentence.clone()
+        };
+        for line in wrap_words(&sentence, w - 9) {
+            if y >= end {
+                return;
+            }
+            self.bold(11, y, w - 9, &line, color);
+            y += 1;
+        }
+        if y >= end {
+            return;
+        }
+        let cmd = r.check_command.as_deref().unwrap_or("No check");
+        let mut evidence = vec![];
+        if let Some(n) = r.tests_run {
+            evidence.push(format!("{n} tests"));
+        }
+        if let Some(n) = r.exit_code {
+            evidence.push(format!("exit {n}"));
+        }
+        if r.tries > 0 {
+            evidence.push(format!("try {} of {}", r.tries, r.max_tries));
+        }
+        let details = if evidence.is_empty() {
+            String::new()
+        } else {
+            format!(" · {}", evidence.join(" · "))
+        };
+        let width = (usize::from(w) - 9).saturating_sub(details.width());
         self.text(
-            self.w - 11,
-            top + 1,
-            8,
-            &format!("{}:{:02}", turn.elapsed / 60, turn.elapsed % 60),
+            11,
+            y,
+            w - 9,
+            &format!("{}{details}", clip(cmd, width)),
             Label,
         );
-        self.text(
-            5,
-            top + 3,
-            w - 6,
-            &format!("Check   {}", app.folder.command.as_deref().unwrap_or("off")),
-            Label,
-        );
-        for (i, line) in wrap_words(&self.theme.glyphs(&turn.activity), w - 6)
-            .iter()
-            .take(2)
-            .enumerate()
-        {
-            self.text(5, top + 4 + i as u16, w - 6, line, Muted);
-        }
-    }
-    fn outcome(&mut self, app: &App, r: &TrialReceipt, top: u16) {
-        let t = &app.turn;
-        let id = r.verdict_id;
-        let passed = green(r);
-        let role = if passed {
-            Emerald
-        } else if matches!(
-            r.check_verdict(),
-            VerdictId::CheckFailed | VerdictId::RunStopped | VerdictId::Refused
-        ) {
-            Rose
-        } else {
-            Amber
-        };
-        let mark = if passed { "✓" } else { "○" };
-        let mut title = if id == VerdictId::Applied {
-            "Applied"
-        } else {
-            "Review"
-        };
-        if passed && !t.applied() {
-            title = "Ready"
-        }
-        let w = self.w - 4;
-        let width = w - 8;
-        let compact = self.h < 21;
-        let max = self.h - top - 2;
-        let mut rows = Vec::new();
-        let mut add = |text: &str, color: Role| {
-            rows.extend(
-                wrap_words(&self.theme.glyphs(text), width)
-                    .into_iter()
-                    .map(|line| (line, color)),
-            );
-        };
-        add(&r.verdict_sentence, Text);
-        if let Some(setup) = r
-            .setup_command
-            .as_ref()
-            .filter(|_| t.pending() || t.applied())
-        {
-            add(&format!("After Accept run {setup}"), Amber);
-        }
-        if t.applied() && !passed {
-            add(&r.check_sentence(), Label);
-        }
-        if !compact {
-            add("", Label);
-        }
-        let (added, removed) = t.totals();
-        let count = r.operations.len();
-        let stats = format!(
-            "{count} {}  +{added} -{removed}",
-            if count == 1 { "file" } else { "files" }
-        );
-        let evidence = if let Some(n) = r.tests_run {
-            format!("{n} {}", if n == 1 { "test" } else { "tests" })
-        } else {
-            r.evidence_class.label().into()
-        };
-        let exit = r
-            .exit_code
-            .map_or(String::new(), |n| format!(" · exit {n}"));
-        if !r.check_output.is_empty()
-            && matches!(
-                r.check_verdict(),
-                VerdictId::CheckFailed | VerdictId::CheckNotRun
-            )
-        {
-            for line in r
-                .check_output
+        y += 1;
+        if r.verdict_id == VerdictId::CheckFailed && y < end {
+            for line in sanitize_plain(&r.check_output)
                 .lines()
-                .filter(|l| !l.trim().is_empty())
+                .filter(|s| !s.trim().is_empty())
                 .take(2)
             {
-                add(&clip(&self.theme.glyphs(line), width.into()), Rose);
+                if y >= end {
+                    break;
+                }
+                self.text(11, y, w - 9, line, Rose);
+                y += 1;
             }
         }
-        if compact {
-            add(&format!("{stats}  ·  {evidence}{exit}"), Label);
-        } else {
-            add(&format!("Changed   {stats}"), Label);
-            add(
-                &format!(
-                    "Check     {}  ·  {evidence}{exit}",
-                    r.check_command.as_deref().unwrap_or("off")
-                ),
-                Label,
-            );
-            if r.tries > 0 {
-                add(&format!("Tries     {} of {}", r.tries, r.max_tries), Label);
+        if let Some(setup) = &r.setup_command {
+            if y < end {
+                self.text(11, y, w - 9, &format!("After Accept: {setup}"), Label);
+                y += 1;
             }
         }
-        if r.ignored_omitted > 0 {
-            add(
-                &format!("Ignored entries omitted: {}", r.ignored_omitted),
-                Amber,
-            );
-        }
-        if t.pending() {
-            add("Accept writes the change to your folder.", Muted);
-        }
-        let keys = if t.applied() {
-            "[u] Undo    [Enter] Done"
-        } else if passed && t.pending() {
-            "[Enter] Accept   [e] Refine   [u] Discard"
-        } else if t.pending() {
-            "[a] Accept anyway   [e] Refine   [u] Discard"
-        } else {
-            "[Enter] New goal"
-        };
-        let h = max.min((rows.len().min(100) as u16 + if compact { 3 } else { 6 }).max(6));
-        self.panel(2, top, w, h, title);
-        let pad = u16::from(!compact && h > 8);
-        let available = (h - 3 - 2 * pad) as usize;
-        let scroll = app.scroll.min(rows.len().saturating_sub(available));
-        let y = top + 1 + pad;
-        self.bold(4, y, 1, mark, role);
-        for (i, (line, color)) in rows.iter().skip(scroll).take(available).enumerate() {
-            if matches!(color, Text) {
-                self.bold(6, y + i as u16, width, line, *color);
-            } else {
-                self.text(6, y + i as u16, width, line, *color);
-            }
-        }
-        if rows.len() > available {
-            self.text(self.w - 21, top, 17, " Up/Down scroll ", Muted);
-        }
-        self.bold(4, top + h - 2 - pad, w - 4, keys, Text);
-        if t.applied() {
-            for (i, file) in t
-                .files
-                .iter()
-                .take(self.h.saturating_sub(top + h + 3).into())
-                .enumerate()
-            {
+        if app.task.last_attempt.is_some() && app.preview.is_none() && y < end {
+            if let Some(s) = app.task.current() {
                 self.text(
-                    3,
-                    top + h + 1 + i as u16,
-                    w - 2,
-                    &format!("{}   {}", file.path, file.stats()),
+                    2,
+                    y,
+                    w,
+                    &format!(
+                        "Step {} still current · /use {} to return",
+                        s.ordinal, s.ordinal
+                    ),
                     Label,
                 );
             }
-        }
-    }
-    fn overlay(&mut self, app: &App, view: Overlay) {
-        let files = &app.turn.files;
-        let height = usize::from(self.h - 3);
-        if view == Overlay::Diff {
-            for (i, (sign, line)) in files[app.file]
-                .rows
-                .iter()
-                .skip(app.scroll)
-                .take(height)
-                .enumerate()
-            {
-                let y = 2 + i as u16;
-                let role = match sign {
-                    '+' => {
-                        self.background(0, y, self.w, 1, Add);
-                        Text
-                    }
-                    '-' => {
-                        self.background(0, y, self.w, 1, Remove);
-                        Rose
-                    }
-                    _ => Text,
-                };
-                self.text(1, y, self.w - 2, line, role);
-            }
             return;
         }
-        let lines: Vec<String> = if view == Overlay::Help {
-            COMMANDS
-                .iter()
-                .map(|(name, desc)| format!("{name:<9}{desc}"))
-                .chain(HELP.iter().map(|s| s.to_string()))
-                .collect()
+        if !compact {
+            y += 1;
+        }
+        if y >= end {
+            return;
+        }
+        let (a, d) = t.totals();
+        let (da, dd) = t
+            .delta
+            .iter()
+            .fold((0, 0), |(a, r), f| (a + f.added, r + f.removed));
+        let total = format!("{} files · +{a} -{d}", t.files.len());
+        let summary = if t.applied() {
+            format!("{total} written · 0 pending")
+        } else if r.verdict_id == VerdictId::NoChange {
+            "Back to folder · 0 pending files".into()
         } else {
-            files
-                .iter()
-                .map(|f| format!("{:<8} {}   {}", f.kind, f.path, f.stats()))
-                .collect()
+            format!("{total} · this step {} files · +{da} -{dd}", t.delta.len())
         };
-        let start = app.scroll.min(lines.len().saturating_sub(height));
-        for (i, line) in lines.iter().skip(start).take(height).enumerate() {
-            self.text(2, 2 + i as u16, self.w - 4, line, Text);
+        self.bold(2, y, 9, "Changed", Label);
+        self.bold(11, y, w - 9, &summary, Text);
+        y += 1 + u16::from(!compact);
+        let chain = app
+            .task
+            .chain(app.selected().map(|s| s.id.as_str()))
+            .unwrap_or_default();
+        let count = t.files.len();
+        let space = end.saturating_sub(y) as usize;
+        let limit = space.saturating_sub(usize::from(count > space)).min(8);
+        for file in t.files.iter().take(limit) {
+            let delta = t.delta.iter().find(|d| d.path == file.path);
+            let mark = match delta.map(|f| f.kind.as_str()) {
+                Some("create") => "+",
+                Some("delete") => "-",
+                Some(_) => "~",
+                None => " ",
+            };
+            let steps = chain
+                .iter()
+                .filter(|s| s.touched.iter().any(|p| p.path == file.path))
+                .map(|s| s.ordinal.to_string())
+                .collect::<Vec<_>>();
+            let noun = if steps.len() == 1 { "step" } else { "steps" };
+            let x = if compact { 3 } else { 11 };
+            let width = (self.w / 3).min(40);
+            self.text(x, y, 2, mark, Violet);
+            self.text(x + 2, y, width, &clip(&file.path, width.into()), Text);
+            self.text(x + width + 3, y, 11, &file.stats(), Label);
+            if !steps.is_empty() {
+                self.text(
+                    x + width + 14,
+                    y,
+                    w,
+                    &format!("{noun} {}", steps.join(" ")),
+                    Muted,
+                );
+            }
+            y += 1;
+        }
+        if count > limit && y < end {
+            self.text(11, y, w, &format!("{} more · /files", count - limit), Muted);
         }
     }
-}
-
-fn green(r: &TrialReceipt) -> bool {
-    r.green && !r.partial && r.check_verdict() == VerdictId::Passed && r.exit_code == Some(0)
-}
-fn label(id: VerdictId) -> &'static str {
-    use VerdictId::*;
-    match id {
-        Passed => "Check passed",
-        PassedProtected => "Protected edits",
-        NoTestsRan => "No tests ran",
-        NonTestCheck => "Non-test check",
-        NotChecked => "Not checked",
-        CheckFailed => "Check failed",
-        CheckNotRun => "Check not run",
-        Stale => "Stale",
-        NoChange => "No change",
-        RunStopped => "Run stopped",
-        Refused => "Refused",
-        Applied => "Applied",
+    fn prompt(&mut self, app: &App) -> u16 {
+        let t = &app.turn;
+        let mut text = t.goal.text.clone();
+        text.insert(t.goal.cursor, '█');
+        let lines = wrap(&text, self.w - 6);
+        let cursor = lines.iter().position(|s| s.contains('█')).unwrap_or(0);
+        let max = if self.h >= 24 { 4 } else { 2 };
+        let offset = cursor.saturating_sub(max - 1);
+        let visible = &lines[offset..lines.len().min(offset + max)];
+        let top = self.h - 3 - visible.len() as u16;
+        self.background(1, top - 1, self.w - 2, visible.len() as u16 + 2, Raised);
+        self.bold(2, top, 2, "›", Focus);
+        for (i, line) in visible.iter().enumerate() {
+            self.text(4, top + i as u16, self.w - 6, line, Text);
+        }
+        let note = if !t.notice.is_empty() {
+            t.notice.clone()
+        } else if app.permission.is_some() {
+            "Agent requests permission · Ctrl+P review".into()
+        } else if let Some(n) = app.preview {
+            format!("Preview step {n} · read only · Esc return · /use {n}")
+        } else if app.busy() {
+            "Sending restarts from the parent and may cost more.".into()
+        } else if t.goal.text.starts_with('/') {
+            "Tab complete · Enter command · Esc cancel".into()
+        } else if !t.goal.text.is_empty() && app.task.pointer.is_some() {
+            "Send or clear your draft first.".into()
+        } else if t.pending() {
+            let cmd = if t.result.as_ref().unwrap().green {
+                "/accept"
+            } else {
+                "/accept anyway"
+            };
+            format!("{cmd} writes {} files to {}.", t.files.len(), app.project)
+        } else if t.applied() {
+            "Type the next change · /undo restores the last write".into()
+        } else if t
+            .result
+            .as_ref()
+            .is_some_and(|r| r.verdict_id == VerdictId::Stale)
+        {
+            "Use /retry to run again from the current folder.".into()
+        } else {
+            "Enter an instruction · /help for commands".into()
+        };
+        self.text(
+            2,
+            top - 2,
+            self.w - 4,
+            &note,
+            if t.notice.is_empty() { Label } else { Amber },
+        );
+        if app.demo
+            && t.goal.text.is_empty()
+            && !app.busy()
+            && app.preview.is_none()
+            && (t.pending() || t.applied())
+        {
+            if let Some(goal) = app
+                .selected()
+                .and_then(|s| super::demo::GOALS.iter().position(|g| *g == s.ask))
+                .and_then(|n| super::demo::GOALS.get(n + 1))
+            {
+                self.text(2, self.h - 2, self.w - 4, &format!("Next: {goal}"), Label);
+            }
+        }
+        self.text(2, self.h - 1, self.w - 4, hints(app), Muted);
+        top - 2
+    }
+    fn overlay(&mut self, app: &App, view: Overlay) {
+        let w = self.w - 4;
+        let mut rows = vec![];
+        let mut title = format!("{view:?}");
+        match view {
+            Overlay::Diff => {
+                let files = app.files();
+                let scope = if app.latest {
+                    "This step"
+                } else {
+                    "Whole change"
+                };
+                title = format!(
+                    "Diff {}/{} · {scope}",
+                    (app.file + 1).min(files.len()),
+                    files.len()
+                );
+                if let Some(f) = files.get(app.file) {
+                    rows.push((' ', format!("{}  {}", f.path, f.stats())));
+                    rows.extend(f.rows.iter().cloned());
+                }
+            }
+            Overlay::Help => {
+                rows.extend(
+                    COMMANDS
+                        .iter()
+                        .map(|(n, desc)| (' ', format!("{n:<16}{desc}"))),
+                );
+                rows.extend(HELP.iter().map(|s| (' ', s.to_string())));
+            }
+            Overlay::History => {
+                rows.extend(
+                    app.task
+                        .steps
+                        .iter()
+                        .rev()
+                        .map(|s| (' ', format!("{}  {:?}  {}", s.ordinal, s.state, s.ask))),
+                );
+            }
+            Overlay::Output => {
+                if let Some(r) = &app.turn.result {
+                    rows.push((' ', r.verdict_sentence.clone()));
+                    if let Some(cmd) = &r.check_command {
+                        rows.push((' ', cmd.clone()));
+                    }
+                    if let Some(cmd) = &r.setup_command {
+                        rows.push((' ', format!("Setup: {cmd}")));
+                    }
+                    rows.extend(
+                        sanitize_plain(&r.check_output)
+                            .lines()
+                            .map(|s| (' ', s.into())),
+                    );
+                }
+            }
+            Overlay::Files => rows.extend(
+                app.files()
+                    .iter()
+                    .map(|f| (' ', format!("{:<8} {}   {}", f.kind, f.path, f.stats()))),
+            ),
+        }
+        if rows.is_empty() {
+            rows.push((' ', "Nothing to show.".into()));
+        }
+        let rows = rows
+            .into_iter()
+            .flat_map(|(sign, s)| wrap(&s, w).into_iter().map(move |l| (sign, l)))
+            .collect::<Vec<_>>();
+        self.bold(2, 0, w, &title, Violet);
+        let height = (self.h - 4) as usize;
+        let start = app.scroll.min(rows.len().saturating_sub(height));
+        for (i, (sign, line)) in rows.iter().skip(start).take(height).enumerate() {
+            let y = 2 + i as u16;
+            if *sign == '+' || *sign == '-' {
+                self.background(0, y, self.w, 1, if *sign == '+' { Add } else { Remove });
+            }
+            self.text(2, y, w, line, if *sign == '-' { Rose } else { Text });
+        }
+        self.text(2, self.h - 1, w, hints(app), Muted);
     }
 }
 pub(super) fn hints(app: &App) -> &'static str {
-    let t = &app.turn;
     match app.overlay {
-        Some(Overlay::Diff) => "[Tab] File  [j/k] Scroll  [f] Files  [Esc] Back",
-        Some(Overlay::Files) => "[j/k] Scroll  [d] Diff  [Esc] Back",
-        Some(Overlay::Help) => "[j/k] Scroll  [Esc] Back",
-        None if app.busy() => "[Esc] Cancel   [q] Quit",
-        None if !t.editing() && (t.pending() || t.applied()) => {
-            "[d] Diff [f] Files [c] Check [t] Shell [?] Help [q] Quit"
-        }
-        None if !t.editing() && !t.files.is_empty() => {
-            "[d] Diff  [f] Files  [t] Shell  [?] Help  [q] Quit"
-        }
-        None if !t.editing() => "[t] Shell  [?] Help  [q] Quit",
-        None if t.goal.text.starts_with('/') => "[Enter] Run  [Tab] Complete  [Esc] Close",
-        None if t.pending() => "[Enter] Refine  [Ctrl+J] New line  [Esc] Back",
-        None if t.goal.text.is_empty() => "[/] Commands   /help   [Ctrl+D] Quit",
-        None => "[Enter] Run  [Ctrl+J] New line  [Ctrl+C] Clear",
+        Some(Overlay::Diff) => "Left/Right file · Tab scope · Up/Down scroll · Esc back",
+        Some(_) => "Up/Down scroll · PgUp/PgDn page · Esc back",
+        None if app.busy() => "Enter stop & retry · Esc stop · Ctrl+J newline · /help",
+        None if app.preview.is_some() => "Up/Down steps · Tab diff · Esc return · /help",
+        None if app.turn.goal.text.is_empty() => "Enter send · Up steps · Tab diff · /back · /help",
+        None => "Enter send · Ctrl+J newline · Ctrl+U clear · /help",
     }
 }
-
-pub fn receipt_parts(item: &Receipt, wide: bool) -> (&'static str, String) {
-    let (mark, word) = if item.undone {
-        ("○", "undone".into())
-    } else if item.verdict == VerdictId::Passed {
-        ("✓", "passed".into())
-    } else {
-        ("○", label(item.verdict).to_lowercase())
-    };
-    let prefix = match &item.command {
-        Some(cmd) if wide && !item.undone => format!("{} ", clip(&sanitize_filename(cmd), 18)),
-        _ => String::new(),
-    };
-    let plural = if item.files == 1 { "" } else { "s" };
-    (
-        mark,
-        format!(
-            " · {} file{plural} +{} -{} · {prefix}{word}",
-            item.files, item.added, item.removed
-        ),
-    )
-}
-
 fn wrap_words(text: &str, width: u16) -> Vec<String> {
     let mut rows = vec![];
     let mut rest = text;
@@ -642,49 +654,30 @@ pub fn draw(frame: &mut Frame, app: &App, theme: &Theme) {
         c.text(0, 0, w, "Resize to at least 60 x 16.", Label);
         return;
     }
-    c.top(app);
-    let t = &app.turn;
+
     if let Some(view) = app.overlay {
         c.overlay(app, view);
-    } else if !app.busy() && t.editing() {
-        let end = c.prompt(&t.goal, t.pending());
-        let y = c.receipts(&app.receipts, end, 4);
-        if t.pending() {
-            c.bold(2, y, w - 4, "Refine the staged change", Violet);
-        }
-        c.draft(app, y + u16::from(t.pending()), end);
-        c.slash(&t.goal.text, end);
-    } else {
-        let mut lines = wrap(&t.prompt, w - 6);
-        lines.truncate(if h < 21 { 1 } else { 2 });
-        let y = c.receipts(
-            &app.receipts,
-            h - 2,
-            if app.busy() || h < 21 { 10 } else { 14 },
-        );
-        c.band(y, &lines, 0);
-        let top = y + lines.len() as u16 + 1;
-        if app.busy() {
-            c.running(app, top);
-        } else if let Some(r) = &t.result {
-            let role = if green(r) { Emerald } else { Amber };
-            let text = if t.applied() {
-                format!("Applied   ·   {}", label(r.check_verdict()))
-            } else {
-                label(r.verdict_id).into()
-            };
-            let end = c.bold(2, top, w - 4, &text, role);
-            if !r.operations.is_empty() {
-                c.text(
-                    end,
-                    top,
-                    w.saturating_sub(end + 2),
-                    &format!("   ·   diff {:.12}", r.diff_sha256),
-                    Muted,
-                );
-            }
-            c.outcome(app, r, top + if h < 21 { 1 } else { 2 });
-        }
+        return;
     }
-    c.footer(app);
+    c.top(app);
+    let y = c.ladder(app);
+    let end = if let Some((_, question)) = &app.confirm {
+        let rows = wrap_words(&theme.glyphs(question), w - 4);
+        let top = h.saturating_sub(rows.len() as u16 + 3).max(2);
+        c.background(1, top - 1, w - 2, h - top + 1, Raised);
+        for (i, row) in rows.iter().take((h - top - 2) as usize).enumerate() {
+            c.text(2, top + i as u16, w - 4, row, Text);
+        }
+        c.bold(
+            2,
+            h - 2,
+            w - 4,
+            "[y/N]  y confirm · Enter, n or Esc cancel",
+            Amber,
+        );
+        top - 1
+    } else {
+        c.prompt(app)
+    };
+    c.sheet(app, y, end);
 }

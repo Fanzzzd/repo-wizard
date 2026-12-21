@@ -1,24 +1,24 @@
- [*] shop-app · main   check npm test                     SAMPLE · sample-agent
+  shop-app · main · npm test             SAMPLE   step 3 of 3 · in your folder
 
-  › Give customers 10% off when their order is over $100.
+    1 ✓  Give customers 10% off when their order is over $100.           +6 -1
+    2 ✓  Now also cap discount at $50.                                  +12 -1
+ ▸  3 ✓  Actually keep the old behavior for gift cards.                 +18 -1
+  ══ in your folder · 4 files · 00:00 UTC · /undo ════════════════════════════
 
-  Applied   ·   Check passed   ·   diff b421c338181f
+  Check    ✓ Applied 4 files. Undo is available.
+           npm test · 9 tests · exit 0 · try 1 of 2
 
-  ╭─ Applied ────────────────────────────────────────────────────────────────╮
-  │                                                                          │
-  │ ✓ Applied 2 files. Undo is available.                                    │
-  │                                                                          │
-  │   Changed   2 files  +6 -1                                               │
-  │   Check     npm test  ·  5 tests · exit 0                                │
-  │   Tries     1 of 2                                                       │
-  │                                                                          │
-  │ [u] Undo    [Enter] Done                                                 │
-  │                                                                          │
-  ╰──────────────────────────────────────────────────────────────────────────╯
+  Changed  4 files · +34 -1 written · 0 pending
 
-   src/cart.js   +3 -1
-   src/discounts.js   +3
+           ~ src/cart.js                +7 -1      steps 1 3
+             src/discounts.js           +3         steps 1 2
+             test/cap.test.js           +11        step 2
+           + test/gift.test.js          +13        step 3
 
 
+  Type the next change · /undo restores the last write
 
-                       [d] Diff [f] Files [c] Check [t] Shell [?] Help [q] Quit
+  › █
+
+
+  Enter send · Up steps · Tab diff · /back · /help

@@ -21,3 +21,5 @@ mod trial_process;
 pub mod trial_sanitize;
 #[cfg(feature = "desktop")]
 pub mod watcher_service;
+
+pub mod trial_task;

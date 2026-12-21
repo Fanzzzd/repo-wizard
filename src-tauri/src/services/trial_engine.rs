@@ -128,7 +128,7 @@ pub struct TrialReceipt {
     pub applied: bool,
 }
 impl TrialReceipt {
-    fn set(&mut self, id: VerdictId, reason: &str) {
+    pub(super) fn set(&mut self, id: VerdictId, reason: &str) {
         self.verdict_id = id;
         self.reason = (!reason.is_empty()).then(|| sanitize_filename(reason));
         self.green = !self.partial && trial_check::is_green(self.check_verdict());
@@ -180,7 +180,7 @@ impl TrialReceipt {
 
 #[derive(Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
-enum Phase {
+pub(super) enum Phase {
     Running,
     Rechecking,
     Ready,
@@ -190,23 +190,23 @@ enum Phase {
     Undone,
 }
 #[derive(Serialize, Deserialize)]
-struct Bundle {
-    phase: Phase,
-    root: PathBuf,
-    base: Fingerprint,
-    ops: Vec<ChangeOp>,
-    receipt: TrialReceipt,
-    created_dirs: Vec<String>,
-    post: Option<Fingerprint>,
+pub(super) struct Bundle {
+    pub(super) phase: Phase,
+    pub(super) root: PathBuf,
+    pub(super) base: Fingerprint,
+    pub(super) ops: Vec<ChangeOp>,
+    pub(super) receipt: TrialReceipt,
+    pub(super) created_dirs: Vec<String>,
+    pub(super) post: Option<Fingerprint>,
 }
 
-fn read<T: DeserializeOwned>(path: &Path) -> Result<T> {
+pub(super) fn read<T: DeserializeOwned>(path: &Path) -> Result<T> {
     ensure!(path.symlink_metadata()?.is_file(), "Invalid trial state.");
     Ok(serde_json::from_reader(std::io::BufReader::new(
         fs::File::open(path)?,
     ))?)
 }
-fn save(path: &Path, data: &impl Serialize) -> Result<()> {
+pub(super) fn save(path: &Path, data: &impl Serialize) -> Result<()> {
     let parent = path.parent().context("Missing state directory")?;
     let mut tmp = tempfile::NamedTempFile::new_in(parent)?;
     {
@@ -220,7 +220,7 @@ fn save(path: &Path, data: &impl Serialize) -> Result<()> {
     fs::File::open(parent)?.sync_all()?;
     Ok(())
 }
-fn state_location() -> Result<PathBuf> {
+pub(super) fn state_location() -> Result<PathBuf> {
     let Some(dir) = std::env::var_os("RW_STATE_DIR") else {
         let home = std::env::var_os("HOME").context("Set RW_STATE_DIR to a private directory.")?;
         return Ok(PathBuf::from(home)
@@ -325,7 +325,7 @@ pub fn get_folder_trust(root: &Path) -> Result<bool> {
     trust(root, false)
 }
 
-fn bundle_path(dir: &Path, id: &str) -> Result<PathBuf> {
+pub(super) fn bundle_path(dir: &Path, id: &str) -> Result<PathBuf> {
     ensure!(
         !id.is_empty()
             && id.len() <= 128
@@ -337,7 +337,7 @@ fn bundle_path(dir: &Path, id: &str) -> Result<PathBuf> {
     Ok(dir.join(format!("trial-{id}.json")))
 }
 impl Bundle {
-    fn validate(&self) -> Result<()> {
+    pub(super) fn validate(&self) -> Result<()> {
         ensure!(
             self.receipt.base_fingerprint == self.base.digest
                 && self.receipt.diff_sha256 == diff::diff_hash(&self.ops)
@@ -347,10 +347,10 @@ impl Bundle {
         );
         Ok(())
     }
-    fn save(&self, dir: &Path) -> Result<()> {
+    pub(super) fn save(&self, dir: &Path) -> Result<()> {
         save(&bundle_path(dir, &self.receipt.run_id)?, self)
     }
-    fn load(dir: &Path, id: &str) -> Result<Self> {
+    pub(super) fn load(dir: &Path, id: &str) -> Result<Self> {
         let mut b: Self = read(&bundle_path(dir, id)?)?;
         if b.phase == Phase::Applied {
             b.receipt.applied = true;
@@ -360,7 +360,7 @@ impl Bundle {
         b.validate()?;
         Ok(b)
     }
-    fn stale(&mut self) -> Result<bool> {
+    pub(super) fn stale(&mut self) -> Result<bool> {
         let fp = diff::folder_fingerprint(&self.root)?;
         let expected = self.post.as_ref().unwrap_or(&self.base);
         if expected == &fp {
@@ -392,13 +392,13 @@ impl Bundle {
         self.ops = change.ops;
     }
 }
-struct Folder {
-    dir: PathBuf,
-    folder: PathBuf,
-    root: PathBuf,
+pub(super) struct Folder {
+    pub(super) dir: PathBuf,
+    pub(super) folder: PathBuf,
+    pub(super) root: PathBuf,
 }
 impl Folder {
-    fn open(lock: &TrialLock) -> Result<Self> {
+    pub(super) fn open(lock: &TrialLock) -> Result<Self> {
         let root = lock.root.clone();
         let dir = match &lock.temporary_state {
             Some(temp) => private_dir(temp.path())?,
@@ -557,6 +557,7 @@ fn refresh(f: &Folder, id: &str) -> Result<Bundle> {
             VerdictId::RunStopped | VerdictId::Stale
         )
         && b.stale()?
+        && !id.starts_with("task-")
     {
         b.save(&f.dir)?;
     }
@@ -609,6 +610,10 @@ pub fn discard_trial(lock: &TrialLock, id: &str) -> Result<()> {
     dismiss(lock, id, Phase::Ready)
 }
 fn dismiss(lock: &TrialLock, id: &str, phase: Phase) -> Result<()> {
+    ensure!(
+        !id.starts_with("task-"),
+        "Use task history to clear this step."
+    );
     let f = Folder::open(lock)?;
     let b = Bundle::load(&f.dir, id)?;
     ensure!(
@@ -690,7 +695,7 @@ pub fn pinned_check(req: &TrialRequest) -> DetectedCheck {
     }
 }
 
-type Emit = Arc<dyn Fn(TrialEvent) + Send + Sync>;
+pub(super) type Emit = Arc<dyn Fn(TrialEvent) + Send + Sync>;
 pub async fn run_trial(
     req: TrialRequest,
     surface: &str,
@@ -748,9 +753,10 @@ pub async fn run_locked(
     );
     let mut seed = Vec::new();
     if let Some(id) = prior {
-        let previous = refresh(&f, id)?;
+        let previous = Bundle::load(&f.dir, id)?;
         ensure!(
-            previous.phase == Phase::Ready
+            previous.root == f.root
+                && previous.phase == Phase::Ready
                 && previous.receipt.can_accept()
                 && previous.base == base,
             "Cannot refine an applied or stale change."
@@ -896,6 +902,7 @@ async fn attempts(
 ) -> Result<(VerdictId, String)> {
     use VerdictId::*;
     let copies = private_dir(&f.copies())?;
+    let parent_hash = (!seed.is_empty()).then(|| diff::diff_hash(&seed));
     let mut prompt = req.prompt.clone();
     for turn in 1..=req.max_tries {
         if b.stale()? {
@@ -960,6 +967,9 @@ async fn attempts(
         let r = &mut b.receipt;
         if let Some(reason) = &r.refused_reason {
             return Ok((Refused, reason.clone()));
+        }
+        if parent_hash.as_ref() == Some(&r.diff_sha256) {
+            return Ok((NoChange, "Unchanged from the previous step.".into()));
         }
         if b.ops.is_empty() {
             return Ok((NoChange, String::new()));
@@ -1197,6 +1207,10 @@ pub fn accept_locked(
     subset_paths: Option<Vec<String>>,
 ) -> Result<TrialReceipt> {
     let f = Folder::open(lock)?;
+    ensure!(
+        !id.starts_with("task-"),
+        "Accept this step through its task."
+    );
     let mut b = refresh(&f, id)?;
     if b.receipt.verdict_id == VerdictId::Stale {
         return Ok(b.receipt);

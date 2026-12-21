@@ -1,5 +1,5 @@
-use super::diff::FileStat;
 use crossterm::event::{KeyCode as Key, KeyEvent, KeyModifiers};
+use repo_wizard::services::trial_task::{FileStat, Step, StepState, Task};
 use repo_wizard::services::{
     trial_check::VerdictId, trial_engine::TrialReceipt, trial_sanitize::sanitize_plain,
 };
@@ -11,16 +11,22 @@ pub enum Overlay {
     Diff,
     Files,
     Help,
+    History,
+    Output,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Effect {
     Run,
-    Refine,
-    Accept,
-    Discard,
+    Amend,
+    Retry,
+    Accept(bool),
+    Use(u64),
+    Back,
+    Redo,
+    Preview(i8),
     Undo,
-    Finish,
+
     Check,
     Shell,
     Cancel,
@@ -32,12 +38,13 @@ pub enum Effect {
     Refresh,
 }
 
-pub const TRUST: &str = "Trial copy is not a sandbox. Agent and check run with your OS permissions and can affect things outside this folder. Trust this folder?";
+pub const TRUST: &str = "Trial copy is not a sandbox. Agent, setup and check run with your OS permissions and can affect things outside this folder. Trust this folder?";
 
 #[derive(Default)]
 pub struct Goal {
     pub text: String,
     pub cursor: usize,
+    pub pasted: bool,
 }
 impl Goal {
     pub fn insert(&mut self, text: &str) {
@@ -73,6 +80,29 @@ impl Goal {
                     self.text.drain(self.cursor..self.cursor + g.len());
                 }
             }
+            (Key::Up | Key::Down, _) => {
+                let column = before[start..].graphemes(true).count();
+                let (offset, line) = if key == Key::Up {
+                    if start == 0 {
+                        return;
+                    }
+                    let prev = &before[..start - 1];
+                    let pos = prev.rfind('\n').map_or(0, |i| i + 1);
+                    (pos, &prev[pos..])
+                } else {
+                    let Some(next) = self.text[self.cursor..].find('\n') else {
+                        return;
+                    };
+                    let pos = self.cursor + next + 1;
+                    (pos, self.text[pos..].split('\n').next().unwrap())
+                };
+                self.cursor = offset
+                    + line
+                        .graphemes(true)
+                        .take(column)
+                        .map(str::len)
+                        .sum::<usize>();
+            }
             (Key::Home, _) => self.cursor = start,
             (Key::End, _) => {
                 self.cursor += self.text[self.cursor..].split('\n').next().unwrap().len()
@@ -106,59 +136,34 @@ pub struct Folder {
     pub trusted: bool,
 }
 
-pub struct Receipt {
-    pub title: String,
-    pub files: usize,
-    pub added: usize,
-    pub removed: usize,
-    pub command: Option<String>,
-    pub verdict: VerdictId,
-    pub undone: bool,
-}
-
 #[derive(Default)]
 pub struct Turn {
-    pub title: String,
     pub prompt: String,
     pub goal: Goal,
-    pub composing: bool,
     pub result: Option<TrialReceipt>,
     pub files: Vec<FileStat>,
-    pub done: bool,
+    pub delta: Vec<FileStat>,
     pub run_id: Option<String>,
     pub cancelling: bool,
     pub elapsed: u64,
     pub step: String,
-    pub activity: String,
     pub notice: String,
+    pub checking: bool,
+    pub amending: bool,
 }
-
 impl Turn {
     pub fn totals(&self) -> (usize, usize) {
         self.files
             .iter()
             .fold((0, 0), |(a, r), f| (a + f.added, r + f.removed))
     }
-    pub fn reviewing(&self) -> bool {
-        self.result.is_some() && !self.done
-    }
-    pub fn editing(&self) -> bool {
-        !self.reviewing() || self.composing
-    }
     pub fn pending(&self) -> bool {
-        self.reviewing() && self.result.as_ref().is_some_and(TrialReceipt::can_accept)
+        self.result.as_ref().is_some_and(TrialReceipt::can_accept)
     }
     pub fn applied(&self) -> bool {
         self.result
             .as_ref()
             .is_some_and(|r| r.verdict_id == VerdictId::Applied)
-    }
-    pub fn name(&self) -> &str {
-        if !self.title.is_empty() {
-            &self.title
-        } else {
-            self.prompt.lines().next().unwrap_or("Trial")
-        }
     }
 }
 pub struct App {
@@ -167,178 +172,234 @@ pub struct App {
     pub demo: bool,
     pub folder: Folder,
     pub turn: Turn,
-    pub receipts: Vec<Receipt>,
+    pub task: Task,
+    pub preview: Option<u64>,
     pub overlay: Option<Overlay>,
     pub scroll: usize,
     pub file: usize,
+    pub latest: bool,
     pub confirm: Option<(Effect, String)>,
     pub after_trust: Option<Effect>,
-    pub permission: Option<String>,
+    pub permission: Option<(String, String)>,
     pub quit_armed: bool,
     pub quitting: bool,
 }
-
 pub const COMMANDS: &[(&str, &str)] = &[
-    ("/diff", "Show the last change"),
+    ("/diff", "Whole change"),
+    ("/diff step", "This step (also /latest)"),
     ("/files", "List changed files"),
-    ("/check", "Run the check in a fresh copy"),
-    ("/undo", "Restore files from the last Accept"),
-    ("/clear", "Clear this session"),
-    ("/shell", "Open your shell in this folder"),
+    ("/accept", "Write current change after confirmation"),
+    ("/accept anyway", "Confirm without a passing check"),
+    ("/history", "Show all steps, including branches"),
+    ("/use ", "Continue from step number N"),
+    ("/back", "Move back one pending step"),
+    ("/redo", "Restore the last step set aside"),
+    ("/retry", "Retry this instruction, replay if stale"),
+    ("/output", "Show check output"),
+    ("/check", "Recheck in a fresh copy"),
+    ("/undo", "Undo last write (also /undo-write)"),
+    ("/clear", "Discard pending proposals and branches"),
+    ("/shell", "Shell in your folder"),
     ("/help", "List commands and keys"),
-    ("/quit", "Quit"),
+    ("/quit", "Quit (also /exit)"),
+    ("/latest", "This step"),
+    ("/undo-write", "Undo last write"),
+    ("/exit", "Quit"),
 ];
-pub fn commands(prefix: &str) -> impl Iterator<Item = (&'static str, &'static str)> + '_ {
-    COMMANDS
-        .iter()
-        .copied()
-        .filter(move |(name, _)| prefix.starts_with('/') && name.starts_with(prefix))
-}
-
+pub const HELP: &[&str] = &[
+    "Enter sends text. Ctrl+J or Shift+Enter adds a line.",
+    "Up/Down preview steps. Esc returns or stops a run.",
+    "Tab completes commands or opens the diff.",
+    "Left/Right change file. Tab switches scope.",
+    "Ctrl+C stops or clears. Ctrl+D quits. // sends a slash.",
+    "Ctrl+P reviews a pending agent permission request.",
+    "Sending while working restarts and may cost more.",
+    "A passing check does not prove the change is right.",
+];
 impl App {
     pub fn busy(&self) -> bool {
         self.turn.run_id.is_some()
     }
-    pub fn open(&mut self, overlay: Overlay) {
+    pub fn selected(&self) -> Option<&Step> {
+        if let Some(n) = self.preview {
+            return self.task.steps.iter().find(|s| s.ordinal == n);
+        }
+        self.task.current().or_else(|| {
+            self.task
+                .step(self.task.folder_line.context_head.as_deref()?)
+                .ok()
+        })
+    }
+    pub fn files(&self) -> &[FileStat] {
+        if self.latest {
+            &self.turn.delta
+        } else {
+            &self.turn.files
+        }
+    }
+    pub fn open(&mut self, view: Overlay) {
+        self.overlay = Some(view);
         self.scroll = 0;
         self.file = 0;
-        self.overlay = Some(overlay);
+        self.latest = false;
     }
     pub fn paste(&mut self, text: &str) {
         self.quit_armed = false;
-        if !self.busy()
-            && self.overlay.is_none()
-            && self.confirm.is_none()
-            && (self.turn.editing() || !self.turn.applied() || text.starts_with('/'))
-        {
-            self.turn.composing = self.turn.reviewing();
+        if self.overlay.is_none() && self.confirm.is_none() {
             self.turn.goal.insert(text);
+            self.turn.goal.pasted = true;
         }
     }
-    fn ask(&mut self, effect: Effect, question: &str) -> Option<Effect> {
-        self.confirm = Some((effect, question.into()));
-        None
-    }
-    fn overlay_key(&mut self, overlay: Overlay, key: Key) -> Option<Effect> {
-        let count = self.turn.files.len();
-        let len = match overlay {
-            Overlay::Diff => self.turn.files[self.file].rows.len(),
-            Overlay::Files => count + 1,
-            Overlay::Help => HELP.len() + COMMANDS.len(),
-        };
+    fn overlay_key(&mut self, view: Overlay, key: Key) {
+        let count = self.files().len();
         match key {
-            Key::Esc | Key::Char('q') => {
+            Key::Esc => {
                 self.overlay = None;
                 self.scroll = 0;
-                return Some(Effect::Refresh);
             }
-            Key::Char('j') | Key::Down => {
-                self.scroll = (self.scroll + 1).min(len.saturating_sub(1))
+            Key::Down | Key::PageDown => {
+                self.scroll = self
+                    .scroll
+                    .saturating_add(if key == Key::Down { 1 } else { 10 })
             }
-            Key::Char('k') | Key::Up => self.scroll = self.scroll.saturating_sub(1),
-            Key::Tab | Key::BackTab if overlay == Overlay::Diff => {
-                self.file = (self.file + if key == Key::BackTab { count - 1 } else { 1 }) % count;
+            Key::Up | Key::PageUp => {
+                self.scroll = self
+                    .scroll
+                    .saturating_sub(if key == Key::Up { 1 } else { 10 })
+            }
+            Key::Home => self.scroll = 0,
+            Key::Tab | Key::Char('s') if view == Overlay::Diff => {
+                self.latest = !self.latest;
+                self.scroll = 0;
+                self.file = 0;
+            }
+            Key::Left | Key::Right if view == Overlay::Diff && count > 0 => {
+                self.file = (self.file + if key == Key::Left { count - 1 } else { 1 }) % count;
                 self.scroll = 0;
             }
-            Key::Char('f') if count > 0 => self.open(Overlay::Files),
-            Key::Char('d') if count > 0 => self.open(Overlay::Diff),
-            Key::Char('?') => self.open(Overlay::Help),
             _ => (),
         }
-        None
     }
     fn command(&mut self) -> Option<Effect> {
         use Effect::*;
-        let name = self.turn.goal.text.trim();
-        if !COMMANDS.iter().any(|(cmd, _)| *cmd == name) {
+        let name = self.turn.goal.text.clone();
+        if self.turn.goal.pasted || name.contains('\n') {
+            self.turn.notice = "Pasted or multiline commands cannot run. Ctrl+U clears.".into();
+            return None;
+        }
+        let target = name
+            .strip_prefix("/use ")
+            .and_then(|n| n.parse::<u64>().ok());
+        if target.is_none() && (!COMMANDS.iter().any(|(cmd, _)| *cmd == name) || name == "/use ") {
             self.turn.notice = format!("Unknown command {name}. Type /help.");
             return None;
         }
-        let name = name.to_owned();
         self.turn.goal = Goal::default();
-        self.turn.composing = false;
         match name.as_str() {
-            "/diff" | "/files" if self.turn.files.is_empty() => {
-                self.turn.notice = "No change to show yet.".into()
-            }
-            "/diff" => self.open(Overlay::Diff),
-            "/files" => self.open(Overlay::Files),
-            "/check" => return Some(Check),
-            "/undo" if self.turn.applied() => return Some(Undo),
-            "/undo" => self.turn.notice = "Nothing to undo.".into(),
-            "/clear" if self.turn.pending() => {
-                return self.ask(Clear, "Discard this change and clear the session?")
-            }
-            "/clear" => return Some(Clear),
-            "/shell" => return Some(Shell),
-            "/help" => self.open(Overlay::Help),
-            "/quit" => return Some(Quit),
-            _ => unreachable!(),
-        }
-        None
-    }
-    fn prompt(&mut self, event: KeyEvent) -> Option<Effect> {
-        use Key::{Enter, Esc, Tab};
-        let goal = &mut self.turn.goal;
-        match event.code {
-            Enter
-                if event.modifiers.intersects(
-                    KeyModifiers::SHIFT | KeyModifiers::CONTROL | KeyModifiers::ALT,
-                ) =>
-            {
-                goal.insert("\n")
-            }
-            Enter if goal.text.starts_with('/') => return self.command(),
-            Enter if goal.text[..goal.cursor].ends_with('\\') => {
-                goal.text.replace_range(goal.cursor - 1..goal.cursor, "\n")
-            }
-            Enter if !goal.text.trim().is_empty() => {
-                return Some(if self.turn.pending() {
-                    Effect::Refine
+            "/diff" | "/diff step" | "/latest" | "/files" => {
+                self.open(if name == "/files" {
+                    Overlay::Files
                 } else {
-                    Effect::Run
-                })
+                    Overlay::Diff
+                });
+                self.latest = matches!(name.as_str(), "/diff step" | "/latest");
             }
-            Tab => {
-                let completion = commands(&goal.text).next();
-                if let Some((name, _)) = completion {
-                    goal.text = name.into();
-                    goal.cursor = name.len();
+            "/history" => self.open(Overlay::History),
+            "/output" => self.open(Overlay::Output),
+            "/help" => self.open(Overlay::Help),
+            "/quit" | "/exit" => return Some(Quit),
+            _ if self.busy() => self.turn.notice = "Esc stops the current run.".into(),
+            _ if target.is_some() => return target.map(Use),
+            _ if self.preview.is_some() => {
+                self.turn.notice = "Read-only preview. Esc returns. /use N continues.".into()
+            }
+            "/check" => return Some(Check),
+            "/retry" => return Some(Retry),
+            "/shell" => return Some(Shell),
+            "/back" => return Some(Back),
+            "/redo" => return Some(Redo),
+            "/accept" | "/accept anyway" => {
+                let Some(r) = self.turn.result.as_ref().filter(|r| {
+                    r.can_accept()
+                        && self.task.pointer.is_some()
+                        && self.task.last_attempt.is_none()
+                }) else {
+                    self.turn.notice = "No current proposal to accept.".into();
+                    return None;
+                };
+                let anyway = name == "/accept anyway";
+                if !r.green && !anyway {
+                    self.turn.notice = "No passing check. Use /accept anyway to confirm.".into();
+                    return None;
+                }
+                let risk = if r.green { "Accept" } else { "Accept anyway" };
+                self.confirm = Some((
+                    Accept(anyway),
+                    format!(
+                        "{risk} step {} · {} files · {} · {:.12}?",
+                        self.task.current()?.ordinal,
+                        r.operations.len(),
+                        self.folder.root.display(),
+                        r.diff_sha256
+                    ),
+                ));
+            }
+            "/undo" | "/undo-write" => {
+                if self.task.pointer.is_some() {
+                    self.turn.notice = "Use /back to return to the folder first.".into();
+                } else if let Some(w) = self.task.last_write() {
+                    self.confirm = Some((
+                        Undo,
+                        format!(
+                            "Undo last write · {} files · {}?",
+                            w.paths.len(),
+                            self.folder.root.display()
+                        ),
+                    ));
+                } else {
+                    self.turn.notice = "No write to undo.".into();
                 }
             }
-            Esc if self.turn.composing || goal.text.starts_with('/') => {
-                *goal = Goal::default();
-                self.turn.composing = false;
-                if self.turn.reviewing() {
-                    return Some(Effect::Refresh);
-                }
+            "/clear" => {
+                self.confirm = Some((
+                    Clear,
+                    "Delete pending steps and branches? Undo backups stay.".into(),
+                ))
             }
-            key => goal.edit(key, event.modifiers.contains(KeyModifiers::CONTROL)),
+            _ => (),
         }
         None
     }
     pub fn key(&mut self, event: KeyEvent) -> Option<Effect> {
         use Effect::*;
-        use Key::{Char, Enter, Esc};
+        use Key::{Char, Enter, Esc, Tab};
         let key = event.code;
         let ctrl = event.modifiers.contains(KeyModifiers::CONTROL);
         let interrupt = ctrl && key == Char('c');
-        if ctrl && key == Char('d') || interrupt && self.quit_armed {
+        if ctrl && key == Char('d') {
             return Some(Quit);
         }
-        self.quit_armed = interrupt;
-        if interrupt || (key == Esc && self.busy()) {
-            self.confirm = None;
+        if interrupt {
             if self.busy() {
+                self.quit_armed = false;
                 return Some(Cancel);
             }
+            if self.quit_armed {
+                return Some(Quit);
+            }
+            self.quit_armed = true;
+            self.confirm = None;
+            self.overlay = None;
             self.turn.goal = Goal::default();
-            self.turn.composing = false;
             self.turn.notice = "Press Ctrl+C again to quit.".into();
             return None;
         }
-        if let Some((effect, _)) = &self.confirm {
-            let yes = matches!(key, Char('y' | 'Y')) || (key == Enter && *effect != Allow);
+        self.quit_armed = false;
+        if self.confirm.is_some() {
+            if event.kind != crossterm::event::KeyEventKind::Press {
+                return None;
+            }
+            let yes = key == Char('y') && event.modifiers.is_empty();
             if !yes && !matches!(key, Char('n' | 'N') | Esc | Enter) {
                 return None;
             }
@@ -346,83 +407,65 @@ impl App {
             if yes {
                 return Some(effect);
             }
-            if effect == Allow {
-                return Some(Deny);
-            }
             self.after_trust = None;
+            return (effect == Allow).then_some(Deny);
+        }
+        if let Some(view) = self.overlay {
+            self.overlay_key(view, key);
             return None;
         }
-        if self.busy() {
-            return (key == Char('q')).then_some(Quit);
-        }
         self.turn.notice.clear();
-        if let Some(view) = self.overlay {
-            if key != Enter || view == Overlay::Help || !self.turn.reviewing() {
-                return self.overlay_key(view, key);
-            }
-            self.overlay = None;
-            self.scroll = 0;
-        }
-        if self.turn.editing() {
-            return self.prompt(event);
-        }
-        let pending = self.turn.pending();
-        let applied = self.turn.applied();
+        let busy = self.busy();
+        let goal = &mut self.turn.goal;
         match key {
-            Char('q') => Some(Quit),
-            Char('?') => {
-                self.open(Overlay::Help);
-                None
+            Char('p') if ctrl => {
+                if let Some((_, title)) = &self.permission {
+                    self.confirm = Some((Allow, format!("Allow agent action once? {title}")));
+                }
             }
-            Char('f' | 'd') if !self.turn.files.is_empty() => {
-                self.open(if key == Char('d') {
-                    Overlay::Diff
-                } else {
-                    Overlay::Files
-                });
-                None
+            Char('u') if ctrl => *goal = Goal::default(),
+            Esc if self.preview.is_some() => return Some(Preview(0)),
+            Esc if busy => return Some(Cancel),
+            Esc if goal.text.starts_with('/') => *goal = Goal::default(),
+            Enter
+                if event.modifiers.intersects(
+                    KeyModifiers::SHIFT | KeyModifiers::CONTROL | KeyModifiers::ALT,
+                ) =>
+            {
+                goal.insert("\n")
             }
-            Char('t') => Some(Shell),
-            Char('c') if applied || pending => Some(Check),
-            Char('u') if applied => Some(Undo),
-            Enter if applied => Some(Finish),
-            Enter if pending && self.turn.result.as_ref()?.green => Some(Accept),
-            Char('a') if pending && !self.turn.result.as_ref()?.green => {
-                self.ask(Accept, "Accept without a passing check?")
+            Enter if goal.text.starts_with('/') && !goal.text.starts_with("//") => {
+                return self.command()
             }
-            Char('u') if pending => self.ask(Discard, "Discard this change?"),
-            Enter if !pending => Some(Discard),
-            Char('e') if !applied => {
-                self.turn.composing = true;
-                None
+            Enter if goal.text.trim().is_empty() => (),
+            Enter if self.preview.is_some() => {
+                self.turn.notice = "Read-only preview. Esc returns to your step.".into()
             }
-            Key::Down => {
-                self.scroll = self.scroll.saturating_add(1);
-                None
+            Enter => return Some(if busy { Amend } else { Run }),
+            Key::Up | Key::Down if goal.text.is_empty() && !busy => {
+                return Some(Preview(if key == Key::Up { -1 } else { 1 }))
             }
-            Key::Up => {
-                self.scroll = self.scroll.saturating_sub(1);
-                None
+            Tab if goal.text.starts_with('/') => {
+                if let Some((name, _)) = COMMANDS
+                    .iter()
+                    .find(|(name, _)| name.starts_with(&goal.text))
+                {
+                    goal.text = (*name).into();
+                    goal.cursor = name.len();
+                }
             }
-            Char(c) if !ctrl && (!applied || c == '/') => {
-                self.turn.composing = true;
-                self.prompt(event)
-            }
-            _ => None,
+            Tab => self.open(Overlay::Diff),
+            _ => goal.edit(key, ctrl),
         }
+        if self.turn.goal.text.is_empty() {
+            self.turn.goal.pasted = false;
+        }
+        None
+    }
+    pub fn published(&self) -> impl DoubleEndedIterator<Item = &Step> {
+        self.task
+            .steps
+            .iter()
+            .filter(|s| s.state == StepState::Published)
     }
 }
-
-pub const HELP: &[&str] = &[
-    "Prompt   Enter Run   Ctrl+J or Shift+Enter New line",
-    "         Ctrl+C Clear, twice to quit   Ctrl+D Quit",
-    "         Left/Right  Home/End  Ctrl+U Clear  Ctrl+W Word",
-    "Run      Esc or Ctrl+C Cancel",
-    "Result   Enter Accept when passed   a Accept anyway",
-    "         e Refine   u Discard   d Diff   f Files",
-    "         t Shell   c Check again   ? Help   q Quit",
-    "Applied  u Undo   Enter Done",
-    "Diff     Tab/Shift+Tab Change file",
-    "Views    j/k Scroll   Esc or q Back",
-    "A passing check does not prove the change is right.",
-];

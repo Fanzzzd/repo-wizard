@@ -1,14 +1,12 @@
- [*] Repo Wizard   shop-app · main   check npm test                           SAMPLE · sample-agent
+  shop-app · main · npm test                                              SAMPLE · sample-agent
 
-  sample-agent edits a private copy. Accept writes the change.
-  Check   npm test
+  ══ in your folder · 0 files pending ════════════════════════════════════════════════════════════
 
+  Describe the change
+  Agent    sample-agent
+  Check    npm test
 
-
-
-
-
-
+  Scripted edits in a temporary folder · real npm test
 
 
 
@@ -22,7 +20,9 @@
 
 
 
+  Enter an instruction · /help for commands
 
   › Give customers 10% off when their order is over $100.█
 
- Scripted agent. Real check.                         [Enter] Run  [Ctrl+J] New line  [Ctrl+C] Clear
+
+  Enter send · Ctrl+J newline · Ctrl+U clear · /help
