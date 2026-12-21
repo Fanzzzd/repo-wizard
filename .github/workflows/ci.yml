@@ -146,6 +146,10 @@ jobs:
             test -f "$asset"
             LC_ALL=C grep -aFq "$(basename "$asset")" src-tauri/target/release/repo-wizard
           done
+          if LC_ALL=C grep -aFq 'localhost:1420' src-tauri/target/release/repo-wizard; then
+            echo "Release binary contains the development server URL" >&2
+            exit 1
+          fi
 
       - name: Confirm a clean tree
         run: test -z "$(git status --short)"

@@ -4,8 +4,6 @@
   "version": "1.7.0",
   "identifier": "io.github.repo-wizard",
   "build": {
-    "beforeDevCommand": "pnpm run web:dev",
-    "devUrl": "http://localhost:1420",
     "beforeBuildCommand": "pnpm run web:build",
     "frontendDist": "../dist"
   },
