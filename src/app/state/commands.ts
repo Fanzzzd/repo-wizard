@@ -665,13 +665,15 @@ export const DeleteTask = Command.make(
     args: {
       rootPath: str,
       id: str,
-      generation: S.Number,
+      generation: S.NullOr(S.Number),
       removeWorktree: S.Boolean,
       force: S.Boolean,
     },
   },
   ({ rootPath, id, generation, removeWorktree, force }) =>
     task('delete-task', async () => {
+      if (!api.hasTauriIpc())
+        return M.TaskDeleted({ id, removeWorktree, force });
       await api.taskDelete({
         rootPath,
         taskId: id,

@@ -917,7 +917,7 @@ export function updateThreads(t: Transition, msg: AppMessage) {
           forceRequired: false,
           worktreeError: '',
         });
-      if (!sample && s.task && folderAvailable(m, s)) {
+      if (!sample && (s.task || !folderAvailable(m, s))) {
         if (
           msg.force &&
           !(
@@ -930,9 +930,9 @@ export function updateThreads(t: Transition, msg: AppMessage) {
         patch({ worktreeBusy: true, threadTarget: s.id });
         issue(
           cmd.DeleteTask.make({
-            rootPath: s.worktreePath,
+            rootPath: s.task?.root ?? s.worktreePath,
             id: s.id,
-            generation: s.task.generation,
+            generation: s.task?.generation ?? null,
             removeWorktree: !!msg.removeWorktree,
             force: !!msg.force,
           })

@@ -235,6 +235,16 @@ impl Task {
         self.generation += 1;
         save(&path(f, &self.id)?, self)
     }
+    fn ensure_idle(&self, expected_generation: Option<u64>) -> Result<()> {
+        ensure!(
+            !self.closed
+                && self.active.is_none()
+                && self.transaction.is_none()
+                && expected_generation.is_none_or(|g| self.generation == g),
+            "Task changed. Refresh before continuing."
+        );
+        Ok(())
+    }
     pub fn step(&self, id: &str) -> Result<&Step> {
         self.steps
             .iter()
@@ -294,10 +304,7 @@ impl Task {
 }
 fn idle(f: &Folder, id: &str, generation: u64) -> Result<Task> {
     let t = load(f, id)?;
-    ensure!(
-        !t.closed && t.generation == generation && t.active.is_none() && t.transaction.is_none(),
-        "Task changed. Refresh before continuing."
-    );
+    t.ensure_idle(Some(generation))?;
     Ok(t)
 }
 fn empty_step(b: &Bundle) -> bool {
@@ -757,14 +764,35 @@ pub struct OutcomeView {
     pub files: Vec<StepFile>,
 }
 pub fn task_clear_pending(lock: &TrialLock, id: &str, generation: u64) -> Result<Task> {
-    clear(lock, id, generation, false)
+    let f = Folder::open(lock)?;
+    clear(&f, idle(&f, id, generation)?, false)
 }
 pub fn task_delete(lock: &TrialLock, id: &str, generation: u64) -> Result<()> {
-    clear(lock, id, generation, true).map(drop)
+    task_delete_maybe_missing(lock, id, Some(generation))
 }
-fn clear(lock: &TrialLock, id: &str, generation: u64, delete: bool) -> Result<Task> {
+pub fn task_delete_maybe_missing(
+    lock: &TrialLock,
+    id: &str,
+    expected_generation: Option<u64>,
+) -> Result<()> {
     let f = Folder::open(lock)?;
-    let mut t = idle(&f, id, generation)?;
+    if !path(&f, id)?.try_exists()? {
+        return unselect(&f, id);
+    }
+    let mut t = load(&f, id)?;
+    // A live run holds this same lock. Any run still on disk was interrupted.
+    reconcile(&f, &mut t)?;
+    t.ensure_idle(expected_generation)?;
+    clear(&f, t, true).map(drop)
+}
+fn unselect(f: &Folder, id: &str) -> Result<()> {
+    let active = f.folder.join("active_task.json");
+    if active.try_exists()? && read::<String>(&active)? == id {
+        fs::remove_file(active)?;
+    }
+    Ok(())
+}
+fn clear(f: &Folder, mut t: Task, delete: bool) -> Result<Task> {
     let mut remove = vec![];
     let mut keep = std::collections::BTreeSet::new();
     if !delete {
@@ -787,15 +815,12 @@ fn clear(lock: &TrialLock, id: &str, generation: u64, delete: bool) -> Result<Ta
     t.redo.clear();
     t.last_attempt = None;
     if delete {
-        let active = f.folder.join("active_task.json");
-        if active.try_exists()? && read::<String>(&active)? == id {
-            fs::remove_file(active)?;
-        }
-        fs::remove_file(path(&f, id)?)?;
+        unselect(f, &t.id)?;
+        fs::remove_file(path(f, &t.id)?)?;
     } else {
-        t.commit(&f)?;
+        t.commit(f)?;
     }
-    let undo = applied(&f)?;
+    let undo = applied(f)?;
     let last = f.folder.join("last.json");
     for id in remove {
         let p = engine::bundle_path(&f.dir, &id)?;

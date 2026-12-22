@@ -1913,7 +1913,7 @@ describe('A worktree removed outside the app', () => {
     });
   });
 
-  it('stops a background run whose worktree is gone and frees the window when it ends', () => {
+  it('stops a background run whose worktree is gone and frees the window when it ends', async () => {
     const { away, homeId, id } = inCheckout();
     const run = { ...runOf('run-bg', 'edit', linked.path), taskId: id };
     const asking = step(
@@ -1971,6 +1971,46 @@ describe('A worktree removed outside the app', () => {
       },
     ]);
 
+    const stopped = {
+      ...receipt('run_stopped'),
+      reason: 'Could not recheck the folder.',
+      verdict_sentence: 'Run stopped. Could not recheck the folder.',
+    };
+    const task = {
+      ...sampleModel({ state: 'run_stopped' }).task!,
+      id,
+      root: linked.path,
+      last_attempt: {
+        ask: run.prompt,
+        run_id: stopped.run_id,
+        verdict_id: stopped.verdict_id,
+        reason: stopped.reason,
+      },
+    };
+    const finished = transition(
+      streamed.model,
+      M.TrialDone({
+        id: run.id,
+        error: null,
+        frame: { ...idle, streamStatus: stopped.verdict_sentence },
+        task,
+        receipt: stopped,
+        files: [],
+        delta: [],
+      })
+    );
+    expect(finished.model).toMatchObject({ activeThreadId: homeId, runs: [] });
+    expect(taskOf(finished.model, id)).toMatchObject({
+      task,
+      runs: [],
+      reviewError: '',
+      review: { receipt: stopped, files: [], delta: [] },
+    });
+    expect(finished.toasts).toEqual([
+      { title: stopped.verdict_sentence, type: 'error' },
+    ]);
+    expect(finished.jobs).toEqual([]);
+
     // With or without a receipt, the end of the run clears it.
     for (const verdict of [null, 'passed'] as const) {
       const done = transition(streamed.model, ended(run.id, verdict));
@@ -1998,8 +2038,13 @@ describe('A worktree removed outside the app', () => {
       // An unwritten result has no folder left to be written to.
       const deleting = transition(m, M.DeleteThread({ id }));
       expect(deleting.toasts).toEqual([]);
-      expect(deleting.jobs).toEqual([]);
-      expect(deleting.model.threads.map(s => s.id)).toEqual([homeId]);
+      expect(argsOf(deleting.jobs, 'DeleteTask')).toMatchObject({
+        rootPath: linked.path,
+        id,
+        generation: null,
+      });
+      const deleted = await complete(deleting, 'DeleteTask');
+      expect(deleted.model.threads.map(s => s.id)).toEqual([homeId]);
     }
   });
 
@@ -2084,10 +2129,12 @@ describe('A worktree removed outside the app', () => {
     }
   });
 
-  it('lets a task go when its unwritten change has no folder left', () => {
+  it('lets a task go when its unwritten change has no folder left', async () => {
+    const { invoke } = mockDesktop();
     const { away, homeId, id } = inCheckout();
+    const task = { ...passed().task!, id, root: '/canonical/worktree' };
     const pending = step(
-      { ...away, review: passed().review },
+      { ...away, task, review: passed().review },
       M.ThreadClockTick()
     );
     expect(threadBadge(activeThread(pending)!)).toBe('Ready');
@@ -2101,10 +2148,46 @@ describe('A worktree removed outside the app', () => {
       expect(refused.model.threads).toEqual(back.threads);
     }
     const gone = { ...back, worktrees: [main] };
-    const deleted = transition(gone, remove);
-    expect(deleted.toasts).toEqual([]);
-    expect(deleted.jobs).toEqual([]);
-    expect(deleted.model.threads.map(s => s.id)).toEqual([homeId]);
+    const restored = transition(
+      initialModel(),
+      M.LoadedWorkspace({
+        rootPath: root,
+        tree: tree(root),
+        project: projectData(gone),
+        worktrees: [main],
+        version: 0,
+      })
+    );
+    expect(taskOf(restored.model, id).task).toBeNull();
+    expect(sent(restored.jobs)).not.toContain(linked.path);
+    for (const [model, rootPath, generation] of [
+      [gone, task.root, task.generation],
+      [restored.model, linked.path, null],
+    ] as const) {
+      const deleting = transition(model, remove);
+      expect(deleting.toasts).toEqual([]);
+      expect(taskOf(deleting.model, id)).toBeDefined();
+      expect(argsOf(deleting.jobs, 'DeleteTask')).toEqual({
+        rootPath,
+        id,
+        generation,
+        removeWorktree: false,
+        force: false,
+      });
+      invoke.mockResolvedValueOnce(null);
+      const deleted = await complete(deleting, 'DeleteTask');
+      expect(invoke).toHaveBeenLastCalledWith('task_delete', {
+        rootPath,
+        taskId: id,
+        expectedGeneration: generation,
+      });
+      expect(deleted.model.threads.map(s => s.id)).toEqual([homeId]);
+      expect(deleted.model).toMatchObject({
+        activeThreadId: homeId,
+        rootPath: root,
+        worktreeBusy: false,
+      });
+    }
     const archived = transition(gone, archive);
     expect(archived.toasts).toEqual([]);
     expect(taskOf(archived.model, id).archived).toBe(true);

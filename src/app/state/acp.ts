@@ -301,6 +301,12 @@ export const liveTurn = (run: Run) =>
           );
           if (nativeIds.has(id) && receipt.run_id !== nativeIds.get(id))
             throw Error('The running step changed.');
+          // A last attempt has no files to review. Its folder may already be gone.
+          if (
+            task.last_attempt?.run_id === receipt.run_id ||
+            receipt.verdict_id === 'run_stopped'
+          )
+            return finish(null, receipt, [], task, []);
           const result = await api.taskResult(targetOf(task));
           finish(
             null,

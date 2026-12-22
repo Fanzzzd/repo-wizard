@@ -857,6 +857,69 @@ describe('Live run', () => {
     expect(text).toMatch(/exit 0\x1b\[0m\r\n$/);
   });
 
+  it.each(['run_stopped', 'no_change'] as const)(
+    'delivers a %s attempt without reading the folder again',
+    async verdict => {
+      const { run } = running();
+      vi.stubGlobal('window', { crypto: globalThis.crypto });
+      const result = receipt(
+        verdict,
+        'native',
+        verdict === 'run_stopped'
+          ? {
+              reason: 'Could not recheck the folder.',
+              verdict_sentence: 'Run stopped. Could not recheck the folder.',
+            }
+          : {}
+      );
+      const task = {
+        ...sample({ state: verdict }).task!,
+        root: run.rootPath,
+        id: 'linked',
+        last_attempt: {
+          ask: run.prompt,
+          run_id: result.run_id,
+          verdict_id: verdict,
+          reason: result.reason,
+        },
+      };
+      const calls: string[] = [];
+      mockIPC((command, payload) => {
+        calls.push(command);
+        if (command === 'task_result')
+          throw Error('No such file or directory (os error 2)');
+        if (command !== 'task_run_step') throw Error('Unexpected ' + command);
+        const channel = (payload as { onEvent: Channel<TaskEvent> }).onEvent;
+        channel.onmessage({
+          type: 'started',
+          data: {
+            run_id: 'native',
+            step_id: '1',
+            generation: 2,
+            checking: false,
+          },
+        });
+        return { task, receipt: result };
+      });
+      const messages = await collect({
+        ...run,
+        taskId: task.id,
+        generation: 1,
+      });
+      expect(calls).toEqual(['task_run_step']);
+      expect(messages.at(-1)).toMatchObject({
+        _tag: 'TrialDone',
+        id: run.id,
+        error: null,
+        task,
+        receipt: result,
+        frame: { streamStatus: result.verdict_sentence },
+        files: [],
+        delta: [],
+      });
+    }
+  );
+
   it('reports the engine error as the result of a run that could not start', async () => {
     const { run } = running();
     vi.stubGlobal('window', { crypto: globalThis.crypto });

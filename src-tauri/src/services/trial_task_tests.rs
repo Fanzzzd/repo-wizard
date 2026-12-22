@@ -596,6 +596,171 @@ async fn a_closed_window_stops_its_run_and_exit_waits_for_the_rest() -> Result<(
     Ok(())
 }
 #[tokio::test]
+async fn deleting_a_removed_worktree_task_survives_fresh_and_exact_restores() -> Result<()> {
+    use std::{os::unix::fs::symlink, process::Command};
+    // Exercise the persistent store without changing the test runner's environment.
+    if std::env::var_os("RW_TEST_CHILD").is_none() {
+        let dir = tempfile::tempdir()?;
+        let status = Command::new(std::env::current_exe()?)
+            .args([
+                "--exact",
+                std::thread::current().name().unwrap(),
+                "--nocapture",
+            ])
+            .env("RW_TEST_CHILD", "1")
+            .env("RW_STATE_DIR", dir.path().join("state"))
+            .status()?;
+        ensure!(status.success(), "Worktree restore failed.");
+        return Ok(());
+    }
+    for preserve in [false, true] {
+        let temp = tempfile::tempdir()?;
+        let repo = temp.path().join("repo");
+        fs::create_dir(&repo)?;
+        let git = |args: &[&str]| -> Result<()> {
+            let mut cmd = Command::new("git");
+            diff::clear_git_env(&mut cmd);
+            let out = cmd
+                .current_dir(&repo)
+                .args([
+                    "-c",
+                    "user.name=Fixture",
+                    "-c",
+                    "user.email=test@example.org",
+                    "-c",
+                    "commit.gpgSign=false",
+                    "-c",
+                    "core.hooksPath=/dev/null",
+                ])
+                .args(args)
+                .output()?;
+            ensure!(
+                out.status.success(),
+                "{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            Ok(())
+        };
+        git(&["init", "-q"])?;
+        fs::write(repo.join("item"), "original")?;
+        git(&["add", "item"])?;
+        git(&["commit", "-qm", "initial"])?;
+        let root = temp.path().join("real/nested/topic");
+        let checkout = root.to_str().unwrap();
+        let alias = temp.path().join("alias/nested/topic");
+        symlink(temp.path().join("real"), temp.path().join("alias"))?;
+        let add = ["worktree", "add", "--detach", checkout];
+        git(&add)?;
+        engine::acknowledge_folder_trust(&root)?;
+        let lock = TrialLock::acquire(&root, "rw tui")?;
+        let t = open_locked(&lock, None, false)?;
+        let first = run(&lock, &t, "append").await?.task;
+        let written = accept(&lock, &first)?.task;
+        let pending = run(&lock, &written, "append").await?.task;
+        let f = Folder::open(&lock)?;
+        let journal = applied(&f)?.unwrap();
+        let undo = engine::bundle_path(&f.dir, &journal)?;
+        let original = fs::read(&undo)?;
+        let active = f.folder.join("active_task.json");
+        let last = f.folder.join("last.json");
+        let run_id = &pending.current().unwrap().run_id;
+        assert_eq!(read::<String>(&active)?, t.id);
+        assert_eq!(read::<String>(&last)?, *run_id);
+        assert_eq!(Bundle::load(&f.dir, run_id)?.phase, Phase::Ready);
+        let item = root.join("item");
+        let modified = item.metadata()?.modified()?;
+        let saved = temp.path().join("saved");
+        fs::copy(&item, &saved)?;
+        git(&["worktree", "remove", "--force", checkout])?;
+        fs::remove_dir(root.parent().unwrap())?;
+        let busy = TrialLock::acquire_saved(&alias, "Desktop").unwrap_err();
+        assert!(busy.to_string().contains("rw tui, pid"));
+        drop(lock);
+
+        let lock = TrialLock::acquire_saved(&alias, "Desktop")?.unwrap();
+        assert_eq!(lock.root, t.root);
+        assert!(task_delete_maybe_missing(&lock, &t.id, Some(first.generation)).is_err());
+        assert_eq!(load(&f, &t.id)?.generation, pending.generation);
+        let expected = (!preserve).then_some(pending.generation);
+        task_delete_maybe_missing(&lock, &t.id, expected)?;
+        assert!(!root.exists() && !active.exists() && !last.exists());
+        assert!(!path(&f, &t.id)?.exists());
+        for step in &pending.steps {
+            assert!(!engine::bundle_path(&f.dir, &step.run_id)?.exists());
+        }
+        assert_eq!(applied(&f)?.as_ref(), Some(&journal));
+        assert_eq!(fs::read(&undo)?, original);
+        drop(lock);
+
+        git(&add)?;
+        if preserve {
+            fs::copy(&saved, &item)?;
+            fs::File::options()
+                .write(true)
+                .open(&item)?
+                .set_modified(modified)?;
+        }
+        assert_eq!(
+            folder_fingerprint(&root)?.digest == pending.folder_line.fingerprint,
+            preserve
+        );
+        let lock = TrialLock::acquire(&root, "rw tui")?;
+        let new = open_locked(&lock, None, false)?;
+        assert_ne!(new.id, t.id);
+        assert!(new.steps.is_empty() && new.pointer.is_none());
+        assert!(task_result(&root, &new.id, new.generation)?.is_none());
+        assert_eq!(read::<String>(&active)?, new.id);
+    }
+    Ok(())
+}
+
+#[test]
+fn deletion_checks_the_saved_folder_and_the_generation_after_recovery() -> Result<()> {
+    let (temp, lock, mut t) = fixture()?;
+    let f = Folder::open(&lock)?;
+    let step = new_step(&mut t, "append".into(), None, None);
+    active(&mut t, &step, false, step.run_id.clone());
+    t.steps.push(step);
+    t.commit(&f)?;
+    temp.close()?;
+
+    let file = path(&f, &t.id)?;
+    let mut foreign = t.clone();
+    foreign.root.push("other");
+    save(&file, &foreign)?;
+    assert!(task_delete_maybe_missing(&lock, &t.id, None).is_err());
+    assert!(file.exists());
+    save(&file, &t)?;
+    assert!(task_delete_maybe_missing(&lock, &t.id, Some(t.generation)).is_err());
+    let recovered = load(&f, &t.id)?;
+    assert!(recovered.active.is_none());
+    assert_eq!(recovered.last_attempt.unwrap().verdict_id, RunStopped);
+    task_delete_maybe_missing(&lock, &t.id, None)?;
+    assert!(!file.exists());
+    Ok(())
+}
+
+#[test]
+fn deleting_a_missing_task_only_unselects_that_task() -> Result<()> {
+    let (temp, lock, t) = fixture()?;
+    let f = Folder::open(&lock)?;
+    let active = f.folder.join("active_task.json");
+    let other = uuid();
+    task_delete_maybe_missing(&lock, &other, None)?;
+    assert_eq!(read::<String>(&active)?, t.id);
+    assert!(task_delete_maybe_missing(&lock, "../invalid", None).is_err());
+    fs::remove_file(path(&f, &t.id)?)?;
+    task_delete_maybe_missing(&lock, &t.id, Some(t.generation))?;
+    assert!(!active.exists());
+    task_delete_maybe_missing(&lock, &t.id, None)?;
+    let gone = temp.path().join("removed");
+    assert!(TrialLock::acquire_saved(&gone, "Desktop")?.is_none());
+    assert!(TrialLock::acquire_saved(&gone.join("../other"), "Desktop").is_err());
+    assert!(TrialLock::acquire_saved(Path::new(&uuid()), "Desktop").is_err());
+    Ok(())
+}
+
+#[tokio::test]
 async fn import_preserves_the_original_receipt_and_does_not_share_ownership() -> Result<()> {
     let (_temp, lock, t) = fixture()?;
     task_delete(&lock, &t.id, t.generation)?;

@@ -991,9 +991,15 @@ describe('Trial run on the desktop', () => {
     expect(menu.get(button('Delete task')).attrs).not.toHaveProperty(
       'disabled'
     );
-    const deleted = transition(open, M.DeleteThread({ id }));
-    expect(deleted.toasts).toEqual([]);
-    expect(deleted.model.threads.map(s => s.id)).toEqual([home.activeThreadId]);
+    const deleting = transition(open, M.DeleteThread({ id }));
+    expect(deleting.toasts).toEqual([]);
+    expect(deleting.jobs.map(job => job.name)).toEqual(['DeleteTask']);
+    expect(deleting.model.threads).toContain(kept);
+    const deleted = step(
+      deleting.model,
+      M.TaskDeleted({ id, removeWorktree: false, force: false })
+    );
+    expect(deleted.threads.map(s => s.id)).toEqual([home.activeThreadId]);
     // A task whose folder is in place carries no such line.
     show(step({ ...checkout, loading: false }, M.EditThread({ id })))
       .expect(Locator.text('worktree was removed'))

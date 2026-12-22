@@ -7,7 +7,7 @@ use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::{
     fs::{self, File, OpenOptions},
     io::{Read, Write},
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -92,6 +92,37 @@ impl TrialLock {
     pub fn acquire(root: &Path, surface: &str) -> Result<Self> {
         let root = root.canonicalize()?;
         ensure!(root.is_dir(), "Expected a folder");
+        Self::acquire_resolved(root, surface)
+    }
+
+    /// Lock saved task state even after the checkout has been removed.
+    pub fn acquire_saved(root: &Path, surface: &str) -> Result<Option<Self>> {
+        if let Ok(path) = root.canonicalize() {
+            if path.is_dir() {
+                return Self::acquire_resolved(path, surface).map(Some);
+            }
+        }
+        ensure!(
+            root.is_absolute() && !root.components().any(|c| c == Component::ParentDir),
+            "Invalid saved folder path."
+        );
+        // Resolve aliases such as /tmp on macOS before hashing the missing path.
+        let mut ancestor = root;
+        let mut tail = Vec::new();
+        while !ancestor.try_exists()? || !ancestor.is_dir() {
+            tail.push(ancestor.file_name().context("Invalid saved folder path.")?);
+            ancestor = ancestor.parent().context("Invalid saved folder path.")?;
+        }
+        let mut resolved = ancestor.canonicalize()?;
+        resolved.extend(tail.into_iter().rev());
+        let state = super::trial_engine::state_location()?.join(key(&resolved));
+        if !state.try_exists()? {
+            return Ok(None);
+        }
+        Self::acquire_resolved(resolved, surface).map(Some)
+    }
+
+    fn acquire_resolved(root: PathBuf, surface: &str) -> Result<Self> {
         #[cfg(unix)]
         let dir = PathBuf::from(format!("/tmp/repo-wizard-locks-{}", uid()));
         #[cfg(not(unix))]

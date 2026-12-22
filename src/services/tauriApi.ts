@@ -337,7 +337,11 @@ export const taskClearPending = (target: TaskTarget) =>
   inFolder(target.rootPath, () =>
     invoke<TrialTask>('task_clear_pending', { ...target })
   );
-export const taskDelete = (target: TaskTarget) =>
+export const taskDelete = (
+  target: Omit<TaskTarget, 'expectedGeneration'> & {
+    expectedGeneration: number | null;
+  }
+) =>
   inFolder(target.rootPath, () => invoke<void>('task_delete', { ...target }));
 export const taskAmendStep = (
   target: TaskTarget,

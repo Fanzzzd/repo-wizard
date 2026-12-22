@@ -642,10 +642,16 @@ pub async fn task_clear_pending(
 pub async fn task_delete(
     root_path: PathBuf,
     task_id: String,
-    expected_generation: u64,
+    expected_generation: Option<u64>,
 ) -> Result<()> {
-    let lock = trial_lock::TrialLock::acquire(&root_path, "Desktop")?;
-    Ok(task::task_delete(&lock, &task_id, expected_generation)?)
+    let Some(lock) = trial_lock::TrialLock::acquire_saved(&root_path, "Desktop")? else {
+        return Ok(());
+    };
+    Ok(task::task_delete_maybe_missing(
+        &lock,
+        &task_id,
+        expected_generation,
+    )?)
 }
 
 #[tauri::command]
