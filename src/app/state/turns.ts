@@ -83,6 +83,7 @@ function start(t: Transition, operation = 'run', source: string | null = null) {
   t.sound('cast');
   t.patch({
     runs: [run],
+    recheck: 'idle',
     instructions: '',
     activeStep: null,
     preparing: null,

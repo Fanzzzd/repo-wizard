@@ -870,6 +870,66 @@ describe('Trial run on the desktop', () => {
     again.expect(button('Settled (1)')).toHaveCount(1);
   });
 
+  it('keeps removed history on main and explains why it cannot be resumed', () => {
+    const rootPath = '/shop';
+    const side = localTree('/shop-side', 'feature', true);
+    const home = step(
+      initialModel(),
+      M.LoadedWorkspace({
+        version: 0,
+        rootPath,
+        project,
+        worktrees: [localTree(rootPath), side],
+        tree: { name: 'shop', path: rootPath, isDirectory: true, children: [] },
+      })
+    );
+    const checkout = step(
+      home,
+      M.NewThreadInWorktree({ worktreePath: side.path })
+    );
+    const id = checkout.activeThreadId!;
+    const kept = step(
+      { ...checkout, loading: false, terminalOpen: true },
+      M.RenameThread({ id, title: 'Shipping' }),
+      M.SettleThread({ id, settled: true }),
+      M.WorktreeChecked({ id, worktreePath: side.path, clean: true }),
+      M.CleanupWorktree({ id }),
+      M.WorktreeRemoved({ id, keepTask: true })
+    );
+    const draft = step(
+      { ...kept, loading: false },
+      M.DeleteThread({ id: home.activeThreadId! }),
+      M.ToggleSettled()
+    );
+    const rail = show(draft);
+    const where = Locator.className('rw-term-where');
+    rail.expect(where).toHaveText('shop · main');
+    rail.expect(sheet).toHaveAttribute('data-state', 'Draft');
+    rail
+      .expect(
+        Locator.inside(Locator.className('rw-side-head'), button('New task'))
+      )
+      .toHaveCount(1);
+    const next = step(draft, M.NewThread());
+    expect(next.activeThreadId).not.toBe(draft.activeThreadId);
+    show(next).expect(where).toHaveText('shop · main');
+    const manage = M.EditThread({ id });
+    const menu = show(step(draft, manage));
+    const archive = show(
+      step(draft, M.ArchiveThread({ id, archived: true }), manage)
+    );
+    for (const [scene, label] of [
+      [rail, 'Unsettle Shipping'],
+      [menu, 'Unsettle task'],
+      [archive, 'Unarchive task'],
+    ] as const) {
+      const attrs = scene.get(button(label)).attrs!;
+      expect(attrs).toHaveProperty('disabled');
+      expect(attrs.title).toMatch(/worktree was removed/);
+      expect(attrs['aria-description']).toBe(attrs.title);
+    }
+  });
+
   it('offers the run settings behind Change and one extra way to run', () => {
     const settings = show({ ...armed(), menu: 'change' });
     settings

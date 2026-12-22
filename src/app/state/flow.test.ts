@@ -1132,6 +1132,121 @@ describe('Engine calls', () => {
     expect(names(b.jobs)).not.toContain('RecheckTrial');
   });
 
+  it('drops a delayed refresh failure during and after an immediate follow-up to Accept', async () => {
+    const applied = step(sample({ state: 'steps3' }), M.AcceptTrial());
+    const task = { ...applied.task!, root: '/repo' };
+    const before = {
+      ...trusted(),
+      activeThreadId: task.id,
+      task,
+      review: { ...applied.review!, sample: false },
+      instructions: '',
+    };
+    const conflict = 'The task changed during review.';
+    const calls = stub(() => {
+      throw Error(conflict);
+    });
+    const check = transition(
+      before,
+      M.FileChanged({ rootPath: task.root, paths: ['src/cart.js'] })
+    );
+    const delayed = settle(check.jobs.find(j => j.name === 'RecheckTrial'));
+    const { model, run } = running({
+      ...check.model,
+      loading: false,
+      instructions: 'again',
+    });
+    const after = step(
+      model,
+      M.TrialDone({
+        id: run.id,
+        frame: frame(),
+        task: { ...task, generation: task.generation + 1 },
+        receipt: receipt('passed'),
+        files: files('passed'),
+        error: null,
+      })
+    );
+    const failure = (await delayed)!;
+    expect(calls).toEqual([
+      [
+        'task_result',
+        {
+          rootPath: task.root,
+          taskId: task.id,
+          expectedGeneration: task.generation,
+        },
+      ],
+    ]);
+    for (const superseded of [model, after]) {
+      const received = transition(superseded, failure);
+      expect(received.toasts).toEqual([]);
+      expect(received.model.review).toBe(superseded.review);
+      expect(received.model.recheck).toBe('idle');
+    }
+    const newer = transition(after, M.RecheckTrial());
+    expect(names(newer.jobs)).toContain('RecheckTrial');
+    const dirty = step(newer.model, M.RecheckTrial());
+    expect(transition(dirty, failure).model.recheck).toBe('dirty');
+    const current = transition(check.model, failure);
+    expect(current.toasts).toEqual([{ type: 'error', title: conflict }]);
+    expect(current.model.review?.error).toBe(conflict);
+    const write = transition(live(), M.AcceptTrial());
+    const refused = transition(write.model, (await settle(write.jobs[0]))!);
+    expect(calls[1][0]).toBe('task_accept');
+    expect(refused.toasts).toEqual([{ type: 'error', title: conflict }]);
+    expect(refused.model.review?.error).toBe(conflict);
+  });
+
+  it('distinguishes a superseded project read from a refused write that reloads the task', async () => {
+    const m = live();
+    const task = m.task!;
+    const newer = { ...task, generation: task.generation + 1 };
+    const conflict = 'The task changed during review.';
+    const open = transition(
+      initialModel(),
+      M.LoadedWorkspace({
+        version: 0,
+        rootPath: task.root,
+        project,
+        worktrees: [localTree(task.root)],
+        tree: {
+          name: 'repo',
+          path: task.root,
+          isDirectory: true,
+          children: [],
+        },
+      })
+    );
+    const id = open.model.activeThreadId!;
+    const calls = stub(name => {
+      if (name === 'open_or_create_task') return { ...task, id };
+      throw Error(conflict);
+    });
+    const read = (await settle(open.jobs.find(j => j.name === 'OpenTask')))!;
+    expect(calls.map(([name]) => name)).toEqual([
+      'open_or_create_task',
+      'task_result',
+    ]);
+    const advanced = { ...open.model, task: { ...newer, id } };
+    expect(transition(advanced, read).toasts).toEqual([]);
+    expect(transition(open.model, read).toasts).toEqual([
+      { title: conflict, type: 'error' },
+    ]);
+
+    stub(name => {
+      if (name === 'task_accept') throw Error(conflict);
+      if (name === 'open_or_create_task') return newer;
+      if (name === 'step_files') return [];
+      return m.review;
+    });
+    const accept = transition(m, M.AcceptTrial());
+    const reloaded = transition(accept.model, (await settle(accept.jobs[0]))!);
+    expect(reloaded.model.task).toEqual(newer);
+    expect(reloaded.model.reviewError).toBe(conflict);
+    expect(reloaded.toasts).toEqual([{ title: conflict, type: 'error' }]);
+  });
+
   it('retains the displayed hash on redo in the one-step sample', () => {
     const m = sample({ state: 'passed' }),
       restored = step(m, M.BackOne(), M.RedoStep());

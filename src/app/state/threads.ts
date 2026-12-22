@@ -11,7 +11,7 @@ import {
   type WorktreeInfo,
   type Project,
 } from '../types';
-import { initialModel, taskTimeouts } from './domain';
+import { freshProject, initialModel, taskTimeouts } from './domain';
 import { canAccept, isApplied, toneOf, totalStat } from './trial';
 import type { Transition } from './AppStore';
 import * as cmd from './commands';
@@ -42,14 +42,23 @@ export const siblingWorktreeContention = (
       (s.reviewBusy || s.runs.length > 0)
   );
 export const projectPath = (m: AppModel) => m.projectRoot || m.rootPath;
+const availableTree = (m: AppModel, path: string) =>
+  m.worktrees.find(w => w.path === path && !w.prunable) ??
+  (isDemoPath(m.rootPath) && isDemoPath(path) ? localTree(path) : undefined);
 /**
  * A task keeps its history after its worktree is removed. Only a folder Git
  * still lists, with its directory in place, can be opened or asked about.
  */
 export const folderAvailable = (
-  m: Pick<AppModel, 'worktrees'>,
+  m: AppModel,
   s: Pick<ThreadSession, 'worktreePath'>
-) => m.worktrees.some(w => w.path === s.worktreePath && !w.prunable);
+) => !!availableTree(m, s.worktreePath);
+const isEligibleActiveThread = (m: AppModel, s: ThreadSession) =>
+  !s.settled && !s.archived && folderAvailable(m, s);
+export const resumeBlock = (m: AppModel, s: ThreadSession) =>
+  folderAvailable(m, s)
+    ? undefined
+    : 'This worktree was removed. Restore it to resume the task.';
 export function localTree(
   path: string,
   branch = 'main',
@@ -196,7 +205,7 @@ export function threadGroups(m: AppModel) {
   const all = m.threads.filter(s =>
     (s.title + ' ' + s.branch).toLowerCase().includes(query)
   );
-  const active = all.filter(s => !s.archived && !s.settled);
+  const active = all.filter(s => isEligibleActiveThread(m, s));
   const working: ThreadSession[] = [],
     done: ThreadSession[] = [],
     other: ThreadSession[] = [];
@@ -363,6 +372,69 @@ export function syncThread(t: Transition, previous: AppModel, msg: AppMessage) {
   )
     t.patch({ rightRailOpen: wideDiff(m) ? false : m.workbenchFilesOpen });
 }
+/** Automatic selection never opens history, even when it is all that remains. */
+function ensureEligibleActiveThread(
+  t: Transition,
+  preferredPath?: string,
+  preferredId?: string | null
+) {
+  const m = t.model;
+  const root = projectPath(m);
+  const eligible = m.threads.filter(s => isEligibleActiveThread(m, s));
+  const selected =
+    eligible.find(s => s.id === preferredId) ??
+    eligible.find(s => s.worktreePath === preferredPath) ??
+    eligible.find(s => s.worktreePath === root) ??
+    eligible[0];
+  if (selected) return selected;
+
+  const home =
+    availableTree(m, root) ?? m.worktrees.find(w => w.isMain && !w.prunable);
+  if (!home) {
+    t.patch({
+      ...freshProject,
+      rootPath: '',
+      activeThreadId: null,
+      loading: false,
+      openError: 'This folder is no longer available.',
+    });
+    return;
+  }
+  // A project saved before tasks existed still has its original draft.
+  const draft = !m.activeThreadId && !m.threads.length ? m : initialModel();
+  const fresh = makeThread(
+    { ...draft, rootPath: root, autoVerify: !isDemoPath(m.rootPath) },
+    home
+  );
+  t.patch({ threads: [fresh, ...m.threads], threadFilterMode: 'active' });
+  return fresh;
+}
+
+// The folder picker also opens non-Git folders and subdirectories. Only
+// that project folder can exist without its own entry in Git's list.
+function projectTrees(root: string, trees: AppModel['worktrees']) {
+  return trees.some(w => w.path === root)
+    ? trees
+    : [localTree(root, 'Local folder'), ...trees];
+}
+
+export function refreshWorktrees(t: Transition, trees: AppModel['worktrees']) {
+  const m = t.model;
+  const worktrees = projectTrees(projectPath(m), trees);
+  t.patch({
+    worktrees,
+    threads: m.threads.map(s => {
+      const w = worktrees.find(w => w.path === s.worktreePath);
+      return w?.branch && w.branch !== s.branch
+        ? { ...s, branch: w.branch }
+        : s;
+    }),
+  });
+  const current = activeThread(t.model);
+  if (current && !folderAvailable(t.model, current))
+    activate(t, ensureEligibleActiveThread(t));
+}
+
 export function restoreThreads(
   t: Transition,
   project: Project,
@@ -370,11 +442,7 @@ export function restoreThreads(
 ) {
   const m = t.model,
     root = m.rootPath;
-  const current =
-    trees.find(w => w.path === root) ?? localTree(root, 'Local folder');
-  const worktrees = trees.some(w => w.path === root)
-    ? trees
-    : [current, ...trees];
+  const worktrees = projectTrees(root, trees);
   const threads = (project.threads ?? []).flatMap(s => {
     if (
       s.projectRoot !== root ||
@@ -413,27 +481,9 @@ export function restoreThreads(
     };
     return [session];
   });
-  // The project opens on a task the list shows: one that is neither settled
-  // nor archived, in a folder that still exists. Settled history stays put.
-  const open = (s: ThreadSession) =>
-    !s.settled && !s.archived && folderAvailable({ worktrees }, s);
-  if (!threads.some(open))
-    threads.push(
-      makeThread(
-        threads.length ? { ...initialModel(), rootPath: root } : m,
-        current
-      )
-    );
-  const thread =
-    threads.find(s => s.id === project.activeThreadId && open(s)) ??
-    threads.find(open)!;
-  t.patch({
-    projectRoot: root,
-    threads,
-    worktrees,
-    activeThreadId: thread.id,
-    ...hydrate(m, thread),
-  });
+  t.patch({ projectRoot: root, threads, worktrees });
+  const thread = ensureEligibleActiveThread(t, root, project.activeThreadId);
+  if (thread) t.patch({ activeThreadId: thread.id, ...hydrate(m, thread) });
 }
 export function hydrate(m: AppModel, s: ThreadSession) {
   const sample = isDemoPath(s.projectRoot);
@@ -467,15 +517,27 @@ export function hydrate(m: AppModel, s: ThreadSession) {
     openError: '',
   };
 }
-function activate(t: Transition, s: ThreadSession) {
-  const m = t.model,
-    changed = m.rootPath !== s.worktreePath && !isDemoPath(m.rootPath);
+function activate(t: Transition, s: ThreadSession | undefined) {
+  if (!s) return;
+  const m = t.model;
+  if (!folderAvailable(m, s))
+    return s.settled || s.archived
+      ? t.notice('This worktree was removed. The task history is kept.', 'info')
+      : t.notice('This folder is no longer available.', 'warning');
+  const changed = m.rootPath !== s.worktreePath && !isDemoPath(m.rootPath);
   const outgoing = activeThread(m);
+  if (s.unread)
+    t.patch({
+      threads: m.threads.map(x => (x === s ? { ...x, unread: false } : x)),
+    });
+  if (s === outgoing) return t.patch({ drawer: null });
   if (outgoing) {
     const saved = snapshot(m, outgoing);
     if (saved !== outgoing)
       t.patch({
-        threads: m.threads.map(item => (item === outgoing ? saved : item)),
+        threads: t.model.threads.map(item =>
+          item === outgoing ? saved : item
+        ),
       });
   }
   t.patch({ ...hydrate(m, s), activeThreadId: s.id, threadFilter: '' });
@@ -488,6 +550,7 @@ function activate(t: Transition, s: ThreadSession) {
   }
   if (changed) {
     t.patch({
+      loading: false,
       fileTree: null,
       files: [],
       content: '',
@@ -511,17 +574,13 @@ function activate(t: Transition, s: ThreadSession) {
   }
 }
 function managedCheckout(m: AppModel, s: ThreadSession) {
+  const tree = availableTree(m, s.worktreePath);
   return (
     s.isManagedWorktree &&
     s.worktreePath !== s.projectRoot &&
-    m.worktrees.some(
-      w =>
-        w.path === s.worktreePath &&
-        w.isManaged &&
-        !w.isMain &&
-        !w.isLocked &&
-        !w.prunable
-    )
+    !!tree?.isManaged &&
+    !tree.isMain &&
+    !tree.isLocked
   );
 }
 function removable(m: AppModel, s: ThreadSession) {
@@ -536,27 +595,15 @@ function settledCheckout(m: AppModel, s: ThreadSession) {
     !m.threads.some(
       x =>
         x.worktreePath === s.worktreePath &&
-        ((!x.settled && !x.archived) || x.reviewBusy || working(x))
+        (isEligibleActiveThread(m, x) || x.reviewBusy || working(x))
     )
   );
 }
 
 function keepHistory(t: Transition, s: ThreadSession) {
   const m = t.model;
-  const worktrees = m.worktrees.filter(w => w.path !== s.worktreePath);
-  const root = projectPath(m);
-  let home = m.threads.find(
-    x => x.worktreePath === root && !x.settled && !x.archived
-  );
-  if (m.rootPath === s.worktreePath && !home) {
-    home = makeThread(
-      { ...initialModel(), rootPath: root },
-      worktrees.find(w => w.path === root) ?? localTree(root)
-    );
-    t.patch({ threads: [...m.threads, home] });
-  }
   t.patch({
-    worktrees,
+    worktrees: m.worktrees.filter(w => w.path !== s.worktreePath),
     shells: m.shells.filter(x => x.cwd !== s.worktreePath),
     modal: null,
     threadTarget: null,
@@ -564,7 +611,8 @@ function keepHistory(t: Transition, s: ThreadSession) {
     worktreeError: '',
     forceRequired: false,
   });
-  if (m.rootPath === s.worktreePath && home) activate(t, home);
+  if (activeThread(m)?.worktreePath === s.worktreePath)
+    activate(t, ensureEligibleActiveThread(t));
   t.notice(
     'Removed the worktree. The branch and task history are saved.',
     'info'
@@ -572,22 +620,9 @@ function keepHistory(t: Transition, s: ThreadSession) {
 }
 
 function removeSession(t: Transition, s: ThreadSession, removed: boolean) {
-  const m = t.model,
-    threads = m.threads.filter(x => x.id !== s.id);
-  if (!threads.length)
-    threads.push(
-      makeThread(
-        {
-          ...initialModel(),
-          rootPath: projectPath(m),
-          autoVerify: !isDemoPath(m.rootPath),
-        },
-        m.worktrees.find(w => w.path === projectPath(m)) ??
-          localTree(projectPath(m))
-      )
-    );
+  const m = t.model;
   t.patch({
-    threads,
+    threads: m.threads.filter(x => x.id !== s.id),
     modal: null,
     threadTarget: null,
     worktreeBusy: false,
@@ -599,10 +634,7 @@ function removeSession(t: Transition, s: ThreadSession, removed: boolean) {
     shells: removed ? m.shells.filter(x => x.cwd !== s.worktreePath) : m.shells,
   });
   if (s.id === m.activeThreadId)
-    activate(
-      t,
-      threads.find(x => x.worktreePath === s.worktreePath) ?? threads[0]
-    );
+    activate(t, ensureEligibleActiveThread(t, s.worktreePath));
 }
 export function updateThreads(t: Transition, msg: AppMessage) {
   const { model: m, patch, issue, notice } = t,
@@ -717,6 +749,13 @@ export function updateThreads(t: Transition, msg: AppMessage) {
     case 'MarkThreadUnread': {
       const s = m.threads.find(x => x.id === msg.id);
       if (!s) return;
+      if (
+        (msg._tag === 'SettleThread' && !msg.settled) ||
+        (msg._tag === 'ArchiveThread' && !msg.archived)
+      ) {
+        const reason = resumeBlock(m, s);
+        if (reason) return notice(reason, 'info');
+      }
       const state = s === active ? m : s;
       if (
         msg._tag === 'ArchiveThread' &&
@@ -759,33 +798,20 @@ export function updateThreads(t: Transition, msg: AppMessage) {
     case 'SelectThread': {
       const s = m.threads.find(x => x.id === msg.id);
       if (!s || !switching(s.worktreePath)) break;
-      if (!folderAvailable(m, s))
-        // A settled task whose worktree was cleaned up is history. Nothing
-        // went wrong, and there is no folder to open or ask the engine about.
-        return s.settled
-          ? notice(
-              'This worktree was removed. The task history is kept.',
-              'info'
-            )
-          : warn('This folder is no longer available.');
-      if (s.unread)
-        patch({
-          threads: m.threads.map(x => (x === s ? { ...x, unread: false } : x)),
-        });
-      if (s === active) return patch({ drawer: null });
       activate(t, s);
       break;
     }
     case 'NewThreadInWorktree':
     case 'NewThread': {
-      const w = m.worktrees.find(
-        w =>
-          w.path ===
-          (msg._tag === 'NewThreadInWorktree'
-            ? msg.worktreePath
-            : active.worktreePath)
-      );
-      if (w && !w.isBare && !w.prunable && switching(w.path)) add(w);
+      const path =
+        msg._tag === 'NewThreadInWorktree'
+          ? msg.worktreePath
+          : folderAvailable(m, active)
+            ? active.worktreePath
+            : projectPath(m);
+      const w = availableTree(m, path);
+      if (!w || w.isBare) return warn('This folder is no longer available.');
+      if (switching(w.path)) add(w);
       break;
     }
     case 'CreateWorktreeThread': {
@@ -858,7 +884,7 @@ export function updateThreads(t: Transition, msg: AppMessage) {
           forceRequired: false,
           worktreeError: '',
         });
-      if (!sample && s.task) {
+      if (!sample && s.task && folderAvailable(m, s)) {
         if (
           msg.force &&
           !(

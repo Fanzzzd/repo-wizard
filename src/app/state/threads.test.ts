@@ -11,7 +11,7 @@ import { M, Project, type AppMessage, type AppModel, type Run } from '../types';
 import { paletteItems } from '../components/CommandPalette';
 import { sampleModel } from '../testing';
 import { projectData, transition } from './AppStore';
-import { type Job, SaveProject } from './commands';
+import { type Job, SaveProject, watchProject } from './commands';
 import { idle, initialModel, project } from './domain';
 import { holdingThread, sheetState, sheetTitle } from './sheet';
 import { fileStat } from './trial';
@@ -291,6 +291,21 @@ describe('Thread workbench', () => {
       step(prompt, M.DeleteThread({ id, removeWorktree: true })).worktrees
     ).toHaveLength(before);
     expect(invoke).not.toHaveBeenCalled();
+  });
+  it('replaces the last sample task with an in-memory draft and no engine calls', () => {
+    const sample = demo('draft');
+    const last = activeThread(sample)!;
+    const replacement = transition(
+      { ...sample, threads: [last] },
+      M.DeleteThread({ id: last.id })
+    );
+    expect(replacement.model.activeThreadId).not.toBe(last.id);
+    expect(activeThread(replacement.model)).toMatchObject({
+      worktreePath: DEMO_ROOT,
+      autoVerify: false,
+      instructions: '',
+    });
+    expect(replacement.jobs).toEqual([]);
   });
   it('keeps clipboard drafts isolated and clears all editable responses on Settings opt-out', () => {
     const a = step(
@@ -1152,6 +1167,226 @@ describe('Opening another project', () => {
     jobs
       .filter(job => job.name === name)
       .map(job => (job as { args?: unknown }).args);
+  const cleanedProject = () => {
+    const first = step(
+      desktop(),
+      M.NewThreadInWorktree({ worktreePath: linked.path })
+    );
+    const second = step({ ...first, loading: false }, M.NewThread());
+    const id = second.activeThreadId!;
+    const cleaned = step(
+      second,
+      M.SettleThread({ id: first.activeThreadId!, settled: true }),
+      M.SettleThread({ id, settled: true }),
+      M.WorktreeChecked({ id, worktreePath: linked.path, clean: true }),
+      M.CleanupWorktree({ id }),
+      M.WorktreeRemoved({ id, keepTask: true })
+    );
+    expect(cleaned.worktrees).toEqual([main]);
+    expect(threadGroups(cleaned).lists.settled).toHaveLength(2);
+    return { ...cleaned, loading: false };
+  };
+  const expectHomeDraft = (t: ReturnType<typeof transition>) => {
+    const { model: m, jobs } = t;
+    expect(t.toasts).toEqual([]);
+    expect(m).toMatchObject({ rootPath: root, task: null, instructions: '' });
+    expect(activeThread(m)).toMatchObject({
+      worktreePath: root,
+      branch: main.branch,
+      settled: false,
+      archived: false,
+      autoVerify: true,
+    });
+    expect(round(m).status).toBe('draft');
+    expect(threadGroups(m).lists.settled).toHaveLength(2);
+    expect(watchProject(m).deps?.[0]).toBe(root);
+    expect(jobsNamed(jobs, 'OpenTask')).toEqual([
+      { owner: m.activeThreadId, rootPath: root },
+    ]);
+    for (const name of ['RefreshFiles', 'DetectCheck'])
+      for (const args of jobsNamed(jobs, name))
+        expect(args).toMatchObject({ rootPath: root });
+  };
+
+  it('keeps the main folder usable when deleting its last task after cleanup', () => {
+    const home = cleanedProject();
+    const id = home.activeThreadId!;
+    const loaded = step(
+      home,
+      M.TaskLoaded({
+        owner: id,
+        task: { ...passed().task!, id, root, pointer: null, steps: [] },
+        review: null,
+        viewing: null,
+        marks: {},
+      }),
+      instructions('old goal')
+    );
+    const deleting = transition(loaded, M.DeleteThread({ id }));
+    expect(argsOf(deleting.jobs, 'DeleteTask')).toMatchObject({
+      id,
+      rootPath: root,
+    });
+    const deleted = transition(
+      deleting.model,
+      M.TaskDeleted({ id, removeWorktree: false, force: false })
+    );
+    expectHomeDraft(deleted);
+    expect(deleted.model.activeThreadId).not.toBe(id);
+    expect(projectData(deleted.model).activeThreadId).toBe(
+      deleted.model.activeThreadId
+    );
+    const next = transition(deleted.model, M.NewThread());
+    expectHomeDraft(next);
+    expect(next.model.activeThreadId).not.toBe(deleted.model.activeThreadId);
+  });
+
+  it('opens a fresh main draft when the saved project contains only removed history', () => {
+    const saved = projectData(cleanedProject());
+    const threads = saved.threads!.filter(s => s.settled);
+    expectHomeDraft(
+      open(
+        initialModel(),
+        root,
+        {
+          ...saved,
+          threads,
+          activeThreadId: threads[0].id,
+          instructions: 'retained goal',
+        },
+        [main]
+      )
+    );
+  });
+
+  it('does not invent a checkout when Git marks even the project folder prunable', () => {
+    const gone = open(initialModel(), root, project, [
+      { ...main, prunable: true },
+    ]);
+    expect(gone.model).toMatchObject({
+      activeThreadId: null,
+      rootPath: '',
+      loading: false,
+    });
+    expect(gone.model.openError).toContain('no longer available');
+    expect(gone.jobs.map(j => j.name)).not.toContain('OpenTask');
+    expect(gone.jobs.map(j => j.name)).not.toContain('DetectCheck');
+  });
+
+  it('refuses to unsettle or unarchive history in a removed worktree', () => {
+    const home = cleanedProject();
+    const id = threadGroups(home).lists.settled[0].id;
+    const archived = step(home, M.ArchiveThread({ id, archived: true }));
+    for (const [m, message] of [
+      [home, M.SettleThread({ id, settled: false })],
+      [archived, M.ArchiveThread({ id, archived: false })],
+    ] as const) {
+      const refused = transition(m, message);
+      expect(refused.model.threads).toEqual(m.threads);
+      expect(threadGroups(refused.model).lists.active.map(s => s.id)).toEqual([
+        home.activeThreadId,
+      ]);
+      expect(refused.jobs).toEqual([]);
+      expect(refused.toasts).toEqual([
+        expect.objectContaining({
+          title: expect.stringContaining('worktree was removed'),
+        }),
+      ]);
+    }
+  });
+
+  it('starts new tasks on main when the previous checkout is missing or prunable', () => {
+    const start = step(
+      desktop(),
+      M.NewThreadInWorktree({ worktreePath: linked.path })
+    );
+    for (const worktrees of [[main], [main, { ...linked, prunable: true }]]) {
+      const gone = { ...start, loading: false, worktrees };
+      const explicit = transition(
+        gone,
+        M.NewThreadInWorktree({ worktreePath: linked.path })
+      );
+      expect(explicit.jobs).toEqual([]);
+      expect(explicit.model.threads).toEqual(gone.threads);
+      expect(explicit.toasts[0]?.title).toMatch(/no longer available|removed/);
+      const next = transition(gone, M.NewThread());
+      expect(next.model.rootPath).toBe(root);
+      expect(next.model.threads).toHaveLength(gone.threads.length + 1);
+      expect(argsOf(next.jobs, 'OpenTask')).toEqual({
+        owner: next.model.activeThreadId,
+        rootPath: root,
+      });
+      expect(argsOf(next.jobs, 'DetectCheck')).toEqual({ rootPath: root });
+      expect(argsOf(next.jobs, 'RefreshFiles')).toMatchObject({
+        rootPath: root,
+      });
+    }
+  });
+  it('switches away when Git drops the current checkout and ignores its delayed result', () => {
+    const home = desktop();
+    const away = step(
+      home,
+      M.NewThreadInWorktree({ worktreePath: linked.path })
+    );
+    const id = away.activeThreadId!;
+    for (const worktrees of [[main], [main, { ...linked, prunable: true }]]) {
+      const changed = transition(
+        away,
+        M.LoadedWorkspace({
+          version: away.loadVersion,
+          rootPath: linked.path,
+          worktrees,
+          tree: tree(linked.path),
+          project: null,
+        })
+      );
+      const m = changed.model;
+      expect(m.activeThreadId).toBe(home.activeThreadId);
+      expect(m.fileTree).toBeNull();
+      expect(watchProject(m).deps?.[0]).toBe(root);
+      expect(threadGroups(m).lists.active.map(s => s.id)).toEqual([
+        home.activeThreadId,
+      ]);
+      for (const name of ['OpenTask', 'RefreshFiles', 'DetectCheck'])
+        expect(argsOf(changed.jobs, name)).toMatchObject({ rootPath: root });
+      const late = transition(
+        m,
+        M.TaskLoaded({
+          owner: id,
+          task: { ...passed().task!, id, root: linked.path },
+          review: passed().review,
+          viewing: null,
+          marks: {},
+        })
+      );
+      expect(late.model.threads).toEqual(m.threads);
+      expect(late.jobs).toEqual([]);
+      expect(late.toasts).toEqual([]);
+    }
+  });
+
+  it('prefers a live sibling, then main, then another checkout over creating a draft', () => {
+    const extra = localTree('/other', 'other', true);
+    const home = { ...desktop(), worktrees: [main, linked, extra] };
+    const start = (m: AppModel, worktreePath: string) =>
+      step({ ...m, loading: false }, M.NewThreadInWorktree({ worktreePath }));
+    const sibling = start(home, linked.path);
+    const other = start(sibling, extra.path);
+    const current = start(other, linked.path);
+    const remove = M.DeleteThread({ id: current.activeThreadId! });
+    const available = { ...current, loading: false };
+    expect(step(available, remove).activeThreadId).toBe(sibling.activeThreadId);
+    const settled = step(
+      available,
+      M.SettleThread({ id: sibling.activeThreadId!, settled: true })
+    );
+    expect(step(settled, remove).activeThreadId).toBe(home.activeThreadId);
+    const archived = step(
+      settled,
+      M.ArchiveThread({ id: home.activeThreadId!, archived: true })
+    );
+    expect(step(archived, remove).activeThreadId).toBe(other.activeThreadId);
+  });
   /** The first project, seventeen generations into a three-step task. */
   const deep = () => {
     const m = desktop();

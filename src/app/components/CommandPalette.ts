@@ -216,8 +216,8 @@ export function paletteItems(m: AppModel) {
       );
       const current = activeThread(m);
       if (current)
-        for (const { title, node, action } of threadActions(current))
-          add(title, node, action);
+        for (const { title, node, action, reason } of threadActions(m, current))
+          if (!reason) add(title, node, action);
       for (const mode of threadFilters)
         if (mode !== m.threadFilterMode)
           add(

@@ -33,13 +33,15 @@ import {
   threadStatus,
   leftDrawer,
   projectPath,
+  resumeBlock,
   threadBadge,
 } from '../state/threads';
 import { icon, iconButton, input } from './controls';
 import { splitter } from './Splitter';
 
-export function threadActions(s: ThreadSession) {
+export function threadActions(m: AppModel, s: ThreadSession) {
   const { id, pinned, settled, archived } = s;
+  const blocked = resumeBlock(m, s);
   return [
     {
       title: pinned ? 'Unpin task' : 'Pin task',
@@ -50,6 +52,7 @@ export function threadActions(s: ThreadSession) {
       title: settled ? 'Unsettle task' : 'Settle task',
       node: settled ? Undo2 : Check,
       action: M.SettleThread({ id, settled: !settled }),
+      reason: settled ? blocked : undefined,
     },
     {
       title: 'Mark task unread',
@@ -60,6 +63,7 @@ export function threadActions(s: ThreadSession) {
       title: archived ? 'Unarchive task' : 'Archive task',
       node: archived ? ArchiveRestore : Archive,
       action: M.ArchiveThread({ id, archived: !archived }),
+      reason: archived ? blocked : undefined,
     },
   ];
 }
@@ -142,7 +146,8 @@ function threadRow(h: H, m: AppModel, s: ThreadSession) {
               h,
               (settled ? 'Unsettle ' : 'Settle ') + title,
               M.SettleThread({ id, settled: !settled }),
-              settled ? Undo2 : Check
+              settled ? Undo2 : Check,
+              settled ? resumeBlock(m, s) : undefined
             ),
           iconButton(h, 'Manage ' + title, M.EditThread({ id }), Ellipsis)
         )

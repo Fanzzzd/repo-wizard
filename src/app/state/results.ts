@@ -14,7 +14,12 @@ import { Effect, Schema as S } from 'effect';
 import { Command, Component } from 'effect/ui';
 import * as api from '../../services/tauriApi';
 import type { TrialFile, TrialReceipt } from '../../types';
-import { M, type AppMessage, type ReviewSessionState } from '../types';
+import {
+  M,
+  type AppMessage,
+  type AppModel,
+  type ReviewSessionState,
+} from '../types';
 import type { Transition } from './AppStore';
 
 import { idle } from './domain';
@@ -87,19 +92,45 @@ async function readTask(
     ...(error ? { error } : {}),
   });
 }
+// Only unsolicited reads can be superseded. A failed write may also reload
+// the result, but its conflict still belongs to the action the user took.
+async function backgroundRead(task: TrialTask, refresh: boolean) {
+  try {
+    return await readTask(task, null, undefined, refresh);
+  } catch (error) {
+    const { id, root, generation } = task;
+    return M.Failed({
+      scope: 'trial',
+      owner: id,
+      error: engineError(error),
+      backgroundRead: { id, root, generation },
+    });
+  }
+}
+
+export function superseded(
+  m: AppModel,
+  requested: Pick<TrialTask, 'id' | 'root' | 'generation'>
+) {
+  return (
+    m.runs.length > 0 ||
+    (!!m.task &&
+      sameTask(m.task, requested) &&
+      m.task.generation > requested.generation)
+  );
+}
+
 export const OpenTask = Command.make(
   'OpenTask',
   { args: { rootPath: str, owner: str, error: S.optionalKey(str) } },
   a =>
-    engine(a.owner, async () =>
-      api.hasTauriIpc()
-        ? readTask(
-            await api.openOrCreateTask(a.rootPath, a.owner),
-            null,
-            a.error
-          )
-        : Component.noop
-    )
+    engine(a.owner, async () => {
+      if (!api.hasTauriIpc()) return Component.noop;
+      const task = await api.openOrCreateTask(a.rootPath, a.owner);
+      return a.error
+        ? readTask(task, null, a.error)
+        : backgroundRead(task, false);
+    })
 );
 export const Inspect = Command.make(
   'InspectStep',
@@ -112,7 +143,7 @@ export const Recheck = Command.make(
   ({ task }) =>
     engine(task.id, async () => {
       await new Promise(resolve => setTimeout(resolve, 250));
-      return readTask(task, null, undefined, true);
+      return backgroundRead(task, true);
     })
 );
 async function change(target: TaskTarget, op: () => Promise<TrialTask>) {
@@ -238,19 +269,11 @@ export function updateResult(t: Transition, msg: AppMessage): boolean {
   const sample = isDemoPath(m.rootPath);
   const busy = m.reviewBusy || !!m.runs.length || !!m.preparing;
   const warn = (text: string) => notice(text, 'warning');
-  const moving = () => patch({ reviewBusy: true, reviewError: '', menu: null });
+  const moving = () =>
+    patch({ reviewBusy: true, reviewError: '', menu: null, recheck: 'idle' });
   switch (msg._tag) {
     case 'TaskLoaded': {
-      if (
-        msg.owner !== m.activeThreadId ||
-        m.runs.length ||
-        // Generations order the versions of one task in one folder. The
-        // count of any other task says nothing about this answer.
-        (task &&
-          sameTask(task, msg.task) &&
-          task.generation > msg.task.generation)
-      )
-        break;
+      if (msg.owner !== m.activeThreadId || superseded(m, msg.task)) break;
       const again = m.recheck === 'dirty';
       if (msg.refresh && (m.viewing || m.reviewBusy)) {
         patch({ recheck: 'idle' });

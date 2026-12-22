@@ -58,10 +58,20 @@ export const iconButton = (
   h: H,
   label: string,
   onPress: AppMessage,
-  node: IconNode = X
+  node: IconNode = X,
+  disabledReason?: string
 ) =>
-  Button(h, { variant: 'ghost', size: 'icon-sm', onPress })
-    .attrs({ 'aria-label': label, title: label })
+  Button(h, {
+    variant: 'ghost',
+    size: 'icon-sm',
+    onPress,
+    props: { disabled: !!disabledReason },
+  })
+    .attrs({
+      'aria-label': label,
+      title: disabledReason ?? label,
+      'aria-description': disabledReason,
+    })
     .children(icon(h, node));
 export const toggleButton = (
   h: H,

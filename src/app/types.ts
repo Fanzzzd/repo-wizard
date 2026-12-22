@@ -709,6 +709,9 @@ export const AppMessage = UiSchema.TaggedEnum({
     error: str,
     version: S.optionalKey(num),
     owner: S.optionalKey(str),
+    backgroundRead: S.optionalKey(
+      S.Struct({ id: str, root: str, generation: num })
+    ),
   },
 });
 export type AppMessage = typeof AppMessage.Type;

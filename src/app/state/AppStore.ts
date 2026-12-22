@@ -9,6 +9,7 @@ import {
   hydrate,
   leftDrawer,
   projectPath,
+  refreshWorktrees,
   restoreThreads,
   rightDrawer,
   syncThread,
@@ -130,7 +131,7 @@ export function transition(previous: AppModel, message: AppMessage) {
   const owner = eventOwner(model, message);
   if (owner && owner !== model.activeThreadId) {
     const s = model.threads.find(s => s.id === owner);
-    if (s) {
+    if (s && folderAvailable(model, s)) {
       const foreground = model;
       model = {
         ...foreground,
@@ -580,6 +581,7 @@ function update(t: Transition, msg: AppMessage): void {
           trustNotice: m.trustNotice ?? '',
         });
         restoreThreads(t, msg.project, msg.worktrees ?? []);
+        if (!t.model.activeThreadId) break;
         send(M.DiscoverAcp());
         // Recover interrupted sessions and bring back the open results of
         // every folder this project's tasks work in. A task whose worktree
@@ -597,17 +599,9 @@ function update(t: Transition, msg: AppMessage): void {
         }
         issue(cmd.DetectCheck.make({ rootPath: msg.rootPath }));
       }
-      if (!msg.project && msg.worktrees?.length && !isDemoPath(rootPath)) {
-        const trees = msg.worktrees;
-        patch({
-          worktrees: trees,
-          threads: t.model.threads.map(s => {
-            const w = trees.find(w => w.path === s.worktreePath);
-            return w && w.branch && w.branch !== s.branch
-              ? { ...s, branch: w.branch }
-              : s;
-          }),
-        });
+      if (!msg.project && msg.worktrees && !isDemoPath(rootPath)) {
+        refreshWorktrees(t, msg.worktrees);
+        if (t.model.rootPath !== rootPath) break;
       }
       patch({
         files,
@@ -1242,6 +1236,11 @@ function update(t: Transition, msg: AppMessage): void {
       break;
     case 'Failed': {
       const { scope, version } = msg;
+      if (
+        msg.backgroundRead &&
+        (m.reviewBusy || m.viewing || results.superseded(m, msg.backgroundRead))
+      )
+        break;
       if (
         version !== undefined &&
         version !==

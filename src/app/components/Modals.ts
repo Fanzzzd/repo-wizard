@@ -768,6 +768,8 @@ function threadDialog(
           )
       );
   const rename = M.RenameThread({ id, title: m.threadTitle });
+  const actions = threadActions(m, s);
+  const reason = actions.find(action => action.reason)?.reason;
   return h.div.class('rw-stack').children(
     h.strong(s.title),
     h.small
@@ -775,13 +777,15 @@ function threadDialog(
       .children(s.branch + ' · ' + (sample ? 'In memory' : s.worktreePath)),
     kind === 'thread'
       ? [
-          h.div
-            .class('rw-thread-options')
-            .children(
-              threadActions(s).map(({ title, node, action }) =>
-                button(h, title, action, node)
-              )
-            ),
+          reason && h.p(reason),
+          h.div.class('rw-thread-options').children(
+            actions.map(({ title, node, action, reason }) =>
+              button(h, title, action, node, 'ghost', !!reason).attrs({
+                title: reason,
+                'aria-description': reason,
+              })
+            )
+          ),
           h.label(
             'Task title',
             input(h, m, 'threadTitle', 'Task title').on('keydown', e =>
