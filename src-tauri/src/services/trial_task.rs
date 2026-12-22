@@ -783,6 +783,12 @@ pub fn task_delete_maybe_missing(
     // A live run holds this same lock. Any run still on disk was interrupted.
     reconcile(&f, &mut t)?;
     t.ensure_idle(expected_generation)?;
+    // A caller that names no generation has not read this task. A change it
+    // never saw is settled in the folder first, for as long as there is one.
+    ensure!(
+        expected_generation.is_some() || t.current().is_none() || !lock.root.is_dir(),
+        "Finish the run or settle the change before deleting this task."
+    );
     clear(&f, t, true).map(drop)
 }
 fn unselect(f: &Folder, id: &str) -> Result<()> {
@@ -822,6 +828,14 @@ fn clear(f: &Folder, mut t: Task, delete: bool) -> Result<Task> {
     }
     let undo = applied(f)?;
     let last = f.folder.join("last.json");
+    // The journal of a write stays, so Undo still reaches it. With its task
+    // deleted it is no longer a result for the folder's next task to import.
+    if delete && last.try_exists()? {
+        let id: String = read(&last)?;
+        if t.writes.iter().any(|w| w.journal_id == id) {
+            fs::remove_file(&last)?;
+        }
+    }
     for id in remove {
         let p = engine::bundle_path(&f.dir, &id)?;
         if !id.starts_with("task-") || undo.as_ref() == Some(&id) || !p.try_exists()? {

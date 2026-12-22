@@ -19,6 +19,8 @@ jobs:
     name: Web Checks, UI Tests & Layout
     # scripts/check_layout.py drives the Chrome that macOS runners ship in /Applications.
     runs-on: macos-latest
+    # The layout check takes a few minutes. A step that stops answering ends here.
+    timeout-minutes: 20
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -66,6 +68,7 @@ jobs:
   rust-headless:
     name: Rust Headless (rw + lib)
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -97,6 +100,7 @@ jobs:
   rust-desktop:
     name: Rust Desktop (clippy + release compile)
     runs-on: ubuntu-22.04
+    timeout-minutes: 45
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -157,6 +161,7 @@ jobs:
   python-bench:
     name: Python Benchmark Tests
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - name: Checkout
         uses: actions/checkout@v4

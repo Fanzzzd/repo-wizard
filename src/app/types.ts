@@ -293,6 +293,12 @@ export const ThreadRound = S.Struct({
   touchedFiles: paths,
   addedLines: num,
   removedLines: num,
+  /**
+   * The word the round's open result showed in the task list. A saved task
+   * keeps no result, so this speaks for it until the engine answers, and for
+   * good once its worktree is gone. Absent in projects saved before it.
+   */
+  badge: S.optionalKey(str),
 });
 export type ThreadRound = typeof ThreadRound.Type;
 export const ThreadDraft = S.Struct({

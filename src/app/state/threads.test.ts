@@ -13,6 +13,7 @@ import { sampleModel } from '../testing';
 import { projectData, transition } from './AppStore';
 import { type Job, SaveProject, watchProject } from './commands';
 import { idle, initialModel, project } from './domain';
+import { migrateProject } from './migrate';
 import { holdingThread, sheetState, sheetTitle } from './sheet';
 import { fileStat } from './trial';
 import {
@@ -54,6 +55,9 @@ const desktop = () =>
 const instructions = (value: string) =>
   M.SetField({ field: 'instructions', value });
 const select = (id: string) => M.SelectThread({ id });
+/** The engine's answer once a task's saved state is gone. */
+const taskDeleted = (id: string, removeWorktree = false, force = false) =>
+  M.TaskDeleted({ id, removeWorktree, force });
 const round = (m: AppModel) => activeRound(activeThread(m)!);
 const argsOf = (jobs: readonly Job[], name: string) =>
   (jobs.find(job => job.name === name) as { args?: unknown } | undefined)?.args;
@@ -179,6 +183,8 @@ function mockDesktop() {
         return linked;
       case 'remove_worktree':
         if (!args.force) throw Error('Worktree has uncommitted changes.');
+        return null;
+      case 'task_delete':
         return null;
       case 'is_binary_file':
         return false;
@@ -594,10 +600,22 @@ describe('Thread workbench', () => {
     const refused = transition(m, M.DeleteThread({ id, removeWorktree: true }));
     expect(refused.jobs).toEqual([]);
     expect(refused.model.activeThreadId).toBe(id);
-    const empty = step(m, instructions('old'), M.DeleteThread({ id }));
+    // The task leaves once the engine has dropped its state, not before.
+    const asked = transition(
+      step(m, instructions('old')),
+      M.DeleteThread({ id })
+    );
+    expect(asked.jobs.map(job => job.name)).toEqual(['DeleteTask']);
+    expect(asked.model).toMatchObject({
+      activeThreadId: id,
+      instructions: 'old',
+      worktreeBusy: true,
+    });
+    const empty = step(asked.model, taskDeleted(id));
     expect(empty.threads).toHaveLength(1);
     expect(empty.activeThreadId).not.toBe(id);
     expect(empty.instructions).toBe('');
+    expect(empty.worktreeBusy).toBe(false);
     const sample = step(demo(), M.NewThread());
     expect(
       step(
@@ -699,25 +717,40 @@ describe('Thread workbench', () => {
     expect(prompt.forceRequired).toBe(false);
     const force = M.DeleteThread({ id, removeWorktree: true, force: true });
     expect(transition(prompt, force).jobs).toHaveLength(0);
-    const dirty = await complete(
-      transition(prompt, M.DeleteThread({ id, removeWorktree: true })),
-      'RemoveWorktree'
+    // The engine drops the task's state, then Git is asked for the checkout.
+    const asked = transition(
+      prompt,
+      M.DeleteThread({ id, removeWorktree: true })
     );
+    expect(asked.jobs.map(job => job.name)).toEqual(['DeleteTask']);
+    expect(invoke).not.toHaveBeenCalledWith(
+      'remove_worktree',
+      expect.anything()
+    );
+    const cleared = await complete(asked, 'DeleteTask');
+    expect(invoke).toHaveBeenLastCalledWith('task_delete', {
+      rootPath: linked.path,
+      taskId: id,
+      expectedGeneration: null,
+    });
+    expect(cleared.jobs.map(job => job.name)).toEqual(['RemoveWorktree']);
+    const dirty = await complete(cleared, 'RemoveWorktree');
     expect(dirty.model).toMatchObject({
       forceRequired: true,
       modal: 'deleteThread',
       activeThreadId: id,
+      worktreeBusy: false,
     });
-    expect(invoke).toHaveBeenCalledWith('remove_worktree', {
+    expect(invoke).toHaveBeenLastCalledWith('remove_worktree', {
       repoPath: root,
       worktreePath: linked.path,
       force: false,
     });
     const removed = await complete(
-      transition(dirty.model, force),
+      await complete(transition(dirty.model, force), 'DeleteTask'),
       'RemoveWorktree'
     );
-    expect(invoke).toHaveBeenCalledWith('remove_worktree', {
+    expect(invoke).toHaveBeenLastCalledWith('remove_worktree', {
       repoPath: root,
       worktreePath: linked.path,
       force: true,
@@ -1373,19 +1406,21 @@ describe('Opening another project', () => {
     const sibling = start(home, linked.path);
     const other = start(sibling, extra.path);
     const current = start(other, linked.path);
-    const remove = M.DeleteThread({ id: current.activeThreadId! });
+    const id = current.activeThreadId!;
+    const remove = (m: AppModel) =>
+      step(m, M.DeleteThread({ id }), taskDeleted(id)).activeThreadId;
     const available = { ...current, loading: false };
-    expect(step(available, remove).activeThreadId).toBe(sibling.activeThreadId);
+    expect(remove(available)).toBe(sibling.activeThreadId);
     const settled = step(
       available,
       M.SettleThread({ id: sibling.activeThreadId!, settled: true })
     );
-    expect(step(settled, remove).activeThreadId).toBe(home.activeThreadId);
+    expect(remove(settled)).toBe(home.activeThreadId);
     const archived = step(
       settled,
       M.ArchiveThread({ id: home.activeThreadId!, archived: true })
     );
-    expect(step(archived, remove).activeThreadId).toBe(other.activeThreadId);
+    expect(remove(archived)).toBe(other.activeThreadId);
   });
   /** The first project, seventeen generations into a three-step task. */
   const deep = () => {
@@ -2203,5 +2238,577 @@ describe('A worktree removed outside the app', () => {
       expect(refused.toasts[0]?.title).toMatch(/^Finish the run/);
       expect(refused.model.threads).toEqual(busy.threads);
     }
+  });
+});
+
+describe('Deleting a task', () => {
+  const second = '/second';
+  const passed = () => sampleModel({ state: 'passed' });
+  const names = (jobs: readonly Job[]) => jobs.map(job => job.name);
+  const taskOf = (m: AppModel, id: string) => m.threads.find(s => s.id === id);
+  const ids = (m: AppModel) => m.threads.map(s => s.id);
+  /** What the engine says about a task nobody read, with a change waiting. */
+  const refusal =
+    'An internal error occurred: Finish the run or settle the change before deleting this task.';
+  /** The project as it is written to disk and read back. */
+  const stored = (m: AppModel) =>
+    Schema.decodeUnknownSync(Project)(
+      migrateProject(JSON.parse(JSON.stringify(projectData(m))))
+    );
+  const load = (
+    from: AppModel,
+    rootPath: string,
+    saved: Project,
+    worktrees: AppModel['worktrees']
+  ) => {
+    const opening = transition(from, M.OpenProject({ rootPath }));
+    return transition(
+      opening.model,
+      M.LoadedWorkspace({
+        rootPath,
+        tree: tree(rootPath),
+        project: saved,
+        worktrees,
+        version: opening.model.loadVersion,
+      })
+    );
+  };
+  const flags = ['open', 'settled', 'archived'] as const;
+  const sources = ['read', 'restarted', 'reopened'] as const;
+  /**
+   * One task on main, in front, and one alone in the linked checkout. That
+   * one was either read from the engine in this window, or comes back from
+   * disk unread: after a restart, or after another project was open.
+   */
+  function arrange(
+    flag: (typeof flags)[number],
+    source: (typeof sources)[number],
+    present: boolean
+  ) {
+    const home = desktop();
+    const away = step(
+      home,
+      M.NewThreadInWorktree({ worktreePath: linked.path })
+    );
+    const id = away.activeThreadId!,
+      homeId = home.activeThreadId!;
+    const task = {
+      ...passed().task!,
+      id,
+      root: '/canonical/worktree',
+      generation: 7,
+      pointer: null,
+      steps: [],
+    };
+    const loaded =
+      source === 'read'
+        ? step(
+            { ...away, loading: false },
+            M.TaskLoaded({
+              owner: id,
+              task,
+              review: null,
+              viewing: null,
+              marks: {},
+            })
+          )
+        : away;
+    const back = step({ ...loaded, loading: false }, select(homeId));
+    const filed = step(
+      { ...back, loading: false },
+      ...(flag === 'settled'
+        ? [M.SettleThread({ id, settled: true })]
+        : flag === 'archived'
+          ? [M.ArchiveThread({ id, archived: true })]
+          : [])
+    );
+    const worktrees = present ? [main, linked] : [main];
+    const restored =
+      source === 'read'
+        ? { model: { ...filed, worktrees }, jobs: [] as readonly Job[] }
+        : source === 'restarted'
+          ? load(initialModel(), root, stored(filed), worktrees)
+          : load(
+              load(filed, second, project, [localTree(second)]).model,
+              root,
+              stored(filed),
+              worktrees
+            );
+    const start = { ...restored.model, loading: false };
+    expect(start.activeThreadId).toBe(homeId);
+    expect(taskOf(start, id)).toMatchObject({
+      worktreePath: linked.path,
+      settled: flag === 'settled',
+      archived: flag === 'archived',
+      task: source === 'read' ? task : null,
+    });
+    return { id, homeId, start, task, opened: restored.jobs };
+  }
+
+  for (const flag of flags)
+    for (const source of sources)
+      for (const present of [true, false])
+        for (const removeWorktree of present ? [false, true] : [false])
+          it(`asks the engine first: ${flag} task, ${source}, folder ${
+            present ? 'present' : 'gone'
+          }, ${removeWorktree ? 'checkout removed' : 'files kept'}`, () => {
+            const { id, homeId, start, task } = arrange(flag, source, present);
+            let asking = transition(start, M.DeleteThread({ id }));
+            if (present) {
+              // The last task of a managed checkout asks what to do with it.
+              expect(asking.jobs).toEqual([]);
+              expect(asking.model).toMatchObject({
+                modal: 'deleteThread',
+                threadTarget: id,
+              });
+              asking = transition(
+                asking.model,
+                M.DeleteThread({ id, removeWorktree })
+              );
+            }
+            expect(asking.toasts).toEqual([]);
+            expect(names(asking.jobs)).toEqual(['DeleteTask']);
+            expect(argsOf(asking.jobs, 'DeleteTask')).toEqual({
+              rootPath: source === 'read' ? task.root : linked.path,
+              id,
+              generation: source === 'read' ? task.generation : null,
+              removeWorktree,
+              force: false,
+            });
+            // Until the engine answers, the task is listed and nothing else starts.
+            expect(ids(asking.model)).toEqual(ids(start));
+            expect(asking.model).toMatchObject({
+              worktreeBusy: true,
+              threadTarget: id,
+            });
+            expect(asking.model.worktrees).toEqual(start.worktrees);
+            const waiting = transition(
+              asking.model,
+              M.DeleteThread({ id: homeId })
+            );
+            expect(waiting.jobs).toEqual([]);
+            expect(waiting.toasts[0]?.title).toMatch(/^Wait for the current/);
+
+            const answered = transition(
+              asking.model,
+              taskDeleted(id, removeWorktree)
+            );
+            expect(answered.toasts).toEqual([]);
+            if (!removeWorktree) {
+              expect(answered.jobs).toEqual([]);
+              expect(ids(answered.model)).toEqual([homeId]);
+              expect(answered.model.worktrees).toEqual(start.worktrees);
+              expect(answered.model).toMatchObject({
+                activeThreadId: homeId,
+                rootPath: root,
+                worktreeBusy: false,
+                modal: null,
+                threadTarget: null,
+              });
+              expect(stored(answered.model).threads?.map(s => s.id)).toEqual([
+                homeId,
+              ]);
+              return;
+            }
+            // The checkout goes next, straight from the engine's answer.
+            expect(names(answered.jobs)).toEqual(['RemoveWorktree']);
+            expect(argsOf(answered.jobs, 'RemoveWorktree')).toEqual({
+              repoPath: root,
+              id,
+              worktreePath: linked.path,
+              force: false,
+            });
+            expect(taskOf(answered.model, id)).toMatchObject({ task: null });
+            expect(answered.model).toMatchObject({
+              worktreeBusy: true,
+              modal: 'deleteThread',
+              threadTarget: id,
+              worktreeError: '',
+            });
+            expect(answered.model.worktrees).toEqual(start.worktrees);
+            const removed = transition(
+              answered.model,
+              M.WorktreeRemoved({ id })
+            );
+            expect(removed.jobs).toEqual([]);
+            expect(ids(removed.model)).toEqual([homeId]);
+            expect(removed.model.worktrees).toEqual([main]);
+            expect(removed.model).toMatchObject({
+              activeThreadId: homeId,
+              worktreeBusy: false,
+              modal: null,
+              threadTarget: null,
+              forceRequired: false,
+            });
+          });
+
+  it('opens no archived task on load, so only the engine knows what it holds', () => {
+    for (const source of ['restarted', 'reopened'] as const) {
+      const { id, homeId, opened } = arrange('archived', source, true);
+      expect(
+        opened
+          .filter(job => job.name === 'OpenTask')
+          .map(job => (job as { args?: unknown }).args)
+      ).toEqual([{ owner: homeId, rootPath: root }]);
+      expect(JSON.stringify(opened)).not.toContain(id);
+    }
+  });
+
+  it('clears an archived task in the engine after a restart, with its files kept or its checkout removed', async () => {
+    for (const removeWorktree of [false, true]) {
+      const { invoke } = mockDesktop();
+      const { id, homeId, start } = arrange('archived', 'restarted', true);
+      const prompt = step(start, M.DeleteThread({ id }));
+      const cleared = await complete(
+        transition(prompt, M.DeleteThread({ id, removeWorktree })),
+        'DeleteTask'
+      );
+      expect(invoke.mock.calls).toEqual([
+        [
+          'task_delete',
+          { rootPath: linked.path, taskId: id, expectedGeneration: null },
+        ],
+      ]);
+      if (!removeWorktree) {
+        expect(cleared.jobs).toEqual([]);
+        expect(ids(cleared.model)).toEqual([homeId]);
+        expect(cleared.model.worktrees).toEqual([main, linked]);
+        continue;
+      }
+      expect(ids(cleared.model)).toEqual(ids(start));
+      invoke.mockResolvedValueOnce(null);
+      const removed = await complete(cleared, 'RemoveWorktree');
+      expect(invoke.mock.calls.map(([name]) => name)).toEqual([
+        'task_delete',
+        'remove_worktree',
+      ]);
+      expect(invoke).toHaveBeenLastCalledWith('remove_worktree', {
+        repoPath: root,
+        worktreePath: linked.path,
+        force: false,
+      });
+      expect(removed.toasts).toEqual([]);
+      expect(ids(removed.model)).toEqual([homeId]);
+      expect(removed.model.worktrees).toEqual([main]);
+      expect(removed.model).toMatchObject({ worktreeBusy: false, modal: null });
+    }
+  });
+
+  it('retries a dirty checkout with force: the engine is asked again and has nothing left to delete', async () => {
+    const { invoke } = mockDesktop();
+    const { id, homeId, start } = arrange('archived', 'restarted', true);
+    const remove = M.DeleteThread({ id, removeWorktree: true }),
+      force = M.DeleteThread({ id, removeWorktree: true, force: true });
+    const prompt = step(start, M.DeleteThread({ id }));
+    // Force is offered only after Git refused a normal removal.
+    const early = transition(prompt, force);
+    expect(early.jobs).toEqual([]);
+    expect(early.toasts[0]?.title).toBe('Try normal removal first.');
+
+    const dirty = await complete(
+      await complete(transition(prompt, remove), 'DeleteTask'),
+      'RemoveWorktree'
+    );
+    expect(dirty.toasts).toEqual([
+      { title: 'Worktree has uncommitted changes.', type: 'error' },
+    ]);
+    expect(dirty.jobs).toEqual([]);
+    expect(dirty.model).toMatchObject({
+      modal: 'deleteThread',
+      threadTarget: id,
+      worktreeBusy: false,
+      forceRequired: true,
+      worktreeError: 'Worktree has uncommitted changes.',
+    });
+    // The task is still listed, in its checkout, with nothing read into it.
+    expect(taskOf(dirty.model, id)).toMatchObject({
+      archived: true,
+      task: null,
+      worktreePath: linked.path,
+    });
+    expect(dirty.model.worktrees).toEqual([main, linked]);
+
+    // Cancel leaves it there. Nothing holds the dialog or the list.
+    const cancelled = step(dirty.model, M.CloseModal());
+    expect(cancelled).toMatchObject({
+      modal: null,
+      threadTarget: null,
+      forceRequired: false,
+      worktreeBusy: false,
+    });
+    expect(ids(cancelled)).toEqual(ids(start));
+
+    const retry = transition(dirty.model, force);
+    expect(names(retry.jobs)).toEqual(['DeleteTask']);
+    expect(argsOf(retry.jobs, 'DeleteTask')).toEqual({
+      rootPath: linked.path,
+      id,
+      generation: null,
+      removeWorktree: true,
+      force: true,
+    });
+    expect(retry.model).toMatchObject({
+      worktreeBusy: true,
+      modal: 'deleteThread',
+      forceRequired: true,
+      worktreeError: '',
+    });
+    const again = await complete(retry, 'DeleteTask');
+    expect(names(again.jobs)).toEqual(['RemoveWorktree']);
+    expect(argsOf(again.jobs, 'RemoveWorktree')).toMatchObject({ force: true });
+    expect(ids(again.model)).toEqual(ids(start));
+    const removed = await complete(again, 'RemoveWorktree');
+    expect(
+      invoke.mock.calls.map(([name, args]) => [
+        name,
+        name === 'task_delete' ? args.expectedGeneration : args.force,
+      ])
+    ).toEqual([
+      ['task_delete', null],
+      ['remove_worktree', false],
+      ['task_delete', null],
+      ['remove_worktree', true],
+    ]);
+    expect(removed.toasts).toEqual([]);
+    expect(removed.jobs).toEqual([]);
+    expect(ids(removed.model)).toEqual([homeId]);
+    expect(removed.model.worktrees).toEqual([main]);
+    expect(removed.model).toMatchObject({
+      modal: null,
+      threadTarget: null,
+      worktreeBusy: false,
+      forceRequired: false,
+      worktreeError: '',
+    });
+
+    // The files can also stay after Git refused: the task leaves, the checkout does not.
+    const kept = await complete(
+      transition(dirty.model, M.DeleteThread({ id, removeWorktree: false })),
+      'DeleteTask'
+    );
+    expect(kept.jobs).toEqual([]);
+    expect(ids(kept.model)).toEqual([homeId]);
+    expect(kept.model.worktrees).toEqual([main, linked]);
+    expect(kept.model).toMatchObject({ modal: null, forceRequired: false });
+  });
+
+  it('keeps the task and frees the list when the engine will not delete it', async () => {
+    const { invoke } = mockDesktop();
+    const busy =
+      'An internal error occurred: Another Repo Wizard session (rw tui, pid 4242) is running in this folder.';
+    for (const [error, removeWorktree] of [
+      [refusal, false],
+      [refusal, true],
+      [busy, true],
+    ] as const) {
+      const { id, start } = arrange('archived', 'restarted', true);
+      const prompt = step(start, M.DeleteThread({ id }));
+      const asked = transition(prompt, M.DeleteThread({ id, removeWorktree }));
+      invoke.mockClear();
+      invoke.mockRejectedValueOnce(error);
+      const failed = await complete(asked, 'DeleteTask');
+      expect(failed.toasts).toEqual([{ title: error, type: 'error' }]);
+      // Nothing was removed and nothing further was asked for.
+      expect(failed.jobs).toEqual([]);
+      expect(invoke.mock.calls.map(([name]) => name)).toEqual(['task_delete']);
+      expect(failed.model.threads).toEqual(prompt.threads);
+      expect(failed.model.worktrees).toEqual([main, linked]);
+      expect(failed.model).toMatchObject({
+        worktreeBusy: false,
+        modal: 'deleteThread',
+        threadTarget: id,
+        forceRequired: false,
+        worktreeError: '',
+      });
+      // The dialog closes, the list answers, and the delete can be asked again.
+      expect(step(failed.model, M.CloseModal())).toMatchObject({
+        modal: null,
+        threadTarget: null,
+      });
+      expect(
+        step(failed.model, M.CloseModal(), M.NewThread()).activeThreadId
+      ).not.toBe(start.activeThreadId);
+      expect(
+        names(
+          transition(failed.model, M.DeleteThread({ id, removeWorktree })).jobs
+        )
+      ).toEqual(['DeleteTask']);
+    }
+
+    // A task with no checkout of its own is deleted from its own dialog.
+    const home = desktop(),
+      id = home.activeThreadId!;
+    const managing = step(home, M.EditThread({ id }));
+    invoke.mockRejectedValueOnce(busy);
+    const failed = await complete(
+      transition(managing, M.DeleteThread({ id })),
+      'DeleteTask'
+    );
+    expect(failed.toasts).toEqual([{ title: busy, type: 'error' }]);
+    expect(failed.model).toMatchObject({
+      activeThreadId: id,
+      worktreeBusy: false,
+      modal: 'thread',
+      threadTarget: id,
+    });
+    expect(ids(failed.model)).toEqual([id]);
+  });
+
+  it('hears the engine after the dialog moved on to something else', () => {
+    const home = desktop(),
+      id = home.activeThreadId!;
+    const asking = transition(
+      step(home, M.EditThread({ id })),
+      M.DeleteThread({ id })
+    );
+    expect(names(asking.jobs)).toEqual(['DeleteTask']);
+    // Another button in the same dialog closes it while the engine works.
+    const pinned = step(asking.model, M.PinThread({ id, pinned: true }));
+    expect(pinned).toMatchObject({
+      modal: null,
+      threadTarget: null,
+      worktreeBusy: true,
+    });
+    const deleted = transition(pinned, taskDeleted(id));
+    expect(deleted.toasts).toEqual([]);
+    expect(ids(deleted.model)).not.toContain(id);
+    expect(deleted.model.worktreeBusy).toBe(false);
+    expect(activeThread(deleted.model)).toMatchObject({ worktreePath: root });
+  });
+});
+
+describe('The status of a task after a restart', () => {
+  const taskOf = (m: AppModel, id: string) => m.threads.find(s => s.id === id)!;
+  const stored = (m: AppModel) =>
+    migrateProject(JSON.parse(JSON.stringify(projectData(m))));
+  const restart = (saved: unknown, worktrees: AppModel['worktrees']) =>
+    transition(
+      initialModel(),
+      M.LoadedWorkspace({
+        rootPath: root,
+        tree: tree(root),
+        project: Schema.decodeUnknownSync(Project)(saved),
+        worktrees,
+        version: 0,
+      })
+    );
+  /** A result on the task in the linked checkout, with main back in front. */
+  const withResult = (verdict: VerdictId) => {
+    const home = desktop();
+    const away = step(
+      home,
+      M.NewThreadInWorktree({ worktreePath: linked.path })
+    );
+    const id = away.activeThreadId!;
+    const run = runOf('run-1', 'edit', linked.path);
+    const done = step(
+      live({ ...away, loading: false }, run),
+      ended(run.id, verdict)
+    );
+    const back = step(
+      { ...done, loading: false },
+      select(home.activeThreadId!)
+    );
+    return { id, homeId: home.activeThreadId!, m: { ...back, loading: false } };
+  };
+  const words: [VerdictId, string][] = [
+    ['run_stopped', 'Failed'],
+    ['check_failed', 'Failed'],
+    ['passed', 'Ready'],
+    ['stale', 'Stale'],
+    ['no_change', 'No change'],
+  ];
+
+  for (const [verdict, word] of words)
+    it(`still says ${word} for a ${verdict} result whose worktree was removed`, () => {
+      const { id, homeId, m } = withResult(verdict);
+      expect(threadBadge(taskOf(m, id))).toBe(word);
+      expect(threadStatus(taskOf(m, id))).toBe('review');
+      // The checkout is removed while the app runs. The result stays in view.
+      const gone = { ...m, worktrees: [main] };
+      expect(threadBadge(taskOf(gone, id))).toBe(word);
+
+      const saved = stored(gone);
+      const restored = restart(saved, [main]);
+      const row = taskOf(restored.model, id);
+      // No result is saved and no folder is left to ask the engine about.
+      expect(row).toMatchObject({ review: null, task: null, reviewError: '' });
+      expect(JSON.stringify(restored.jobs)).not.toContain(linked.path);
+      expect(restored.model.activeThreadId).toBe(homeId);
+      expect(threadBadge(row)).toBe(word);
+      expect(threadStatus(row)).toBe('review');
+      expect(threadGroups(restored.model).lists.all).toContain(row);
+      expect(threadGroups(restored.model).lists.active).not.toContain(row);
+      // A second restart reads the same word back.
+      const again = restart(stored(restored.model), [main]);
+      expect(threadBadge(taskOf(again.model, id))).toBe(word);
+      expect(threadStatus(taskOf(again.model, id))).toBe('review');
+    });
+
+  it('reads a project saved without the status word as before', () => {
+    const { id, m } = withResult('passed');
+    const saved = stored({ ...m, worktrees: [main] }) as {
+      threads: { id: string; rounds: Record<string, unknown>[] }[];
+    };
+    for (const thread of saved.threads)
+      for (const round of thread.rounds) {
+        if (thread.id === id) expect(round.badge).toBe('Ready');
+        else expect(round).not.toHaveProperty('badge');
+        delete round.badge;
+      }
+    const restored = restart(saved, [main]);
+    const row = taskOf(restored.model, id);
+    expect(activeRound(row)).toMatchObject({ status: 'reviewing' });
+    expect(activeRound(row)).not.toHaveProperty('badge');
+    expect(threadBadge(row)).toBe('Draft');
+    expect(threadStatus(row)).toBe('idle');
+  });
+
+  it('lets the engine have the last word while the folder is still there', () => {
+    const { id, m } = withResult('passed');
+    const restored = restart(stored(m), [main, linked]);
+    const jobs = restored.jobs
+      .filter(job => job.name === 'OpenTask')
+      .map(job => (job as { args?: unknown }).args);
+    expect(jobs).toContainEqual({ owner: id, rootPath: linked.path });
+    // Until it answers, the task shows what it showed when it was saved.
+    expect(threadBadge(taskOf(restored.model, id))).toBe('Ready');
+    const task = {
+      ...sampleModel({ state: 'passed' }).task!,
+      id,
+      root: linked.path,
+    };
+    const answer = (review: AppModel['review']) =>
+      step(
+        restored.model,
+        M.TaskLoaded({ owner: id, task, review, viewing: null, marks: {} })
+      );
+    // The engine holds no result any more: the goal is a draft again.
+    const dropped = taskOf(answer(null), id);
+    expect(threadBadge(dropped)).toBe('Draft');
+    expect(activeRound(dropped)).not.toHaveProperty('badge');
+    // The folder moved on: the result it still holds is stale.
+    const stale = sampleModel({ state: 'stale' }).review!;
+    const moved = taskOf(answer(stale), id);
+    expect(threadBadge(moved)).toBe('Stale');
+    expect(activeRound(moved)).toMatchObject({
+      status: 'reviewing',
+      badge: 'Stale',
+    });
+  });
+
+  it('drops the word with the result it described', () => {
+    const { id, m } = withResult('passed');
+    const front = step(m, select(id));
+    expect(activeRound(activeThread(front)!)).toMatchObject({ badge: 'Ready' });
+    const closed = step(
+      { ...front, loading: false, review: null },
+      M.ThreadClockTick()
+    );
+    expect(activeRound(activeThread(closed)!)).toMatchObject({
+      status: 'draft',
+    });
+    expect(activeRound(activeThread(closed)!)).not.toHaveProperty('badge');
+    expect(threadBadge(activeThread(closed)!)).toBe('Draft');
   });
 });

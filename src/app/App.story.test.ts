@@ -900,6 +900,11 @@ describe('Trial run on the desktop', () => {
     const draft = step(
       { ...kept, loading: false },
       M.DeleteThread({ id: home.activeThreadId! }),
+      M.TaskDeleted({
+        id: home.activeThreadId!,
+        removeWorktree: false,
+        force: false,
+      }),
       M.ToggleSettled()
     );
     const rail = show(draft);

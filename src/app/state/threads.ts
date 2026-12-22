@@ -182,12 +182,29 @@ export function makeThread(
 function working(s: ThreadSession | AppModel) {
   return !!(s.runs.length || s.preparing || (s.reviewBusy && !s.review));
 }
+/** The word an open result shows in the rail. */
+function resultBadge({ receipt }: NonNullable<AppModel['review']>) {
+  if (isApplied(receipt)) return 'Applied';
+  if (toneOf(receipt) === 'bad') return 'Failed';
+  if (receipt.verdict_id === 'stale') return 'Stale';
+  return canAccept(receipt) ? 'Ready' : 'No change';
+}
+/**
+ * The word a result left on its round. A task is saved without its result,
+ * so after a restart the round speaks for it: until the engine answers, and
+ * for good when the worktree is gone and there is no folder to ask about.
+ */
+function savedBadge(s: ThreadSession) {
+  const round = activeRound(s);
+  return round.status === 'reviewing' ? round.badge : undefined;
+}
 export function threadStatus(s: ThreadSession): ThreadStatus {
   if (working(s)) return 'working';
   if (s.review) return 'review';
   const { status } = activeRound(s);
   if (status === 'failed' || s.reviewError) return 'failed';
   if (status === 'applied' || status === 'done') return 'done';
+  if (savedBadge(s)) return 'review';
   return 'idle';
 }
 /** The one status word a task shows in the rail. */
@@ -195,13 +212,8 @@ export function threadBadge(s: ThreadSession) {
   switch (threadStatus(s)) {
     case 'working':
       return 'Working';
-    case 'review': {
-      const receipt = s.review!.receipt;
-      if (isApplied(receipt)) return 'Applied';
-      if (toneOf(receipt) === 'bad') return 'Failed';
-      if (receipt.verdict_id === 'stale') return 'Stale';
-      return canAccept(receipt) ? 'Ready' : 'No change';
-    }
+    case 'review':
+      return s.review ? resultBadge(s.review) : savedBadge(s)!;
     case 'failed':
       return 'Failed';
     case 'done':
@@ -300,14 +312,17 @@ function outcome(
         ' file' +
         (touchedFiles.length === 1 ? '' : 's')
       : status;
+  // The word belongs to the result this round holds now, or to none.
+  const { badge: _, ...kept } = round;
   return {
-    ...round,
+    ...kept,
     instructions: m.instructions,
     mode: m.taskMode,
     status,
     summary,
     touchedFiles,
     ...delta,
+    ...(status === 'reviewing' && review ? { badge: resultBadge(review) } : {}),
   };
 }
 export function snapshot(
@@ -709,19 +724,32 @@ export function updateThreads(t: Transition, msg: AppMessage) {
     activate(t, s);
   }
   if (!active) return;
-  if (msg._tag === 'TaskDeleted' && msg.id === m.threadTarget) {
+  // The engine's answer names its task, so it is heard whatever the dialog
+  // shows by now. Nothing else takes a task off the list or starts on its
+  // checkout.
+  if (msg._tag === 'TaskDeleted') {
     const s = m.threads.find(s => s.id === msg.id);
-    if (!s) return;
+    if (!s) return patch({ worktreeBusy: false });
     if (!msg.removeWorktree) return removeSession(t, s, false);
+    // The saved state is gone and the checkout is next. The task stays
+    // listed until Git has removed it, so a refusal can be read and retried.
     patch({
       threads: m.threads.map(item =>
         item === s ? { ...item, task: null } : item
       ),
       ...(m.activeThreadId === s.id ? { task: null } : {}),
-      worktreeBusy: false,
+      threadTarget: s.id,
+      modal: 'deleteThread',
+      worktreeBusy: true,
+      worktreeError: '',
     });
-    return t.send(
-      M.DeleteThread({ id: s.id, removeWorktree: true, force: msg.force })
+    return issue(
+      cmd.RemoveWorktree.make({
+        repoPath: projectPath(m),
+        id: s.id,
+        worktreePath: s.worktreePath,
+        force: msg.force,
+      })
     );
   }
   if (msg._tag === 'WorktreeCreated' && m.worktreeBusy) {
@@ -917,53 +945,35 @@ export function updateThreads(t: Transition, msg: AppMessage) {
           forceRequired: false,
           worktreeError: '',
         });
-      if (!sample && (s.task || !folderAvailable(m, s))) {
-        if (
-          msg.force &&
-          !(
-            m.threadTarget === s.id &&
-            m.forceRequired &&
-            m.modal === 'deleteThread'
-          )
-        )
-          return warn('Try normal removal first.');
-        patch({ worktreeBusy: true, threadTarget: s.id });
-        issue(
-          cmd.DeleteTask.make({
-            rootPath: s.task?.root ?? s.worktreePath,
-            id: s.id,
-            generation: s.task?.generation ?? null,
-            removeWorktree: !!msg.removeWorktree,
-            force: !!msg.force,
-          })
-        );
+      // The sample lives in memory. No engine holds anything for it.
+      if (sample) {
+        removeSession(t, s, !!msg.removeWorktree);
         break;
       }
-      if (msg.removeWorktree && !sample) {
-        if (
-          msg.force &&
-          !(
-            m.threadTarget === s.id &&
-            m.forceRequired &&
-            m.modal === 'deleteThread'
-          )
+      if (
+        msg.force &&
+        !(
+          m.threadTarget === s.id &&
+          m.forceRequired &&
+          m.modal === 'deleteThread'
         )
-          return warn('Try normal removal first.');
-        patch({
-          threadTarget: s.id,
-          modal: 'deleteThread',
-          worktreeBusy: true,
-          worktreeError: '',
-        });
-        issue(
-          cmd.RemoveWorktree.make({
-            repoPath: projectPath(m),
-            id: s.id,
-            worktreePath: s.worktreePath,
-            force: !!msg.force,
-          })
-        );
-      } else removeSession(t, s, !!msg.removeWorktree);
+      )
+        return warn('Try normal removal first.');
+      // Every task is deleted in the engine first, whether or not its state
+      // was read into this window: an archived task is never opened, and the
+      // terminal would resume whatever was left behind. TaskDeleted does the
+      // rest. A task without a generation was not read, and the engine keeps
+      // it if a change still waits in its folder.
+      patch({ worktreeBusy: true, threadTarget: s.id, worktreeError: '' });
+      issue(
+        cmd.DeleteTask.make({
+          rootPath: s.task?.root ?? s.worktreePath,
+          id: s.id,
+          generation: s.task?.generation ?? null,
+          removeWorktree: !!msg.removeWorktree,
+          force: !!msg.force,
+        })
+      );
       break;
     }
   }

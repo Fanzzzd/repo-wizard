@@ -740,6 +740,67 @@ fn deletion_checks_the_saved_folder_and_the_generation_after_recovery() -> Resul
     Ok(())
 }
 
+#[tokio::test]
+async fn deleting_an_unread_task_waits_for_a_change_its_folder_still_holds() -> Result<()> {
+    const REFUSAL: &str = "Finish the run or settle the change before deleting this task.";
+    let (temp, lock, t) = fixture()?;
+    let f = Folder::open(&lock)?;
+    let file = path(&f, &t.id)?;
+    let active = f.folder.join("active_task.json");
+
+    // A step no client has read waits in a folder that is still in place.
+    let pending = run(&lock, &t, "append").await?.task;
+    let step = engine::bundle_path(&f.dir, &pending.current().unwrap().run_id)?;
+    for _ in 0..2 {
+        let refused = task_delete_maybe_missing(&lock, &t.id, None).unwrap_err();
+        assert_eq!(refused.to_string(), REFUSAL);
+        assert!(file.exists() && step.exists());
+        assert_eq!(read::<String>(&active)?, t.id);
+        let kept = load(&f, &t.id)?;
+        assert_eq!(kept.generation, pending.generation);
+        assert_eq!(kept.pointer, pending.pointer);
+    }
+    assert_eq!(fs::read_to_string(temp.path().join("item"))?, "original");
+
+    // Once the step is written nothing waits. The task goes, its undo stays.
+    let written = accept(&lock, &pending)?.task;
+    assert!(written.current().is_none() && written.steps.len() == 1);
+    let journal = applied(&f)?.unwrap();
+    let undo = engine::bundle_path(&f.dir, &journal)?;
+    let original = fs::read(&undo)?;
+    task_delete_maybe_missing(&lock, &t.id, None)?;
+    assert!(!file.exists() && !active.exists() && !step.exists());
+    assert_eq!(applied(&f)?.as_ref(), Some(&journal));
+    assert_eq!(fs::read(&undo)?, original);
+    assert_eq!(fs::read_to_string(temp.path().join("item"))?, "original!");
+    // Asked again, the engine has nothing left to delete and says so quietly.
+    task_delete_maybe_missing(&lock, &t.id, None)?;
+    // The folder's next task starts empty: it does not pick the write back up.
+    let fresh = open_locked(&lock, None, false)?;
+    assert_ne!(fresh.id, t.id);
+    assert!(fresh.steps.is_empty() && fresh.writes.is_empty() && fresh.pointer.is_none());
+    assert_eq!(read::<String>(&active)?, fresh.id);
+    assert!(!f.folder.join("last.json").exists());
+    // Undo finds the write through the folder, with no task to name it.
+    assert_eq!(fs::read(&undo)?, original);
+    engine::undo_locked(&lock, None)?;
+    assert_eq!(fs::read_to_string(temp.path().join("item"))?, "original");
+    assert!(applied(&f)?.is_none());
+
+    // A change has nowhere to be written once its folder is gone.
+    let next = open_locked(&lock, None, true)?;
+    let waiting = run(&lock, &next, "append").await?.task;
+    let step = engine::bundle_path(&f.dir, &waiting.current().unwrap().run_id)?;
+    let file = path(&f, &next.id)?;
+    assert!(task_delete_maybe_missing(&lock, &next.id, None).is_err());
+    assert!(file.exists() && step.exists());
+    temp.close()?;
+    assert!(!lock.root.exists());
+    task_delete_maybe_missing(&lock, &next.id, None)?;
+    assert!(!file.exists() && !active.exists() && !step.exists());
+    Ok(())
+}
+
 #[test]
 fn deleting_a_missing_task_only_unselects_that_task() -> Result<()> {
     let (temp, lock, t) = fixture()?;

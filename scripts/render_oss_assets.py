@@ -23,7 +23,7 @@ import subprocess
 import tempfile
 import time
 import urllib.request
-from contextlib import closing, contextmanager
+from contextlib import ExitStack, closing, contextmanager
 from pathlib import Path
 
 import websocket
@@ -274,17 +274,78 @@ class Page:
         return image
 
 
+ANSI = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
+PREVIEW_URL = re.compile(r"http://127\.0\.0\.1:\d+")
+
+
+def plain_env():
+    """The environment for a tool whose output is read here: no colour codes in it."""
+    # Vite colours piped output whenever CI is set, and writes the codes inside
+    # the address it announces.
+    env = {**os.environ, "NO_COLOR": "1"}
+    env.pop("FORCE_COLOR", None)
+    return env
+
+
+def preview_url(server, timeout=15):
+    """The address Vite announces on stdout, read within `timeout` seconds in all."""
+    # The wait covers the whole search, not only the first byte: a line that
+    # never comes ends the run with what was printed instead of holding it.
+    deadline = time.monotonic() + timeout
+    pipe = server.stdout.fileno()
+    seen = b""
+
+    def printed():
+        # A tool may colour its output whatever the environment asks for.
+        return ANSI.sub("", seen.decode(errors="replace"))
+
+    with selectors.DefaultSelector() as ready:
+        ready.register(pipe, selectors.EVENT_READ)
+        while (left := deadline - time.monotonic()) > 0 and ready.select(timeout=left):
+            chunk = os.read(pipe, 4096)
+            if not chunk:
+                raise RuntimeError(
+                    "Vite preview closed its output before announcing an address. It printed:\n"
+                    + (printed() or "(nothing)")
+                )
+            seen += chunk
+            # Only whole lines are searched, so a port is never read half written.
+            whole = printed().rpartition("\n")[0]
+            if found := PREVIEW_URL.search(whole):
+                return found[0]
+    raise TimeoutError(
+        f"Vite preview announced no address within {timeout} s. It printed:\n"
+        + (printed() or "(nothing)")
+    )
+
+
+def stop(process):
+    """End a process, and do not wait on one that ignores the request."""
+    process.terminate()
+    try:
+        process.wait(timeout=10)
+    except subprocess.TimeoutExpired:
+        process.kill()
+
+
 @contextmanager
 def browser(work):
     # Vite announces its actual port. Use a disposable profile and CDP port, too.
-    with (
-        subprocess.Popen(
+    with ExitStack() as running:
+
+        def start(command, **options):
+            # Each process is ended on the way out, however far the setup got.
+            process = running.enter_context(subprocess.Popen(command, **options))
+            running.callback(stop, process)
+            return process
+
+        server = start(
             [ROOT / "node_modules/.bin/vite", "preview", "--host", "127.0.0.1", "--port", "0"],
             cwd=ROOT,
+            env=plain_env(),
             stdout=subprocess.PIPE,
-            text=True,
-        ) as server,
-        subprocess.Popen(
+        )
+        start(
             [
                 CHROME,
                 "--headless=new",
@@ -297,32 +358,19 @@ def browser(work):
                 "about:blank",
             ],
             stderr=subprocess.DEVNULL,
-        ) as chrome,
-    ):
-        try:
-            with selectors.DefaultSelector() as ready:
-                ready.register(server.stdout, selectors.EVENT_READ)
-                if not ready.select(timeout=15):
-                    raise TimeoutError("Vite preview did not start")
-                url = next(
-                    m[0]
-                    for line in server.stdout
-                    if (m := re.search(r"http://127\.0\.0\.1:\d+", line))
-                )
-            port_file = work / "profile/DevToolsActivePort"
-            wait_for(port_file.exists)
-            port = port_file.read_text().splitlines()[0]
-            with urllib.request.urlopen(f"http://127.0.0.1:{port}/json/list") as response:
-                tab = next(t for t in json.load(response) if t["type"] == "page")
-            with closing(
-                websocket.create_connection(
-                    tab["webSocketDebuggerUrl"], suppress_origin=True, timeout=30
-                )
-            ) as ws:
-                yield Page(ws), url
-        finally:
-            chrome.terminate()
-            server.terminate()
+        )
+        url = preview_url(server)
+        port_file = work / "profile/DevToolsActivePort"
+        wait_for(port_file.exists)
+        port = port_file.read_text().splitlines()[0]
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/json/list", timeout=15) as response:
+            tab = next(t for t in json.load(response) if t["type"] == "page")
+        with closing(
+            websocket.create_connection(
+                tab["webSocketDebuggerUrl"], suppress_origin=True, timeout=30
+            )
+        ) as ws:
+            yield Page(ws), url
 
 
 # The binary: provenance (gate 5) and one honest frame per size (gate 4).
