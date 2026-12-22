@@ -326,6 +326,49 @@ async fn replay_starts_clean_after_undo_and_keeps_current_instruction_verbatim()
     assert_eq!(whole.files[0].after.as_deref(), Some("original!"));
     Ok(())
 }
+#[tokio::test]
+async fn replay_after_a_write_keeps_accepted_history_out_of_pending_work() -> Result<()> {
+    for changed in ["other", "item"] {
+        let (_temp, lock, t) = fixture()?;
+        let first = run(&lock, &t, "append").await?.task;
+        let written = accept(&lock, &first)?.task;
+        let second = run(&lock, &written, "append").await?.task;
+        let third = run(&lock, &second, "append").await?.task;
+        fs::write(t.root.join(changed), "external")?;
+        let outcome = task_replay_step(
+            &lock,
+            &t.id,
+            third.generation,
+            third.pointer.as_deref().unwrap(),
+            request(&t, "append"),
+            Arc::new(|_| {}),
+        )
+        .await?;
+        let replay = &outcome.task;
+        let step = replay.current().unwrap();
+        assert_eq!(step.parent, first.pointer);
+        assert!(replay.base_step(step).is_none());
+        assert_eq!(step.replayed, ["2. append"]);
+        let brief = compose_task_brief(replay, step)?.text;
+        assert!(brief.contains("1. append  [already in the folder]"));
+        assert!(brief.contains("does not contain instruction 2."));
+        assert_eq!(
+            brief.contains("Inspect their current bytes"),
+            changed == "item"
+        );
+        let (view, _) = review_locked(&lock, replay, &step.id)?;
+        assert_eq!(
+            view.files[0].after.as_deref(),
+            Some(if changed == "item" {
+                "external!"
+            } else {
+                "original!!"
+            })
+        );
+    }
+    Ok(())
+}
+
 #[test]
 fn replayed_instructions_are_named_by_ordinal() {
     let named = |lines: &[&str]| {

@@ -74,6 +74,8 @@ STATES = {
     "set_aside": ("Result", "Accept 3 files", assets.PASSED),
     "applied_continue": ("Result", "View written files", "Applied 4 files. Undo is available."),
     "draft_pending": ("Result", "Run", assets.PASSED),
+    "partial": ("Result", "View written files", "Applied 1 files without checking this subset."),
+    "steering": ("Running", "Stop and retry", None),
 }
 # Only a check that passed in a fresh copy is green, and an applied change that keeps that mark.
 GREEN = ("passed", "applied", "applied_continue", "steps3", "followup_running", "viewing_earlier", "set_aside", "draft_pending")
@@ -555,7 +557,7 @@ def screen(page, state, width, height, tag):
                 inside(card, width, height) if width >= 760 else fits,
                 f"{tag}: card leaves the viewport {card}",
             )
-            expected = "applied" if state == "applied_continue" else "passed" if state in GREEN and state != "applied" else state
+            expected = "applied" if state in ("applied_continue", "partial") else "passed" if state in GREEN and state != "applied" else state
             check(card["verdict"] == expected, f"{tag}: card verdict is {card['verdict']}")
             green = state in GREEN
             check(
@@ -584,6 +586,17 @@ def screen(page, state, width, height, tag):
         return document.activeElement === field && field.getBoundingClientRect().height >= 44;
     })()""")
     check(prompt, f"{tag}: prompt cannot receive focus")
+    if state == "partial":
+        check(m["card"] and m["card"]["tone"] == "warning", f"{tag}: missing subset warning")
+        check("src/cart.js" in text and "src/discounts.js" not in text, f"{tag}: wrong file subset")
+        check(page.js("""!document.querySelector('.rw-pass, .rw-verified, [data-tone="success"]')"""),
+              f"{tag}: a partial write has a green mark")
+    if state == "steering":
+        check(page.js("""document.querySelector('.rw-activity .rw-amendment')?.innerText
+              === 'Added instruction: Keep the discount in cents.'"""), f"{tag}: missing active amendment")
+        check("Restarted from the clean parent." in text and
+              page.js("document.querySelector('#instructions').value === 'Add a test for rounding.'"),
+              f"{tag}: missing restart or follow-up draft")
     if state == "draft_pending":
         check("Send or clear your draft first." in text, f"{tag}: missing draft reason")
         check(page.js("""[...document.querySelectorAll('button')].filter(b =>
@@ -670,6 +683,23 @@ def zoomed(page, base, state, width, height, theme, scheme):
     check(not m["cut"], f"{tag}: clipped text: {m['cut']}")
 
 
+def keyboard_accept(page, base, width, height):
+    tag = f"{width}x{height} keyboard Accept"
+    for key, code, number, text in (("Enter", "Enter", 13, "\r"), (" ", "Space", 32, " ")):
+        load(page, base, "passed", width, height)
+        page.js("document.querySelector('[data-primary]').focus()")
+        for event in ("keyDown", "keyUp"):
+            page.call("Input.dispatchKeyEvent", type=event, key=key, code=code,
+                      windowsVirtualKeyCode=number, text=text if event == "keyDown" else "")
+        assets.wait_for(lambda: page.js("""!!document.querySelector('[data-verdict="applied"]')"""))
+        check(page.js("document.activeElement === document.querySelector('#instructions')"),
+              f"{tag}: {key!r} did not return focus to the prompt")
+        page.call("Input.insertText", text="Continue.")
+        check(page.js("document.querySelector('#instructions').value === 'Continue.'"),
+              f"{tag}: typing after {key!r} missed the prompt")
+    return tag + ": Enter and Space return to the prompt"
+
+
 def draft_review(page, base, width, height):
     """A real unsent draft survives scope changes and the keyboard return."""
     tag = f"{width}x{height} draft review"
@@ -721,6 +751,7 @@ def main():
                 rows.append(f"{tag}: {m['controls']} controls, {len(stops)} tab stops")
             rows.append(terminal(page, base, width, height))
             rows.append(draft_review(page, base, width, height))
+            rows.append(keyboard_accept(page, base, width, height))
             # Every header control, and the disclosures of the sheet.
             load(page, base, "passed", width, height)
             header = page.js(

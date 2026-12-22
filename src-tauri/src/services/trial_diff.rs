@@ -3,7 +3,7 @@
 use super::{
     harness_service::sha256_hex,
     trial_lock::private_dir,
-    trial_sanitize::{sanitize_error, sanitize_filename},
+    trial_sanitize::{sanitize_error, Redactor},
 };
 use anyhow::{bail, ensure, Context, Result};
 use serde::{Deserialize, Serialize};
@@ -96,7 +96,7 @@ fn validate(path: &str) -> Result<()> {
                 .components()
                 .all(|c| matches!(c, Component::Normal(_))),
         "Unsafe path {}",
-        sanitize_filename(path)
+        sanitize_error(path)
     );
     Ok(())
 }
@@ -186,6 +186,13 @@ impl Fingerprint {
             .cloned()
             .collect::<BTreeSet<_>>()
             .into_iter()
+            .map(|path| {
+                if path.starts_with('\0') {
+                    "[redacted]".into()
+                } else {
+                    sanitize_error(&path)
+                }
+            })
             .collect()
     }
 }
@@ -207,6 +214,7 @@ pub fn folder_fingerprint(root: &Path) -> Result<Fingerprint> {
     } else {
         walk(root)?
     };
+    let redactor = Redactor::inherited();
     for file in files {
         let digest = match existing(root, &file)? {
             None => "absent".into(),
@@ -231,7 +239,15 @@ pub fn folder_fingerprint(root: &Path) -> Result<Fingerprint> {
                 format!("{kind} {} {modified} {hash}", mode(&m))
             }
         };
-        entries.insert(file, digest);
+        // A fingerprint is persisted even for an untouched base file.
+        // NUL cannot occur in a real path. Keep distinct private names
+        // comparable without turning their display labels into file paths.
+        let key = if redactor.sensitive_name(&file) {
+            format!("\0{}", sha256_hex(file.as_bytes()))
+        } else {
+            file
+        };
+        entries.insert(key, digest);
     }
     Ok(Fingerprint {
         digest: sha256_hex(&serde_json::to_vec(&entries)?),
@@ -424,7 +440,7 @@ fn safe_link(root: &Path, name: &str, target: &Path) -> Result<()> {
     ensure!(
         target.is_relative(),
         "Absolute symlink at {}.",
-        sanitize_filename(name)
+        sanitize_error(name)
     );
     let mut rel = PathBuf::from(name);
     rel.pop();
@@ -438,11 +454,11 @@ fn safe_link(root: &Path, name: &str, target: &Path) -> Result<()> {
                     ensure!(
                         !meta.is_symlink(),
                         "Symlink chain at {}.",
-                        sanitize_filename(name)
+                        sanitize_error(name)
                     );
                 }
             }
-            _ => bail!("Symlink escapes the folder at {}.", sanitize_filename(name)),
+            _ => bail!("Symlink escapes the folder at {}.", sanitize_error(name)),
         }
     }
     Ok(())
@@ -514,7 +530,7 @@ fn read_image(root: &Path, name: &str, cap: u64) -> Result<Option<FileImage>> {
     ensure!(
         m.len() <= cap,
         "{} exceeds the {} byte import limit.",
-        sanitize_filename(name),
+        sanitize_error(name),
         cap
     );
     Ok(Some(FileImage {
@@ -537,6 +553,17 @@ fn ignored_changed(a: &Path, b: &Path) -> Result<bool> {
         return Ok(false);
     }
     Ok(contents(a, &left)? != contents(b, &right)?)
+}
+
+const PRIVATE_PATH: &str = "Cannot import a path containing a private value.";
+
+pub(super) fn validate_import_paths(ops: &[ChangeOp]) -> Result<()> {
+    let redactor = Redactor::inherited();
+    ensure!(
+        !ops.iter().any(|op| redactor.sensitive_name(&op.path)),
+        PRIVATE_PATH
+    );
+    Ok(())
 }
 
 fn capture(base: &Path, agent: &Path, cap: u64) -> Result<CapturedChange> {
@@ -592,6 +619,7 @@ fn capture(base: &Path, agent: &Path, cap: u64) -> Result<CapturedChange> {
     } else {
         new.clone()
     };
+    let redactor = Redactor::inherited();
     for path in old.union(&new) {
         if !visible.contains(path) && (!additions.contains(path) || old.contains(path)) {
             if !old.contains(path)
@@ -601,6 +629,9 @@ fn capture(base: &Path, agent: &Path, cap: u64) -> Result<CapturedChange> {
                 change.ignored_omitted_count += 1;
             }
             continue;
+        }
+        if !old.contains(path) || !new.contains(path) {
+            ensure!(!redactor.sensitive_name(path), PRIVATE_PATH);
         }
         validate(path)?;
         let a = if old.contains(path) {
@@ -616,11 +647,12 @@ fn capture(base: &Path, agent: &Path, cap: u64) -> Result<CapturedChange> {
         if a == b {
             continue;
         }
+        ensure!(!redactor.sensitive_name(path), PRIVATE_PATH);
         if let Some(image) = &mut b {
             ensure!(
                 image.bytes.len() as u64 <= cap,
                 "{} exceeds the {} byte import limit.",
-                sanitize_filename(path),
+                sanitize_error(path),
                 cap
             );
             if image.symlink {
@@ -679,7 +711,7 @@ pub(super) fn preflight(root: &Path, ops: &[ChangeOp], reverse: bool) -> Result<
         ensure!(
             mode(&meta) & 0o222 != 0,
             "Read-only parent for {}.",
-            sanitize_filename(&op.path)
+            sanitize_error(&op.path)
         );
         if let Some(img) = to {
             if img.symlink {
@@ -690,12 +722,12 @@ pub(super) fn preflight(root: &Path, ops: &[ChangeOp], reverse: bool) -> Result<
             ensure!(
                 read_image(root, &op.path, u64::MAX)?.as_ref() == Some(img),
                 "Changed file {}.",
-                sanitize_filename(&op.path)
+                sanitize_error(&op.path)
             );
             ensure!(
                 reverse || img.symlink || img.mode & 0o222 != 0,
                 "Read-only target {}.",
-                sanitize_filename(&op.path)
+                sanitize_error(&op.path)
             );
             removed.insert(
                 root.join(&op.path)
@@ -729,7 +761,7 @@ pub(super) fn preflight(root: &Path, ops: &[ChangeOp], reverse: bool) -> Result<
                 ensure!(
                     !meta.is_symlink() && removed.contains(&path.canonicalize()?),
                     "Target already exists at {}.",
-                    sanitize_filename(&op.path)
+                    sanitize_error(&op.path)
                 );
             }
         }

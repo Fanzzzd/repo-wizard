@@ -1,4 +1,4 @@
-import { Effect } from 'effect';
+import { Effect, Stream, Schema } from 'effect';
 import { Mount } from 'effect/ui';
 import { M, type H, type AppModel } from '../types';
 import { basename } from '../state/domain';
@@ -29,16 +29,31 @@ export const kindWords = {
   delete: 'Deleted file',
   modify: 'Modified',
 } as const;
-export const FocusCurrent = Mount.make('FocusCurrent', {}, (el: HTMLElement) =>
-  Effect.sync(() => {
-    if (
-      typeof document !== 'undefined' &&
-      !document.querySelector('[aria-modal=true]')
-    ) {
-      el.focus({ preventScroll: true });
-      el.scrollIntoView({ block: 'nearest' });
-    }
-  }).pipe(Effect.andThen(Effect.never))
+export const FocusCurrent = Mount.make(
+  'FocusCurrent',
+  { args: { writeId: Schema.optionalKey(Schema.String) } },
+  (el: HTMLElement, initial, changes) => {
+    const focus = Effect.sync(() => {
+      if (
+        typeof document !== 'undefined' &&
+        !document.querySelector('[aria-modal=true]')
+      ) {
+        el.focus({ preventScroll: true });
+        el.scrollIntoView({ block: 'nearest' });
+      }
+    });
+    let last = initial.writeId;
+    return focus.pipe(
+      Effect.andThen(
+        Stream.runForEach(changes, ({ writeId }) => {
+          const accepted = writeId && writeId !== last;
+          last = writeId;
+          return accepted ? focus : Effect.void;
+        })
+      ),
+      Effect.andThen(Effect.never)
+    );
+  }
 );
 
 /** The files of the open result. Picking one shows its diff. */

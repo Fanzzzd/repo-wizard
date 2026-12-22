@@ -501,16 +501,67 @@ function activate(t: Transition, s: ThreadSession) {
       t.send(M.ReloadThreadFiles());
   }
 }
-function removable(m: AppModel, s: ThreadSession) {
+function managedCheckout(m: AppModel, s: ThreadSession) {
   return (
     s.isManagedWorktree &&
     s.worktreePath !== s.projectRoot &&
     m.worktrees.some(
-      w => w.path === s.worktreePath && w.isManaged && !w.isMain && !w.isLocked
-    ) &&
+      w =>
+        w.path === s.worktreePath &&
+        w.isManaged &&
+        !w.isMain &&
+        !w.isLocked &&
+        !w.prunable
+    )
+  );
+}
+function removable(m: AppModel, s: ThreadSession) {
+  return (
+    managedCheckout(m, s) &&
     !m.threads.some(x => x.id !== s.id && x.worktreePath === s.worktreePath)
   );
 }
+function settledCheckout(m: AppModel, s: ThreadSession) {
+  return (
+    managedCheckout(m, s) &&
+    !m.threads.some(
+      x =>
+        x.worktreePath === s.worktreePath &&
+        ((!x.settled && !x.archived) || x.reviewBusy || working(x))
+    )
+  );
+}
+
+function keepHistory(t: Transition, s: ThreadSession) {
+  const m = t.model;
+  const worktrees = m.worktrees.filter(w => w.path !== s.worktreePath);
+  const root = projectPath(m);
+  let home = m.threads.find(
+    x => x.worktreePath === root && !x.settled && !x.archived
+  );
+  if (m.rootPath === s.worktreePath && !home) {
+    home = makeThread(
+      { ...initialModel(), rootPath: root },
+      worktrees.find(w => w.path === root) ?? localTree(root)
+    );
+    t.patch({ threads: [...m.threads, home] });
+  }
+  t.patch({
+    worktrees,
+    shells: m.shells.filter(x => x.cwd !== s.worktreePath),
+    modal: null,
+    threadTarget: null,
+    worktreeBusy: false,
+    worktreeError: '',
+    forceRequired: false,
+  });
+  if (m.rootPath === s.worktreePath && home) activate(t, home);
+  t.notice(
+    'Removed the worktree. The branch and task history are saved.',
+    'info'
+  );
+}
+
 function removeSession(t: Transition, s: ThreadSession, removed: boolean) {
   const m = t.model,
     threads = m.threads.filter(x => x.id !== s.id);
@@ -604,10 +655,53 @@ export function updateThreads(t: Transition, msg: AppMessage) {
     msg.id === m.threadTarget
   ) {
     const s = m.threads.find(x => x.id === msg.id);
-    if (s) removeSession(t, s, true);
+    if (s && msg.keepTask) keepHistory(t, s);
+    else if (s) removeSession(t, s, true);
     return;
   }
   switch (msg._tag) {
+    case 'WorktreeChecked': {
+      const s = m.threads.find(x => x.id === msg.id);
+      if (
+        msg.clean &&
+        s?.settled &&
+        s.worktreePath === msg.worktreePath &&
+        settledCheckout(m, s) &&
+        !m.modal &&
+        !m.confirmation &&
+        !m.worktreeBusy
+      )
+        patch({
+          modal: 'cleanupWorktree',
+          threadTarget: s.id,
+          drawer: null,
+          worktreeError: '',
+          forceRequired: false,
+        });
+      return;
+    }
+    case 'CleanupWorktree': {
+      const s = m.threads.find(x => x.id === msg.id);
+      if (
+        m.modal !== 'cleanupWorktree' ||
+        m.threadTarget !== msg.id ||
+        m.worktreeBusy ||
+        !s?.settled ||
+        !settledCheckout(m, s)
+      )
+        return;
+      patch({ worktreeBusy: true, worktreeError: '' });
+      issue(
+        cmd.RemoveWorktree.make({
+          repoPath: projectPath(m),
+          worktreePath: s.worktreePath,
+          id: s.id,
+          force: false,
+          keepTask: true,
+        })
+      );
+      return;
+    }
     case 'PinThread':
     case 'SettleThread':
     case 'ArchiveThread':
@@ -637,6 +731,16 @@ export function updateThreads(t: Transition, msg: AppMessage) {
         threads: m.threads.map(x => (x === s ? { ...x, ...changes } : x)),
         ...(m.modal === 'thread' ? { modal: null, threadTarget: null } : {}),
       });
+      if (
+        msg._tag === 'SettleThread' &&
+        msg.settled &&
+        !s.settled &&
+        !sample &&
+        settledCheckout(t.model, s)
+      )
+        issue(
+          cmd.CheckWorktree.make({ worktreePath: s.worktreePath, id: s.id })
+        );
       return;
     }
   }

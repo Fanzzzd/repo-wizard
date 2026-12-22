@@ -494,6 +494,24 @@ async fn create_worktree_with_root(
         .context("Git added the worktree but it was not found in the managed worktree list")
 }
 
+// Include untracked and ignored files even when Git hides them from status.
+// Use the same test before offering cleanup and immediately before removal.
+pub async fn worktree_is_clean(path: &Path) -> Result<bool> {
+    let status = run_git_command(
+        path,
+        &[
+            "status",
+            "--porcelain",
+            "--untracked-files=normal",
+            "--ignored=traditional",
+            "--ignore-submodules=none",
+        ],
+        MAX_METADATA_OUTPUT_BYTES,
+    )
+    .await?;
+    Ok(status.is_empty())
+}
+
 pub async fn remove_worktree(repo_path: &Path, worktree_path: &Path, force: bool) -> Result<()> {
     remove_worktree_with_root(repo_path, worktree_path, force, &managed_worktree_root()?).await
 }
@@ -527,24 +545,12 @@ async fn remove_worktree_with_root(
         bail!("Refusing to remove a directory that replaced a missing worktree");
     }
 
-    // Git's own removal check can miss untracked files when status.showUntrackedFiles=no
-    // and treats .gitignore-matched files (e.g. .env, local DBs) as disposable without --force.
-    if !force && !entry.prunable && !entry.is_locked {
-        let status = run_git_command(
-            Path::new(&entry.path),
-            &[
-                "status",
-                "--porcelain",
-                "--untracked-files=normal",
-                "--ignored=traditional",
-                "--ignore-submodules=none",
-            ],
-            MAX_METADATA_OUTPUT_BYTES,
-        )
-        .await?;
-        if !status.is_empty() {
-            bail!("Worktree has uncommitted changes or ignored files. Commit, stash, or move them, or explicitly confirm force removal to discard them.");
-        }
+    if !force
+        && !entry.prunable
+        && !entry.is_locked
+        && !worktree_is_clean(Path::new(&entry.path)).await?
+    {
+        bail!("Worktree has uncommitted changes or ignored files. Commit, stash, or move them, or explicitly confirm force removal to discard them.");
     }
 
     let mut args = vec!["worktree", "remove"];

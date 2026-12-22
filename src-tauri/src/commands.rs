@@ -200,7 +200,17 @@ pub async fn create_worktree(
 }
 
 #[tauri::command]
+pub async fn worktree_is_clean(worktree_path: PathBuf) -> Result<bool> {
+    Ok(git_service::worktree_is_clean(&worktree_path).await?)
+}
+
+#[tauri::command]
 pub async fn remove_worktree(repo_path: String, worktree_path: String, force: bool) -> Result<()> {
+    let path = Path::new(&worktree_path);
+    let _lock = path
+        .exists()
+        .then(|| trial_lock::TrialLock::acquire(path, "Desktop"))
+        .transpose()?;
     Ok(
         git_service::remove_worktree(Path::new(&repo_path), Path::new(&worktree_path), force)
             .await?,

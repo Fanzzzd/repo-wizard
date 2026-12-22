@@ -181,7 +181,10 @@ const taskRunning = (m: AppModel, cwd: string) =>
 /** The check output a result recorded, as plain text. It is never parsed. */
 function recordedCheck(h: H, m: AppModel) {
   const receipt = m.review?.receipt;
-  if (!receipt?.check_command || !receipt.check_output.trim())
+  if (
+    !receipt?.check_command ||
+    (!receipt.check_ran && receipt.exit_code === null && !receipt.check_output)
+  )
     return h.p
       .class('rw-term-note')
       .children('Check output appears here when a check runs.');
@@ -192,7 +195,7 @@ function recordedCheck(h: H, m: AppModel) {
       '$ ' +
         inertLine(receipt.check_command) +
         '\n' +
-        inert(receipt.check_output).trimEnd() +
+        (inert(receipt.check_output).trimEnd() || 'No output produced.') +
         '\n' +
         (receipt.exit_code === null
           ? 'no exit code'

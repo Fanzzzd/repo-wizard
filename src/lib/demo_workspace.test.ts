@@ -158,6 +158,8 @@ describe('shop-app', () => {
       'set_aside',
       'applied_continue',
       'draft_pending',
+      'partial',
+      'steering',
     ]);
     for (const state of galleryStates) {
       const options = parseDemoUrlParams('?demo=1&state=' + state);
@@ -166,7 +168,22 @@ describe('shop-app', () => {
       expect(patch.view).toBe(state === 'diff' ? 'review' : 'workspace');
       expect(patch.preparing ?? null).toBeNull();
       if (state === 'draft') expect(patch.review).toBeNull();
-      else if (state === 'running') {
+      else if (state === 'steering') {
+        expect(patch.review).toBeNull();
+        expect(patch.activeStep?.amendments).toEqual([
+          'Keep the discount in cents.',
+        ]);
+        expect(patch.task?.steps[0].state).toBe('running');
+        expect(patch.instructions).toBeTruthy();
+      } else if (state === 'partial') {
+        expect(patch.review?.receipt).toMatchObject({
+          partial: true,
+          green: false,
+          verdict_id: 'applied',
+        });
+        expect(patch.review?.files).toHaveLength(1);
+        expect(patch.task?.writes[0].partial).toBe(true);
+      } else if (state === 'running') {
         expect(patch.review).toBeNull();
         expect(patch.runs).toHaveLength(1);
         expect(patch.harness).toMatchObject({

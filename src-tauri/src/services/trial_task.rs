@@ -7,7 +7,7 @@ use super::{
         self as engine, read, save, Bundle, Folder, Phase, TrialEvent, TrialReceipt, TrialRequest,
     },
     trial_lock::{key, now, private_dir, TrialLock},
-    trial_sanitize::{sanitize_error, sanitize_filename, sanitize_redacted_plain},
+    trial_sanitize::{sanitize_error, sanitize_redacted_plain},
 };
 use anyhow::{ensure, Context, Result};
 use serde::{Deserialize, Serialize};
@@ -47,6 +47,8 @@ pub struct FolderLine {
     pub epoch: u64,
     pub fingerprint: String,
     pub context_head: Option<String>,
+    #[serde(default)]
+    pub accepted_files_changed: bool,
     pub write_id: Option<String>,
     pub at: Option<u64>,
     pub file_count: usize,
@@ -109,6 +111,8 @@ pub struct ActiveRun {
     pub run_id: String,
     pub generation: u64,
     pub checking: bool,
+    #[serde(default)]
+    pub amendments: Vec<String>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct TaskWrite {
@@ -338,7 +342,7 @@ fn file(op: ChangeOp) -> StepFile {
     let before = op.before.map(text);
     let after = op.after.map(text);
     let mut stat = lines::compare(
-        Path::new(&sanitize_filename(&op.path)),
+        Path::new(&sanitize_error(&op.path)),
         before.as_deref().map(str::as_bytes),
         after.as_deref(),
     );
@@ -513,6 +517,7 @@ fn reconcile(f: &Folder, t: &mut Task) -> Result<()> {
                     epoch: t.folder_line.epoch + 1,
                     fingerprint: b.post.context("Missing post-write fingerprint.")?.digest,
                     context_head: (!w.partial).then(|| w.step_id.clone()),
+                    accepted_files_changed: t.folder_line.accepted_files_changed,
                     write_id: Some(w.id.clone()),
                     at: Some(w.at),
                     file_count: w.paths.len(),
@@ -857,6 +862,9 @@ pub fn compose_task_brief(t: &Task, s: &Step) -> Result<Brief> {
     if seeded {
         intro.push_str(" The working directory already holds the result of the earlier steps.");
     }
+    if t.folder_line.accepted_files_changed && t.folder_line.context_head.is_some() {
+        intro.push_str(" Previously accepted files changed outside this task. Inspect their current bytes before editing. Treat accepted instructions as history, not work to repeat.");
+    }
     intro.push_str("\nInstructions so far, oldest first. A later instruction overrides an earlier one where they conflict.\n");
     let mut tail = format!(
         "Current instruction:\n{}\nKeep every earlier instruction the current one does not change.",
@@ -957,6 +965,7 @@ fn active(t: &mut Task, s: &Step, checking: bool, run_id: String) {
         run_id,
         generation: t.generation + 1,
         checking,
+        amendments: s.amendments.clone(),
     });
     t.last_attempt = None;
 }
@@ -1236,11 +1245,9 @@ async fn start(
     if let Some(source) = source {
         let prior = t.step(source)?;
         if replay {
-            parent = t
-                .folder_line
-                .context_head
-                .clone()
-                .filter(|_| live.digest == t.folder_line.fingerprint);
+            // Keep the accepted chain as history. base_step only seeds
+            // a copy from a parent in the same epoch.
+            parent = t.folder_line.context_head.clone();
             let accepted = t.chain(parent.as_deref())?;
             for p in t.chain(prior.parent.as_deref())? {
                 if !accepted.iter().any(|a| a.id == p.id) {
@@ -1265,12 +1272,33 @@ async fn start(
             replay || t.pointer.is_none(),
             "The folder changed. Replay the step."
         );
+        let mut accepted_files_changed = t.folder_line.accepted_files_changed;
+        if let Some(head) = t.folder_line.context_head.as_deref() {
+            let accepted = t.chain(Some(head))?;
+            if let Some(write) = t
+                .writes
+                .iter()
+                .rev()
+                .find(|w| w.step_id == head && w.undone_at.is_none())
+            {
+                let journal = Bundle::load(&f.dir, &write.journal_id)?;
+                let post = journal.post.context("Missing post-write fingerprint.")?;
+                accepted_files_changed |= t
+                    .writes
+                    .iter()
+                    .filter(|w| w.undone_at.is_none() && accepted.iter().any(|s| s.id == w.step_id))
+                    .flat_map(|w| &w.paths)
+                    .any(|path| post.entries.get(path) != live.entries.get(path));
+            }
+        }
         t.folder_line = FolderLine {
             epoch: t.folder_line.epoch + 1,
             fingerprint: live.digest,
+            context_head: t.folder_line.context_head.clone(),
+            accepted_files_changed,
             ..Default::default()
         };
-        parent = None;
+        parent = t.folder_line.context_head.clone();
         t.pointer = None;
         t.redo.clear();
     }

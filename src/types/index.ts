@@ -54,6 +54,7 @@ export interface AcpDiscoveredAgent {
 interface AcpModelOption {
   id: string;
   name: string;
+  description?: string;
 }
 
 export interface AcpProbeResult {
@@ -148,6 +149,7 @@ export interface TrialReceipt {
   rw_version: string;
   prior_verdict: VerdictId | null;
   reason: string | null;
+  check_ran?: boolean;
   check_output: string;
   green: boolean;
   applied: boolean;
@@ -317,6 +319,7 @@ export interface ActiveStep {
   run_id: string;
   generation: number;
   checking: boolean;
+  amendments?: string[];
 }
 export type TaskEvent =
   | { type: 'started'; data: ActiveStep }

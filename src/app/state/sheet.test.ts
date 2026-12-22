@@ -79,6 +79,8 @@ describe('Task sheet state', () => {
       ['set_aside', 'Result'],
       ['applied_continue', 'Result'],
       ['draft_pending', 'Result'],
+      ['partial', 'Result'],
+      ['steering', 'Running'],
     ]);
   });
 

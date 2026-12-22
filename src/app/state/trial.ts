@@ -192,6 +192,7 @@ export const appliedLocally = (
           evidence_class: 'none' as const,
           exit_code: null,
           tests_run: null,
+          check_ran: false,
           check_output: '',
           protected_edits: r.protected_edits.filter(p => subset!.includes(p)),
         }

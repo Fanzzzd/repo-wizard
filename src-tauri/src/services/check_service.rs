@@ -123,7 +123,7 @@ pub async fn run_check<F: Fn(CheckEvent) + Send + Sync + 'static>(
     let mut raw_tail = Vec::new();
     let mut tail = Vec::new();
     let mut excerpt = Vec::new();
-    let mut redactor = super::trial_sanitize::Redactor::inherited();
+    let mut redactor = super::trial_sanitize::SanitizingStream::check();
     let mut publish = |bytes: Vec<u8>| {
         if bytes.is_empty() {
             return;
@@ -184,7 +184,7 @@ pub async fn run_check<F: Fn(CheckEvent) + Send + Sync + 'static>(
     let summary = super::trial_check::parse_summary(&String::from_utf8_lossy(evidence));
     Ok(CheckOutcome {
         summary,
-        excerpt: super::trial_sanitize::sanitize_plain(&String::from_utf8_lossy(&excerpt))
+        excerpt: super::trial_sanitize::sanitize_redacted_plain(&String::from_utf8_lossy(&excerpt))
             .lines()
             .take(12)
             .collect::<Vec<_>>()
@@ -197,7 +197,7 @@ pub async fn run_check<F: Fn(CheckEvent) + Send + Sync + 'static>(
         elapsed_ms: started.elapsed().as_millis() as u64,
         timed_out: status.is_none() && !cancelled,
         cancelled,
-        tail: String::from_utf8_lossy(&tail).into_owned(),
+        tail: super::trial_sanitize::sanitize_redacted_plain(&String::from_utf8_lossy(&tail)),
     })
 }
 

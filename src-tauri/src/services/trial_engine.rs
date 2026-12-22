@@ -7,10 +7,7 @@ use super::{
     trial_check::{self, CheckClass, DetectedCheck, VerdictContext, VerdictId},
     trial_diff::{self as diff, ChangeOp, EnvMode, Fingerprint, Operation, MAX_IMPORT_FILE_BYTES},
     trial_lock::{key, now, private_dir, private_file, TrialLock},
-    trial_sanitize::{
-        redact, sanitize_check_sgr, sanitize_error, sanitize_filename, sanitize_plain,
-        sanitize_redacted_plain, Redactor,
-    },
+    trial_sanitize::{sanitize_error, sanitize_redacted_plain},
 };
 use crate::types::{AcpAgentConfig, AcpStreamEvent};
 use anyhow::{bail, ensure, Context, Result};
@@ -122,6 +119,8 @@ pub struct TrialReceipt {
     pub rw_version: String,
     pub prior_verdict: Option<VerdictId>,
     pub reason: Option<String>,
+    #[serde(default)]
+    pub check_ran: bool,
     pub check_output: String,
     pub green: bool,
     #[serde(default)]
@@ -341,6 +340,7 @@ pub(super) fn bundle_path(dir: &Path, id: &str) -> Result<PathBuf> {
 }
 impl Bundle {
     pub(super) fn validate(&self) -> Result<()> {
+        diff::validate_import_paths(&self.ops)?;
         ensure!(
             self.receipt.base_fingerprint == self.base.digest
                 && self.receipt.diff_sha256 == diff::diff_hash(&self.ops)
@@ -589,7 +589,7 @@ pub fn review_locked(lock: &TrialLock, id: &str) -> Result<(TrialReceipt, Vec<Tr
     let b = refresh(&Folder::open(lock)?, id)?;
     let text = |img: Option<diff::FileImage>| {
         img.map(|img| match std::str::from_utf8(&img.bytes) {
-            Ok(s) if !s.contains('\0') => sanitize_plain(s),
+            Ok(s) if !s.contains('\0') => sanitize_redacted_plain(s),
             _ => format!("[binary, {} bytes]", img.bytes.len()),
         })
     };
@@ -597,7 +597,7 @@ pub fn review_locked(lock: &TrialLock, id: &str) -> Result<(TrialReceipt, Vec<Tr
         .ops
         .into_iter()
         .map(|op| TrialFile {
-            path: sanitize_filename(&op.path),
+            path: sanitize_error(&op.path),
             before: text(op.before),
             after: text(op.after),
         })
@@ -818,7 +818,7 @@ fn new_bundle(
         base_fingerprint: base.digest.clone(),
         diff_sha256: diff::diff_hash(&[]),
         operations: vec![],
-        check_command: check.command.as_deref().map(redact),
+        check_command: check.command.as_deref().map(sanitize_redacted_plain),
         check_source: if check.command.is_none() {
             "none"
         } else if req.verify_cmd.is_some() {
@@ -830,7 +830,7 @@ fn new_bundle(
         evidence_class: check.class,
         exit_code: None,
         tests_run: None,
-        setup_command: req.setup_command.as_deref().map(redact),
+        setup_command: req.setup_command.as_deref().map(sanitize_redacted_plain),
         protected_edits: vec![],
         tries: 0,
         max_tries: req.max_tries,
@@ -850,6 +850,7 @@ fn new_bundle(
             .into(),
         prior_verdict: None,
         reason: None,
+        check_ran: false,
         check_output: String::new(),
         green: false,
         apply_status: ApplyStatus::NotApplied,
@@ -864,34 +865,6 @@ fn new_bundle(
         receipt,
         created_dirs: vec![],
         post: None,
-    }
-}
-
-fn agent_output(emit: &Emit) -> impl FnMut(AcpStreamEvent) + '_ {
-    use AcpStreamEvent::*;
-    let mut text = Redactor::inherited();
-    let mut thought = Redactor::inherited();
-    move |event| {
-        let send = |event| emit(TrialEvent::Agent(event));
-        let delta = |bytes: Vec<u8>, kind: fn(String) -> AcpStreamEvent| {
-            if !bytes.is_empty() {
-                send(kind(sanitize_plain(&String::from_utf8_lossy(&bytes))));
-            }
-        };
-        match event {
-            TextDelta(s) => delta(text.push(s.as_bytes()), TextDelta),
-            ThoughtDelta(s) => delta(thought.push(s.as_bytes()), ThoughtDelta),
-            Status(s) => send(Status(sanitize_redacted_plain(&s))),
-            Error(_) => send(Error("Agent error.".into())),
-            Done { stop_reason, .. } => {
-                delta(text.finish(), TextDelta);
-                delta(thought.finish(), ThoughtDelta);
-                send(Done {
-                    stop_reason: sanitize_redacted_plain(&stop_reason),
-                    full_text: String::new(),
-                });
-            }
-        }
     }
 }
 
@@ -914,6 +887,7 @@ async fn attempts(
         b.receipt.tries = turn;
         b.receipt.tests_run = None;
         b.receipt.exit_code = None;
+        b.receipt.check_ran = false;
         b.receipt.check_output.clear();
         emit(TrialEvent::Step("Preparing a private copy.".into()));
         let agent = copies.join(format!("agent-{}", Uuid::new_v4()));
@@ -934,7 +908,7 @@ async fn attempts(
             req.model_id.clone(),
             req.prompt_permissions
                 .then(|| permission_prompt(emit.clone())),
-            agent_output(emit),
+            |event| emit(TrialEvent::Agent(event)),
         );
         match tokio::time::timeout(Duration::from_secs(req.agent_timeout_secs), run).await {
             Err(_) => return Ok((RunStopped, "Agent timed out.".into())),
@@ -1024,15 +998,16 @@ async fn check_copy(
                 timeout_secs: Some(req.check_timeout_secs),
             },
             move |CheckEvent::Output(bytes)| {
-                send(TrialEvent::Check(sanitize_check_sgr(
-                    &String::from_utf8_lossy(&bytes),
-                )));
+                send(TrialEvent::Check(
+                    String::from_utf8_lossy(&bytes).into_owned(),
+                ));
             },
         )
         .await;
         let Ok(outcome) = outcome else {
             return Ok((CheckNotRun, format!("{name} could not start.")));
         };
+        r.check_ran = !setup;
         r.check_output = outcome.excerpt;
         if outcome.cancelled {
             return Ok((RunStopped, "Cancelled.".into()));
@@ -1047,7 +1022,7 @@ async fn check_copy(
             continue;
         }
         r.exit_code = outcome.exit_code;
-        *tail = sanitize_plain(&outcome.tail);
+        *tail = outcome.tail;
         let summary = outcome.summary;
         r.tests_run = summary.tests_run;
         let (id, class) = trial_check::classify(
@@ -1100,8 +1075,9 @@ pub async fn recheck_locked(
             "Cannot recheck this result."
         );
         ensure!(
-            b.receipt.check_command == Some(redact(cmd))
-                && b.receipt.setup_command == req.setup_command.as_deref().map(redact)
+            b.receipt.check_command == Some(sanitize_redacted_plain(cmd))
+                && b.receipt.setup_command
+                    == req.setup_command.as_deref().map(sanitize_redacted_plain)
                 && (b.receipt.check_source == "pinned") == req.verify_cmd.is_some(),
             "Check settings changed. Start a new trial."
         );
@@ -1125,6 +1101,7 @@ pub async fn recheck_locked(
     r.tests_run = None;
     r.evidence_class = check.class;
     r.check_timeout_secs = req.check_timeout_secs;
+    r.check_ran = false;
     r.check_output.clear();
     r.set(RunStopped, "Check interrupted.");
     f.begin(&b)?;
@@ -1240,6 +1217,7 @@ pub fn accept_locked(
             b.receipt.evidence_class = CheckClass::None;
             b.receipt.exit_code = None;
             b.receipt.tests_run = None;
+            b.receipt.check_ran = false;
             b.receipt.check_output.clear();
             b.receipt.protected_edits.retain(|p| paths.contains(p));
         }

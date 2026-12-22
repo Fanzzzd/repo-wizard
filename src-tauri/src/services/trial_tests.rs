@@ -701,6 +701,111 @@ for line in sys.stdin:
 }
 
 #[tokio::test]
+async fn probe_errors_and_model_catalogs_are_safe_to_serialize() -> Result<()> {
+    if isolated()? {
+        return Ok(());
+    }
+    let d = fixture(false)?;
+    let root = d.path();
+    acknowledge_folder_trust(root)?;
+    let script = r#"import sys,json,os
+secret=os.environ['RW_SECRET_NONCE']
+for line in sys.stdin:
+    msg=json.loads(line)
+    reply=dict(jsonrpc='2.0',id=msg['id'])
+    if sys.argv[1]=='fail':
+        reply['error']=dict(code=-1,message=secret+' svn+ssh://user:ProbePass798@host')
+    else:
+        reply['result']=dict(protocolVersion=1,agentInfo=dict(name=secret,version=secret),
+            models=dict(currentModelId=secret,availableModels=[
+                dict(modelId='ok',name=secret,description=secret),dict(modelId=secret)]))
+    print(json.dumps(reply),flush=True)
+"#;
+    for scenario in ["fail", "ok", "missing"] {
+        let mut cfg = req(root, EDIT, "").config;
+        cfg.args = vec!["-c".into(), script.into(), scenario.into()];
+        cfg.name = std::env::var("RW_SECRET_NONCE")?;
+        if scenario == "missing" {
+            cfg.command = root.join(&cfg.name).display().to_string();
+        }
+        let result = acp_service::probe_acp_agent(cfg, root).await?;
+        let json = serde_json::to_string(&result)?;
+        assert!(!json.contains("rw-unique-value-49ac") && !json.contains("ProbePass798"));
+        assert_eq!(result.ok, scenario == "ok");
+        if result.ok {
+            assert_eq!(result.models.len(), 1);
+            assert_eq!(result.models[0].name, "[redacted]");
+            assert_eq!(result.models[0].description.as_deref(), Some("[redacted]"));
+            assert!(result.current_model.is_none());
+        } else if scenario == "fail" {
+            assert!(result.error.unwrap().contains("svn+ssh://[redacted]@host"));
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn private_paths_are_refused_and_stale_names_are_display_only() -> Result<()> {
+    use crate::services::trial_task as tasks;
+    if isolated()? {
+        return Ok(());
+    }
+    let secret = std::env::var("RW_SECRET_NONCE")?;
+    let d = fixture(false)?;
+    let root = d.path();
+    let protected = root.join(format!("test_{secret}.py"));
+    fs::write(&protected, "old")?;
+    for action in [
+        "P(n).touch()",
+        "P('a').rename(n)",
+        "p.write_text('modified')",
+        "p.unlink()",
+        "p.rename('moved')",
+    ] {
+        let task = format!("n=os.environ['RW_SECRET_NONCE']; p=P('test_'+n+'.py'); {action}");
+        let receipt = run(req(root, &task, "true")).await?;
+        assert_eq!(receipt.verdict_id, Refused, "{receipt:?}");
+        assert!(receipt.operations.is_empty() && receipt.protected_edits.is_empty());
+        assert!(!serde_json::to_string(&receipt)?.contains(&secret));
+        assert!(accept_trial(&receipt.run_id, true, None).is_err());
+        assert!(!root.join("[redacted]").exists());
+    }
+
+    let lock = TrialLock::acquire(root, "test")?;
+    let mut q = req(root, "", "true");
+    q.config.args[1] = STUB.replace("exec(task.split('\\nThe pinned check failed.')[0])",
+        "P('a').write_text(os.environ['RW_SECRET_NONCE']) if 'body' in task else P(os.environ['RW_SECRET_NONCE']).touch()");
+    let t = tasks::open_locked(&lock, None, true)?;
+    q.prompt = "file".into();
+    let refused =
+        tasks::task_run_step(&lock, &t.id, t.generation, q.clone(), Arc::new(|_| {})).await?;
+    assert_eq!(refused.receipt.verdict_id, Refused);
+    assert!(refused.task.pointer.is_none());
+    q.prompt = "body".into();
+    let next =
+        tasks::task_run_step(&lock, &t.id, refused.task.generation, q, Arc::new(|_| {})).await?;
+    fs::write(&protected, "external")?;
+    let (view, delta) =
+        tasks::review_locked(&lock, &next.task, next.task.pointer.as_deref().unwrap())?;
+    assert_eq!(view.receipt.verdict_id, Stale);
+    assert_eq!(view.stale_paths, ["[redacted]"]);
+    assert_eq!(view.files[0].after.as_deref(), Some("[redacted]"));
+    assert!(!serde_json::to_string(&(view, delta, next))?.contains(&secret));
+    let mut dirs = vec![state(None)?];
+    while let Some(dir) = dirs.pop() {
+        for entry in fs::read_dir(dir)? {
+            let p = entry?.path();
+            if p.is_dir() {
+                dirs.push(p);
+            } else if p.extension().is_some_and(|ext| ext == "json") {
+                assert!(!fs::read_to_string(&p)?.contains(&secret), "{p:?}");
+            }
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn neutral_check_value_is_evidence_but_never_displayed_or_saved() -> Result<()> {
     if isolated()? {
         return Ok(());

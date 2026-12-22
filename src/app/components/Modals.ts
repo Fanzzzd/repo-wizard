@@ -583,6 +583,7 @@ const titles = {
   worktree: 'New task in a worktree',
   thread: 'Manage task',
   deleteThread: 'Delete task & remove worktree?',
+  cleanupWorktree: 'Remove the clean worktree?',
   acp: 'Agent setup',
   settings: 'Settings',
   meta: 'Prompt rules & context extras',
@@ -593,6 +594,7 @@ const dialogModals = [
   'worktree',
   'thread',
   'deleteThread',
+  'cleanupWorktree',
   'context',
   'acp',
   'settings',
@@ -667,7 +669,7 @@ function confirmationDialog(h: H, m: AppModel) {
 function threadDialog(
   h: H,
   m: AppModel,
-  kind: 'thread' | 'worktree' | 'deleteThread'
+  kind: 'thread' | 'worktree' | 'deleteThread' | 'cleanupWorktree'
 ) {
   const s = m.threads.find(x => x.id === m.threadTarget),
     busy = m.worktreeBusy;
@@ -734,6 +736,37 @@ function threadDialog(
   }
   if (!s) return null;
   const id = s.id;
+  if (kind === 'cleanupWorktree')
+    return h.div
+      .class('rw-stack')
+      .children(
+        h.strong(s.branch),
+        h.small.class('break-all').children(s.worktreePath),
+        h.p(
+          'No active tasks use this worktree. Removing the checkout keeps the Git branch and task history. To resume work, restore the checkout at this path.'
+        ),
+        error,
+        h.div
+          .class('rw-actions')
+          .children(
+            button(
+              h,
+              'Keep worktree',
+              M.CloseModal(),
+              undefined,
+              'outline',
+              busy
+            ),
+            button(
+              h,
+              busy ? 'Removing…' : 'Remove worktree',
+              M.CleanupWorktree({ id }),
+              Trash2,
+              'destructive',
+              busy
+            )
+          )
+      );
   const rename = M.RenameThread({ id, title: m.threadTitle });
   return h.div.class('rw-stack').children(
     h.strong(s.title),
@@ -812,7 +845,10 @@ export function Modals(h: H, m: AppModel) {
   const dialogBody = (kind: (typeof dialogModals)[number]) =>
     kind === 'context'
       ? ContextOptions(h, m)
-      : kind === 'thread' || kind === 'worktree' || kind === 'deleteThread'
+      : kind === 'thread' ||
+          kind === 'worktree' ||
+          kind === 'deleteThread' ||
+          kind === 'cleanupWorktree'
         ? threadDialog(h, m, kind)
         : kind === 'acp'
           ? providers(h, m)
@@ -867,6 +903,7 @@ export function Modals(h: H, m: AppModel) {
                     'worktree',
                     'thread',
                     'deleteThread',
+                    'cleanupWorktree',
                   ].includes(kind)
                     ? 'default'
                     : 'lg',

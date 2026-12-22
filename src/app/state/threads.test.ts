@@ -488,7 +488,7 @@ describe('Thread workbench', () => {
       expect(blocked.jobs, action._tag).toEqual([]);
       expect(blocked.model.runs, action._tag).toEqual([]);
       expect(blocked.toasts[0].title, action._tag).toBe(
-        'Another task is working in this folder.'
+        holdingThread(sibling)!.title + ' is working in this folder.'
       );
     }
     // The sheet is Held and names the task that holds the folder.
@@ -591,6 +591,65 @@ describe('Thread workbench', () => {
       ).threads
     ).toEqual(sample.threads);
   });
+  it('offers guarded checkout removal only after the last user settles, retaining both tasks', async () => {
+    const { invoke } = mockDesktop();
+    const first = step(
+      desktop(),
+      M.NewThreadInWorktree({ worktreePath: linked.path })
+    );
+    const second = step({ ...first, loading: false }, M.NewThread());
+    const id = second.activeThreadId!;
+    expect(id).not.toBe(first.activeThreadId);
+    const one = transition(
+      second,
+      M.SettleThread({ id: first.activeThreadId!, settled: true })
+    );
+    expect(argsOf(one.jobs, 'CheckWorktree')).toBeUndefined();
+    const last = transition(one.model, M.SettleThread({ id, settled: true }));
+    expect(argsOf(last.jobs, 'CheckWorktree')).toEqual({
+      worktreePath: linked.path,
+      id,
+    });
+    const checked = (clean: boolean) =>
+      M.WorktreeChecked({ id, worktreePath: linked.path, clean });
+    expect(step(last.model, checked(false)).modal).toBeNull();
+    expect(step(last.model, M.NewThread(), checked(true)).modal).toBeNull();
+    const offer = step(last.model, checked(true));
+    expect(offer.modal).toBe('cleanupWorktree');
+    expect(step(offer, M.CloseModal()).worktrees).toContainEqual(linked);
+    const confirm = transition(offer, M.CleanupWorktree({ id }));
+    expect(argsOf(confirm.jobs, 'DeleteTask')).toBeUndefined();
+    expect(argsOf(confirm.jobs, 'RemoveWorktree')).toMatchObject({
+      force: false,
+      keepTask: true,
+    });
+    const dirty = await complete(confirm, 'RemoveWorktree');
+    expect(dirty.model.forceRequired).toBe(false);
+    expect(dirty.model.worktrees).toContainEqual(linked);
+    expect(invoke).toHaveBeenCalledWith('remove_worktree', {
+      repoPath: root,
+      worktreePath: linked.path,
+      force: false,
+    });
+    invoke.mockResolvedValueOnce(null);
+    const removed = await complete(
+      transition(dirty.model, M.CleanupWorktree({ id })),
+      'RemoveWorktree'
+    );
+    expect(removed.model.rootPath).toBe(root);
+    expect(removed.model.worktrees).toEqual([main]);
+    expect(
+      removed.model.threads.filter(
+        x => x.worktreePath === linked.path && x.settled
+      )
+    ).toHaveLength(2);
+    expect(
+      projectData(removed.model).threads?.filter(
+        x => x.worktreePath === linked.path
+      )
+    ).toHaveLength(2);
+  });
+
   it('runs list, status, create, guarded removal and explicit dirty retry through IPC', async () => {
     const { invoke } = mockDesktop();
 

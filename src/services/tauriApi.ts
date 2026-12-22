@@ -123,6 +123,9 @@ export const createWorktree = (
 ): Promise<WorktreeInfo> =>
   invoke('create_worktree', { repoPath, branchName, baseRef: baseRef ?? null });
 
+export const worktreeIsClean = (worktreePath: string): Promise<boolean> =>
+  invoke('worktree_is_clean', { worktreePath });
+
 export const removeWorktree = (
   repoPath: string,
   worktreePath: string,

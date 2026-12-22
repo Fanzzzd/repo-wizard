@@ -367,6 +367,7 @@ fn extract_models_from_session(session_result: &Value) -> (Vec<AcpModelOption>, 
                         models.push(AcpModelOption {
                             id: val.to_string(),
                             name,
+                            description: ch["description"].as_str().map(str::to_owned),
                         });
                     }
                 }
@@ -388,6 +389,7 @@ fn extract_models_from_session(session_result: &Value) -> (Vec<AcpModelOption>, 
                         models.push(AcpModelOption {
                             id: id.to_string(),
                             name,
+                            description: m["description"].as_str().map(str::to_owned),
                         });
                     }
                 }
@@ -759,7 +761,26 @@ pub async fn probe_acp_agent(config: AcpAgentConfig, root_path: &Path) -> Result
     probe_in_private_dir(config, &parent).await
 }
 
+fn sanitize_probe(mut result: AcpProbeResult) -> AcpProbeResult {
+    use super::trial_sanitize::{contains_sensitive_value, sanitize_error, sanitize_filename};
+    let safe_id = |id: &str| !contains_sensitive_value(id) && sanitize_filename(id) == id;
+    result.agent_name = sanitize_error(&result.agent_name);
+    result.agent_version = result.agent_version.as_deref().map(sanitize_error);
+    result.error = result.error.as_deref().map(sanitize_error);
+    result.current_model = result.current_model.filter(|id| safe_id(id));
+    result.models.retain(|model| safe_id(&model.id));
+    for model in &mut result.models {
+        model.name = sanitize_error(&model.name);
+        model.description = model.description.as_deref().map(sanitize_error);
+    }
+    result
+}
+
 async fn probe_in_private_dir(config: AcpAgentConfig, parent: &Path) -> Result<AcpProbeResult> {
+    probe_raw(config, parent).await.map(sanitize_probe)
+}
+
+async fn probe_raw(config: AcpAgentConfig, parent: &Path) -> Result<AcpProbeResult> {
     let mut builder = tempfile::Builder::new();
     #[cfg(unix)]
     {
@@ -1051,6 +1072,50 @@ impl From<bool> for SessionMode {
     }
 }
 
+// Both desktop channels and trial events publish the same safe deltas.
+// The headless client keeps its own protocol transcript for the caller.
+fn display_events(
+    mut send: impl FnMut(AcpStreamEvent),
+    include_full_text: bool,
+) -> impl FnMut(AcpStreamEvent) {
+    use super::trial_sanitize::{sanitize_error, sanitize_redacted_plain, SanitizingStream};
+    use AcpStreamEvent::*;
+    let mut text = SanitizingStream::plain();
+    let mut thought = SanitizingStream::plain();
+    move |event| {
+        let mut delta = |bytes: Vec<u8>, kind: fn(String) -> AcpStreamEvent| {
+            if !bytes.is_empty() {
+                send(kind(String::from_utf8_lossy(&bytes).into_owned()));
+            }
+        };
+        match event {
+            TextDelta(s) => delta(text.push(s.as_bytes()), TextDelta),
+            ThoughtDelta(s) => delta(thought.push(s.as_bytes()), ThoughtDelta),
+            Status(s) => send(Status(sanitize_redacted_plain(&s))),
+            Error(s) => send(Error(if include_full_text {
+                sanitize_error(&s)
+            } else {
+                "Agent error.".into()
+            })),
+            Done {
+                stop_reason,
+                full_text,
+            } => {
+                delta(text.finish(), TextDelta);
+                delta(thought.finish(), ThoughtDelta);
+                send(Done {
+                    stop_reason: sanitize_error(&stop_reason),
+                    full_text: if include_full_text {
+                        sanitize_redacted_plain(&full_text)
+                    } else {
+                        String::new()
+                    },
+                });
+            }
+        }
+    }
+}
+
 pub(super) async fn run_trial_agent(
     run_id: String,
     config: AcpAgentConfig,
@@ -1067,7 +1132,16 @@ pub(super) async fn run_trial_agent(
             prompt: permission,
         }),
     };
-    run_acp_prompt_internal(run_id, config, root, prompt, model_id, mode, emit).await
+    run_acp_prompt_internal(
+        run_id,
+        config,
+        root,
+        prompt,
+        model_id,
+        mode,
+        display_events(emit, false),
+    )
+    .await
 }
 
 async fn run_acp_prompt_internal<F>(
@@ -1403,11 +1477,15 @@ pub async fn run_acp_prompt(
         prompt,
         model_id,
         staging_guard,
-        move |ev| {
-            let _ = on_event.send(ev);
-        },
+        display_events(
+            move |ev| {
+                let _ = on_event.send(ev);
+            },
+            true,
+        ),
     )
     .await
+    .map(|s| super::trial_sanitize::sanitize_redacted_plain(&s))
 }
 
 pub fn cancel_acp_run(run_id: &str) -> bool {

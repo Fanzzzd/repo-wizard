@@ -84,6 +84,7 @@ pub fn run() {
             commands::get_git_diff,
             commands::list_worktrees,
             commands::create_worktree,
+            commands::worktree_is_clean,
             commands::remove_worktree,
             commands::resolve_path,
             commands::start_pty_session,

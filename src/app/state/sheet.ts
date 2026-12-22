@@ -43,6 +43,10 @@ export const holdingThread = (m: AppModel) =>
       (s.reviewBusy || s.runs.length > 0)
   );
 
+export const holderMessage = (m: AppModel) =>
+  (inertLine(holdingThread(m)?.title ?? '') || 'Another task') +
+  ' is working in this folder.';
+
 export type Tone = 'success' | 'warning' | 'danger' | 'neutral';
 const plural = (n: number, word: string) =>
   n + ' ' + word + (n === 1 ? '' : 's');

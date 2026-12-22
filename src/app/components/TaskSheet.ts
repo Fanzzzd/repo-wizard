@@ -45,7 +45,13 @@ import {
   taskTimeouts,
 } from '../state/domain';
 import { autoVerifyOn, maxTurnsOf, promptsOn } from '../state/turns';
-import { holdingThread, planLine, sheetState, sheetTone } from '../state/sheet';
+import {
+  holdingThread,
+  holderMessage,
+  planLine,
+  sheetState,
+  sheetTone,
+} from '../state/sheet';
 
 import {
   outcomeNote,
@@ -381,7 +387,7 @@ function goalField(h: H, m: AppModel, onRun: AppMessage | undefined) {
     .attr('aria-describedby', 'prompt-status')
     .value(inert(m.instructions))
     .on('input', e => M.SetField({ field: 'instructions', value: e.value }))
-    .onMount(FocusCurrent({}))
+    .onMount(FocusCurrent({ writeId: m.task?.folder_line.write_id ?? '' }))
     .on(
       'keydown',
       e =>
@@ -553,6 +559,11 @@ function running(h: H, m: AppModel) {
             h.span.class('rw-clock').children(clock(m.single.elapsed))
           ),
         h.p.class('rw-activity-ask').children(inert(run?.prompt ?? '')),
+        ...(m.activeStep?.amendments ?? []).map(text =>
+          h.p
+            .class('rw-amendment')
+            .children('Added instruction: ' + inert(text))
+        ),
         m.review && h.small('Showing the previous result while this runs.')
       ),
     !!asked &&
@@ -805,11 +816,12 @@ function ladder(h: H, m: AppModel) {
     ...recent.map(s => stepRow(h, m, s)),
   ];
   const currentIndex = recent.findIndex(s => s.epoch === boundary?.epoch);
-  const split = boundary?.write_id
-    ? currentIndex < 0
-      ? recent.length
-      : currentIndex
-    : 0;
+  const split =
+    boundary?.write_id || boundary?.context_head
+      ? currentIndex < 0
+        ? recent.length
+        : currentIndex
+      : 0;
   const aside = published.filter(p => !steps.includes(p)).length;
   return h.section
     .class('rw-ladder')
@@ -864,9 +876,18 @@ function sheetResult(h: H, m: AppModel) {
     output = inert(r.check_output).trimEnd();
   const steps = task ? chain(task, step) : [],
     latest = s.delta ?? s.files;
+  // The brief counts omissions across the entire history. Only show
+  // instructions for this change under Requested.
   const requests = steps
-    .flatMap(p => [...p.replayed, [p.ask, ...p.amendments].join('\n')])
-    .slice(step?.omitted ?? 0);
+    .flatMap(p =>
+      [...p.replayed, [p.ask, ...p.amendments].join('\n')].map(text => ({
+        text,
+        epoch: p.epoch,
+      }))
+    )
+    .slice(step?.omitted ?? 0)
+    .filter(p => p.epoch === step?.epoch)
+    .map(p => p.text);
   if (task?.last_attempt && !m.viewing) requests.push(task.last_attempt.ask);
   const files = [
     ...s.files,
@@ -1214,9 +1235,7 @@ export function TaskSheet(h: H, m: AppModel) {
                   h.p.class('rw-plan').children(planLine(m)),
                   closedLoop(m) && pinnedFacts(h, m),
                   state === 'Held' &&
-                    h.p
-                      .class('rw-held')
-                      .children('Another task is working in this folder.'),
+                    h.p.class('rw-held').children(holderMessage(m)),
                   h.p(
                     isDemoPath(m.rootPath)
                       ? 'Only the recorded shop-app instructions replay here. Real agents run in the desktop app.'
@@ -1417,7 +1436,7 @@ export function PromptDock(h: H, m: AppModel) {
           ? primary(h, 'Stop and retry', submit)
           : primary(h, 'Stop', stop);
   } else if (sheetState(m) === 'Held' && holdingThread(m)) {
-    status = 'Another task holds this folder.';
+    status = holderMessage(m);
     action = primary(
       h,
       'Open that task',

@@ -45,6 +45,7 @@ const Modal = S.Literals([
   'worktree',
   'thread',
   'deleteThread',
+  'cleanupWorktree',
   'context',
 ]);
 const TaskMode = S.Literals(['clipboard', 'single', 'ask']);
@@ -517,7 +518,9 @@ export const AppMessage = UiSchema.TaggedEnum({
   },
   CreateWorktreeThread: { branchName: str, baseRef: S.optionalKey(str) },
   WorktreeCreated: { worktree: Worktree },
-  WorktreeRemoved: id,
+  WorktreeChecked: { ...id, worktreePath: str, clean: bool },
+  CleanupWorktree: id,
+  WorktreeRemoved: { ...id, keepTask: S.optionalKey(bool) },
   OpenFolder: {},
   OpenProject: { rootPath: str },
   LoadedWorkspace: {

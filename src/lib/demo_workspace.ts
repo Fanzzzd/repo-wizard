@@ -138,6 +138,7 @@ export function sampleReceipt(): TrialReceipt {
     rw_version: 'sample',
     prior_verdict: null,
     reason: null,
+    check_ran: true,
     // The recording keeps the check's facts, not its text.
     check_output: '',
     green: true,
@@ -199,6 +200,7 @@ export function verdictFixture(id: VerdictId): ReviewSessionState {
     };
   };
   const none = {
+    check_ran: false,
     check_command: null,
     check_source: 'none',
     evidence_class: 'none' as CheckClass,
@@ -376,6 +378,8 @@ export const galleryStates = [
   'set_aside',
   'applied_continue',
   'draft_pending',
+  'partial',
+  'steering',
 ] as const;
 export type GalleryState = (typeof galleryStates)[number];
 interface DemoUrlOverrides {
@@ -451,9 +455,12 @@ export function createDemoWorkspacePatch(
       error: null,
     })
   );
-  const running = state === 'running' || state === 'followup_running';
+  const steering = state === 'steering';
+  const partial = state === 'partial';
+  const running =
+    state === 'running' || state === 'followup_running' || steering;
   const count =
-    state === 'draft' || state === 'running'
+    state === 'draft' || state === 'running' || steering
       ? 0
       : state === 'followup_running'
         ? 2
@@ -462,17 +469,27 @@ export function createDemoWorkspacePatch(
           : 1;
   const pointer = state === 'set_aside' ? 2 : count;
   const viewing = state === 'viewing_earlier' ? '2' : null;
-  const applied = state === 'applied_continue' || state === 'applied';
+  const applied =
+    state === 'applied_continue' || state === 'applied' || partial;
   let review = !count
     ? null
     : many
       ? recordings[viewing ? 1 : pointer - 1]
-      : verdictFixture(state as VerdictId);
+      : verdictFixture(partial ? 'passed' : (state as VerdictId));
   if (!many && review && !applied) {
     recordings[0] = { ...review, ask: HERO.goal, delta: review.files };
   }
   if (state === 'applied_continue' && review)
     review = { ...review, receipt: appliedLocally(review.receipt, null) };
+  if (partial && review) {
+    const files = review.files.slice(0, 1);
+    review = {
+      ...review,
+      files,
+      activeId: files[0].path,
+      receipt: appliedLocally(review.receipt, [files[0].path]),
+    };
+  }
   const steps = recording.steps
     .slice(0, count)
     .map(({ ask, delta, receipt }, i): TaskStep => {
@@ -496,25 +513,50 @@ export function createDemoWorkspacePatch(
         replayed: [],
       };
     });
+  const active = steering
+    ? {
+        step_id: '1',
+        run_id: frozenRun().id,
+        generation: 1,
+        checking: false,
+        amendments: ['Keep the discount in cents.'],
+      }
+    : null;
+  if (active)
+    steps.push({
+      id: active.step_id,
+      ordinal: 1,
+      parent: null,
+      epoch: 0,
+      ask: HERO.goal,
+      amendments: active.amendments,
+      bundle_id: active.run_id,
+      diff_sha256: '',
+      verdict_at_publish: 'run_stopped',
+      touched: [],
+      state: 'running',
+      omitted: 0,
+      replayed: [],
+    });
   const failed = ['no_change', 'refused', 'run_stopped'].includes(state);
   if (failed) steps[0].state = 'failed';
   const task: TrialTask = {
     id: HERO.id,
     root: DEMO_ROOT,
-    generation: count,
-    next_ordinal: count + 1,
+    generation: steps.length,
+    next_ordinal: steps.length + 1,
     steps,
     pointer: count && !applied && !failed ? String(pointer) : null,
     redo: state === 'set_aside' ? ['3'] : [],
     folder_line: {
       epoch: applied ? 1 : 0,
-      context_head: applied ? String(count) : null,
+      context_head: applied && !partial ? String(count) : null,
       at: applied ? recording.steps[count - 1].receipt.finished_at : null,
       file_count: applied ? review!.files.length : 0,
       write_id: applied ? 'demo-write' : null,
     },
     writes: applied
-      ? [{ id: 'demo-write', step_id: String(count), partial: false }]
+      ? [{ id: 'demo-write', step_id: String(count), partial }]
       : [],
     last_attempt: failed
       ? {
@@ -538,9 +580,11 @@ export function createDemoWorkspacePatch(
     instructions:
       state === 'draft' || state === 'no_change' || state === 'refused'
         ? HERO.goal
-        : state === 'draft_pending'
-          ? 'Add a test for a mixed cart.'
-          : '',
+        : steering
+          ? 'Add a test for rounding.'
+          : state === 'draft_pending'
+            ? 'Add a test for a mixed cart.'
+            : '',
     task,
     recordings,
     viewing,
@@ -557,18 +601,24 @@ export function createDemoWorkspacePatch(
     review,
     ...(running
       ? {
+          activeStep: active,
           runs: [{ ...frozenRun(), prompt: recording.steps[count].ask }],
           harness: {
             steps: [
               'Preparing a private copy.',
               'Agent attempt ' + run.turns + '.',
-              'Check in a fresh copy.',
+              ...(steering ? [] : ['Check in a fresh copy.']),
             ],
             pinned: { command: run.check.command, class: 'tests' as const },
             permissions: [],
-            checking: true,
+            checking: !steering,
           },
-          single: { ...idle, streamStatus: 'Check in a fresh copy.' },
+          single: {
+            ...idle,
+            streamStatus: steering
+              ? 'Restarted from the clean parent.'
+              : 'Check in a fresh copy.',
+          },
         }
       : {}),
     ...(file && Object.hasOwn(DEMO_FILES, file)

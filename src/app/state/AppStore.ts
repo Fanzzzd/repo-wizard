@@ -341,6 +341,8 @@ function update(t: Transition, msg: AppMessage): void {
     case 'CreateWorktreeThread':
     case 'WorktreeCreated':
     case 'TaskDeleted':
+    case 'WorktreeChecked':
+    case 'CleanupWorktree':
     case 'WorktreeRemoved':
       return updateThreads(t, msg);
     case 'SetDrawer':
@@ -1230,6 +1232,7 @@ function update(t: Transition, msg: AppMessage): void {
           worktreeBusy: false,
           worktreeError: msg.error,
           forceRequired:
+            m.modal === 'deleteThread' &&
             scope === 'remove-worktree' &&
             /uncommitted changes/i.test(msg.error),
         });

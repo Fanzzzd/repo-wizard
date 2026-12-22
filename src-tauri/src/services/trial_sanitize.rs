@@ -16,7 +16,7 @@
 //!
 //! Streams are matched as bytes, so a value split across reads, or inside a
 //! UTF-8 code point, never reaches either side of the split.
-use std::ffi::OsString;
+use std::{collections::VecDeque, ffi::OsString, sync::Arc};
 
 pub fn sanitize_plain(text: &str) -> String {
     clean(text, false)
@@ -38,55 +38,75 @@ pub fn sanitize_error(text: &str) -> String {
 }
 
 fn clean(text: &str, color: bool) -> String {
-    let mut chars = text.chars().peekable();
     let mut out = String::with_capacity(text.len());
-    while let Some(c) = chars.next() {
-        if c == '\x1b' {
-            match chars.next() {
-                Some('[') => {
-                    let mut params = String::new();
-                    for p in chars.by_ref() {
-                        if ('@'..='~').contains(&p) {
-                            if color
-                                && p == 'm'
-                                && params
-                                    .bytes()
-                                    .all(|b| b.is_ascii_digit() || matches!(b, b';' | b':'))
-                            {
-                                out.push_str("\x1b[");
-                                out.push_str(&params);
-                                out.push('m');
-                            }
-                            break;
-                        }
-                        params.push(p);
+    Cleaner::default().feed(text, color, &mut out);
+    out
+}
+
+#[derive(Default)]
+enum Cleaner {
+    #[default]
+    Text,
+    Escape,
+    Csi(Option<String>),
+    ControlString {
+        escape: bool,
+    },
+}
+
+impl Cleaner {
+    fn feed(&mut self, text: &str, color: bool, out: &mut String) {
+        for c in text.chars() {
+            match self {
+                Self::Text => {
+                    if c == '\x1b' {
+                        *self = Self::Escape;
+                    } else if matches!(c, '\n' | '\t')
+                        || !(c.is_control()
+                            || matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' | '\u{200e}' | '\u{200f}' | '\u{061c}'))
+                    {
+                        out.push(c);
                     }
                 }
-                Some(']' | 'P' | '_' | '^' | 'X') => {
-                    while let Some(p) = chars.next() {
-                        if matches!(p, '\x07' | '\u{9c}')
-                            || (p == '\x1b' && chars.next_if_eq(&'\\').is_some())
-                        {
-                            break;
+                Self::Escape => {
+                    *self = match c {
+                        '[' => Self::Csi(color.then(String::new)),
+                        ']' | 'P' | '_' | '^' | 'X' => Self::ControlString { escape: false },
+                        _ => Self::Text,
+                    }
+                }
+                Self::Csi(params) => {
+                    if ('@'..='~').contains(&c) {
+                        if let ('m', Some(p)) = (c, params) {
+                            out.push_str("\x1b[");
+                            out.push_str(p);
+                            out.push('m');
+                        }
+                        *self = Self::Text;
+                    } else if let Some(p) = params {
+                        if p.len() < 128 && matches!(c, '0'..='9' | ';' | ':') {
+                            p.push(c);
+                        } else {
+                            *params = None;
                         }
                     }
                 }
-                _ => {}
+                Self::ControlString { escape } => {
+                    if matches!(c, '\x07' | '\u{9c}') || (*escape && c == '\\') {
+                        *self = Self::Text;
+                    } else {
+                        *escape = c == '\x1b';
+                    }
+                }
             }
-        } else if matches!(c, '\n' | '\t')
-            || !(c.is_control()
-                || matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' | '\u{200e}' | '\u{200f}' | '\u{061c}'))
-        {
-            out.push(c);
         }
     }
-    out
 }
 
 const MARK: &[u8] = b"[redacted]";
 
 /// Whole `_` or `-` delimited name segments that mark a credential.
-const SECRET_SEGMENTS: [&str; 15] = [
+const SECRET_SEGMENTS: [&str; 16] = [
     "TOKEN",
     "KEY",
     "SECRET",
@@ -97,6 +117,7 @@ const SECRET_SEGMENTS: [&str; 15] = [
     "CREDENTIAL",
     "CREDENTIALS",
     "AUTH",
+    "AUTHORIZATION",
     "APIKEY",
     "PRIVATE",
     "COOKIE",
@@ -106,12 +127,17 @@ const SECRET_SEGMENTS: [&str; 15] = [
 /// Compound segments such as PGPASSWORD or AUTHTOKEN. None of these endings
 /// occurs in an ordinary word, unlike KEY or AUTH.
 const SECRET_ENDINGS: [&str; 5] = ["PASSWORD", "PASSWD", "TOKEN", "SECRET", "APIKEY"];
-/// Names that carry a secret segment and hold no credential: a socket path,
-/// commit identity, and the login session's id, type and class.
-const NOT_SECRET: [&str; 3] = ["SSH_AUTH_SOCK", "DESKTOP_SESSION", "ZELLIJ_SESSION_NAME"];
-const NOT_SECRET_PREFIXES: [&str; 3] = ["GIT_AUTHOR_", "GIT_COMMITTER_", "XDG_SESSION_"];
-/// Settings, not credentials. Masking one would rewrite ordinary words.
-const FLAGS: [&str; 8] = ["true", "false", "yes", "no", "on", "off", "none", "null"];
+/// These exact names describe settings or sessions. Long values still
+/// follow the default rule, even for flags and Git identity variables.
+const NOT_SECRET: [&str; 7] = [
+    "SSH_AUTH_SOCK",
+    "DESKTOP_SESSION",
+    "ZELLIJ_SESSION_NAME",
+    "XDG_SESSION_ID",
+    "XDG_SESSION_TYPE",
+    "XDG_SESSION_CLASS",
+    "NPM_CONFIG_ALWAYS_AUTH",
+];
 /// Shell, locale and directory or path-list names. Their values appear in
 /// ordinary output and name no credential. Exact names only, never a prefix.
 const STRUCTURAL: [&str; 52] = [
@@ -170,7 +196,7 @@ const STRUCTURAL: [&str; 52] = [
 ];
 
 fn secret_name(name: &str) -> bool {
-    if NOT_SECRET.contains(&name) || NOT_SECRET_PREFIXES.iter().any(|p| name.starts_with(p)) {
+    if NOT_SECRET.contains(&name) {
         return false;
     }
     name.split(['_', '-']).any(|segment| {
@@ -178,8 +204,7 @@ fn secret_name(name: &str) -> bool {
     })
 }
 
-/// `name` is upper case. A one-byte value or a flag cannot be a credential,
-/// and masking it would rewrite unrelated text.
+/// One-byte values would rewrite unrelated text throughout the UI.
 fn sensitive(name: &str, value: &[u8]) -> bool {
     if value.is_empty() {
         return false;
@@ -188,10 +213,7 @@ fn sensitive(name: &str, value: &[u8]) -> bool {
         return true;
     }
     if secret_name(name) {
-        return value.len() > 1
-            && !FLAGS
-                .iter()
-                .any(|f| value.eq_ignore_ascii_case(f.as_bytes()));
+        return value.len() > 1;
     }
     value.len() >= 8 && !STRUCTURAL.contains(&name)
 }
@@ -199,6 +221,7 @@ fn sensitive(name: &str, value: &[u8]) -> bool {
 /// The longest authority held back while a stream waits for its end.
 const AUTHORITY_LIMIT: usize = 4096;
 const SCHEME_END: &[u8] = b"://";
+const RELATIVE_AUTHORITY: &[u8] = b"//";
 
 // RFC 3986: an authority ends at `/`, `?` or `#`. The other bytes here are
 // never valid inside one, so text after a bare URL is not mistaken for it.
@@ -216,20 +239,25 @@ enum Userinfo {
     Absent,
     /// The stream may still complete `://` or the authority.
     Pending,
-    /// Bytes from `://` up to, not including, the last `@` of the authority.
-    Through(usize),
+    /// Keep the delimiter, then mask up to the last '@' in the authority.
+    Through { delimiter: usize, end: usize },
 }
 
 // A password may hold an unencoded `@`, so the userinfo runs to the last one.
 fn userinfo(rest: &[u8], eof: bool) -> Userinfo {
-    if rest.len() < SCHEME_END.len() {
-        return if !eof && SCHEME_END.starts_with(rest) {
+    let delimiter = if rest.first() == Some(&b'/') {
+        RELATIVE_AUTHORITY
+    } else {
+        SCHEME_END
+    };
+    if rest.len() < delimiter.len() {
+        return if !eof && delimiter.starts_with(rest) {
             Userinfo::Pending
         } else {
             Userinfo::Absent
         };
     }
-    let Some(after) = rest.strip_prefix(SCHEME_END) else {
+    let Some(after) = rest.strip_prefix(delimiter) else {
         return Userinfo::Absent;
     };
     let window = &after[..after.len().min(AUTHORITY_LIMIT)];
@@ -241,13 +269,20 @@ fn userinfo(rest: &[u8], eof: bool) -> Userinfo {
         .iter()
         .rposition(|b| *b == b'@')
     {
-        Some(at) if at > 0 => Userinfo::Through(SCHEME_END.len() + at),
+        // For // without a scheme, require a password separator so that
+        // paths such as //team@host/share stay readable.
+        Some(at) if at > 0 && (delimiter == SCHEME_END || window[..at].contains(&b':')) => {
+            Userinfo::Through {
+                delimiter: delimiter.len(),
+                end: delimiter.len() + at,
+            }
+        }
         _ => Userinfo::Absent,
     }
 }
 
 fn has_userinfo(value: &[u8]) -> bool {
-    (0..value.len()).any(|i| matches!(userinfo(&value[i..], true), Userinfo::Through(_)))
+    (0..value.len()).any(|i| matches!(userinfo(&value[i..], true), Userinfo::Through { .. }))
 }
 
 /// Private values grouped by first byte, longest first.
@@ -273,10 +308,21 @@ impl Secrets {
 
     // Returns the safe output and how much input it consumed. Unless `eof`,
     // a suffix that could still complete a value or a URL authority stays.
-    fn scan(&self, input: &[u8], eof: bool) -> (Vec<u8>, usize) {
+    fn scan(
+        &self,
+        input: &[u8],
+        eof: bool,
+        colors: &mut VecDeque<(usize, String)>,
+    ) -> (Vec<u8>, usize) {
         let mut out = Vec::with_capacity(input.len());
         let mut at = 0;
-        'scan: while let Some(&first) = input.get(at) {
+        'scan: loop {
+            // Keep colors at their original visible offset. A color inside
+            // a masked value moves past the replacement as a unit.
+            while colors.front().is_some_and(|(offset, _)| *offset <= at) {
+                out.extend_from_slice(colors.pop_front().unwrap().1.as_bytes());
+            }
+            let Some(&first) = input.get(at) else { break };
             let rest = &input[at..];
             for value in &self.0[first as usize] {
                 if rest.starts_with(value) {
@@ -288,11 +334,11 @@ impl Secrets {
                     break 'scan;
                 }
             }
-            if first == SCHEME_END[0] {
+            if matches!(first, b':' | b'/') {
                 match userinfo(rest, eof) {
                     Userinfo::Pending => break 'scan,
-                    Userinfo::Through(end) => {
-                        out.extend_from_slice(SCHEME_END);
+                    Userinfo::Through { delimiter, end } => {
+                        out.extend_from_slice(&rest[..delimiter]);
                         out.extend_from_slice(MARK);
                         at += end;
                         continue 'scan;
@@ -303,11 +349,15 @@ impl Secrets {
             out.push(first);
             at += 1;
         }
+        for (offset, _) in colors {
+            *offset -= at;
+        }
         (out, at)
     }
 
     fn redact(&self, text: &str) -> String {
-        String::from_utf8_lossy(&self.scan(text.as_bytes(), true).0).into_owned()
+        String::from_utf8_lossy(&self.scan(text.as_bytes(), true, &mut VecDeque::new()).0)
+            .into_owned()
     }
 
     // A control string can sit inside a value and hide it from the first
@@ -319,8 +369,9 @@ impl Secrets {
 
 /// Redacts a byte stream read in arbitrary chunks. Build one per stream.
 pub struct Redactor {
-    secrets: Secrets,
+    secrets: Arc<Secrets>,
     pending: Vec<u8>,
+    colors: VecDeque<(usize, String)>,
 }
 impl Redactor {
     pub fn inherited() -> Self {
@@ -328,9 +379,19 @@ impl Redactor {
     }
     pub fn new(vars: impl IntoIterator<Item = (OsString, OsString)>) -> Self {
         Self {
-            secrets: Secrets::new(vars),
+            secrets: Arc::new(Secrets::new(vars)),
             pending: Vec::new(),
+            colors: VecDeque::new(),
         }
+    }
+
+    pub fn contains_sensitive(&self, bytes: &[u8]) -> bool {
+        has_userinfo(bytes)
+            || bytes.iter().enumerate().any(|(i, &first)| {
+                self.secrets.0[first as usize]
+                    .iter()
+                    .any(|v| bytes[i..].starts_with(v))
+            })
     }
 
     pub fn push(&mut self, data: &[u8]) -> Vec<u8> {
@@ -343,14 +404,110 @@ impl Redactor {
     }
 
     fn drain(&mut self, eof: bool) -> Vec<u8> {
-        let (out, used) = self.secrets.scan(&self.pending, eof);
+        let (out, used) = self.secrets.scan(&self.pending, eof, &mut self.colors);
         self.pending.drain(..used);
         out
     }
 }
 
+pub fn contains_sensitive_value(text: &str) -> bool {
+    Redactor::inherited().sensitive_name(text)
+}
+
+impl Redactor {
+    pub(super) fn sensitive_name(&self, text: &str) -> bool {
+        self.contains_sensitive(text.as_bytes())
+            || (text.chars().any(|c| c.is_control() || !c.is_ascii())
+                && self.contains_sensitive(sanitize_filename(text).as_bytes()))
+    }
+}
+
+/// Match raw values before decoding, then match visible text independently.
+/// Only complete numeric SGR is reinserted, after the visible matcher has
+/// decided which bytes are safe to publish.
+pub struct SanitizingStream {
+    raw: Redactor,
+    visible: Redactor,
+    cleaner: Cleaner,
+    utf8: Vec<u8>,
+    color: bool,
+}
+
+impl SanitizingStream {
+    pub fn plain() -> Self {
+        Self::new(Redactor::inherited(), false)
+    }
+
+    pub fn check() -> Self {
+        Self::new(Redactor::inherited(), true)
+    }
+
+    fn new(raw: Redactor, color: bool) -> Self {
+        let visible = Redactor {
+            secrets: raw.secrets.clone(),
+            pending: Vec::new(),
+            colors: VecDeque::new(),
+        };
+        Self {
+            raw,
+            visible,
+            cleaner: Cleaner::default(),
+            utf8: Vec::new(),
+            color,
+        }
+    }
+
+    pub fn push(&mut self, bytes: &[u8]) -> Vec<u8> {
+        let raw = self.raw.push(bytes);
+        self.normalize(raw, false)
+    }
+
+    pub fn finish(&mut self) -> Vec<u8> {
+        let raw = self.raw.finish();
+        self.normalize(raw, true)
+    }
+
+    fn normalize(&mut self, raw: Vec<u8>, eof: bool) -> Vec<u8> {
+        self.utf8.extend(raw);
+        let mut clean = String::with_capacity(self.utf8.len());
+        let mut used = 0;
+        for chunk in self.utf8.utf8_chunks() {
+            self.cleaner.feed(chunk.valid(), self.color, &mut clean);
+            used += chunk.valid().len();
+            if !chunk.invalid().is_empty() {
+                if !eof
+                    && std::str::from_utf8(&self.utf8[used..])
+                        .unwrap_err()
+                        .error_len()
+                        .is_none()
+                {
+                    break;
+                }
+                self.cleaner.feed("\u{fffd}", self.color, &mut clean);
+                used += chunk.invalid().len();
+            }
+        }
+        self.utf8.drain(..used);
+        let mut parts = clean.split('\x1b');
+        self.visible
+            .pending
+            .extend_from_slice(parts.next().unwrap().as_bytes());
+        for part in parts {
+            // The cleaner emits ESC only as part of a complete SGR.
+            let (params, text) = part.split_once('m').unwrap();
+            if self.visible.colors.len() < 256 {
+                self.visible
+                    .colors
+                    .push_back((self.visible.pending.len(), format!("\x1b{params}m")));
+            }
+            self.visible.pending.extend_from_slice(text.as_bytes());
+        }
+        self.visible.drain(eof)
+    }
+}
+
 pub fn redact(text: &str) -> String {
-    Secrets::inherited().redact(text)
+    sanitize_redacted_plain(text)
 }
 
 #[cfg(test)]
@@ -555,6 +712,10 @@ mod tests {
             ),
             ("end https://u:p@h", "end https://[redacted]@h"),
             (
+                "//a:Purple8961@local.invalid/p",
+                "//[redacted]@local.invalid/p",
+            ),
+            (
                 "two http://a:b@c/ and ssh://d:e@f:22/x",
                 "two http://[redacted]@c/ and ssh://[redacted]@f:22/x",
             ),
@@ -566,6 +727,7 @@ mod tests {
             "see https://example.invalid/docs?mail=a@b.invalid and https://example.invalid",
             "{\"url\":\"https://example.invalid\",\"mail\":\"a@b.invalid\"}",
             "git@github.invalid:owner/repo.git",
+            "//team@host/share",
             "expected `::`, found `://`",
             "http://[::1]:8080/path",
             "://@host a://",
@@ -605,6 +767,58 @@ mod tests {
         let rest = stream.push(&text.as_bytes()[8..]);
         assert_eq!(rest.len() + 1, text.len());
         assert_eq!(stream.finish(), b"");
+    }
+
+    #[test]
+    fn credentials_are_private_even_when_the_value_looks_like_a_flag() {
+        for (name, value) in [
+            ("PGPASSWORD", "false"),
+            ("PGPASSWORD", "on"),
+            ("AUTHORIZATION", "abc123"),
+            ("HTTP_AUTH", "no"),
+            ("ACCESS_TOKEN", "true"),
+            ("GIT_AUTHOR_TOKEN", "off"),
+            ("NODE_FIXTURE", "abcdefgh"),
+        ] {
+            let env = [(name, value)];
+            assert_eq!(streamed(&env, value), "[redacted]");
+            assert!(Redactor::new(vars(&env)).sensitive_name(&format!("tests/{value}.py")));
+        }
+        for name in ["AUTHOR", "MONKEY", "NODE_FIXTURE", "NPM_CONFIG_ALWAYS_AUTH"] {
+            assert_eq!(once(&[(name, "abcdefg")], "abcdefg"), "abcdefg");
+        }
+    }
+
+    #[test]
+    fn colors_inside_private_values_never_reassemble_them_across_reads() {
+        let value = "AmberMaple519";
+        let env = [("NODE_FIXTURE", value)];
+        for color in [false, true] {
+            for i in 0..=value.len() {
+                let input = format!("中{}\x1b[31m{}\x1b[0m!", &value[..i], &value[i..]);
+                let bytes = input.as_bytes();
+                for cut in 0..=bytes.len() {
+                    let mut stream = SanitizingStream::new(Redactor::new(vars(&env)), color);
+                    let mut output = stream.push(&bytes[..cut]);
+                    output.extend(stream.push(&bytes[cut..]));
+                    output.extend(stream.finish());
+                    let text = String::from_utf8(output).unwrap();
+                    assert_eq!(sanitize_plain(&text), "中[redacted]!");
+                    assert_eq!(text.contains("\x1b[31m"), color);
+                    assert_eq!(text.contains("\x1b[0m"), color);
+                }
+            }
+            let mut stream = SanitizingStream::new(Redactor::new(vars(&env)), color);
+            let mut output = Vec::new();
+            for byte in "Amber\x1b]52;x\x1b\\Maple\u{202e}519 svn+ssh://u:p\x1b[0mw@host".bytes() {
+                output.extend(stream.push(&[byte]));
+            }
+            output.extend(stream.finish());
+            assert_eq!(
+                sanitize_plain(&String::from_utf8(output).unwrap()),
+                "[redacted] svn+ssh://[redacted]@host"
+            );
+        }
     }
 
     #[test]

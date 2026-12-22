@@ -344,10 +344,30 @@ export const CreateWorktree = Command.make(
       });
     })
 );
+export const CheckWorktree = Command.make(
+  'CheckWorktree',
+  { args: { worktreePath: str, id: str } },
+  ({ worktreePath, id }) =>
+    task('check-worktree', async () =>
+      M.WorktreeChecked({
+        worktreePath,
+        id,
+        clean: await api.worktreeIsClean(worktreePath),
+      })
+    )
+);
 export const RemoveWorktree = Command.make(
   'RemoveWorktree',
-  { args: { repoPath: str, worktreePath: str, id: str, force: S.Boolean } },
-  ({ repoPath, worktreePath, id, force }) =>
+  {
+    args: {
+      repoPath: str,
+      worktreePath: str,
+      id: str,
+      force: S.Boolean,
+      keepTask: S.optionalKey(S.Boolean),
+    },
+  },
+  ({ repoPath, worktreePath, id, force, keepTask }) =>
     task('remove-worktree', async () => {
       if (isDemoPath(repoPath) || !api.hasTauriIpc()) throw Error(DESKTOP_ONLY);
       if (repoPath === worktreePath)
@@ -355,7 +375,7 @@ export const RemoveWorktree = Command.make(
       // A shell holding the folder would keep it busy, so it ends first.
       await sessions.kill(sessions.shellId(worktreePath));
       await api.removeWorktree(repoPath, worktreePath, force);
-      return M.WorktreeRemoved({ id });
+      return M.WorktreeRemoved({ id, ...(keepTask ? { keepTask } : {}) });
     })
 );
 export const ReadFile = Command.make(

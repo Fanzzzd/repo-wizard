@@ -169,6 +169,8 @@ describe('State gallery', () => {
     ['set_aside', 'Result', 'Accept 3 files'],
     ['applied_continue', 'Result', 'View written files'],
     ['draft_pending', 'Result', 'Run'],
+    ['partial', 'Result', 'View written files'],
+    ['steering', 'Running', 'Stop and retry'],
   ];
   const live = Locator.attr('id', 'verdict-live');
   const off = (scene: ReturnType<typeof show>, locator: Locator.Locator) =>
@@ -671,6 +673,40 @@ describe('Trial run on the desktop', () => {
     scene.expect(Locator.attr('id', 'instructions')).toHaveValue(run.prompt);
     scene.expect(primary).toHaveText('Run');
   });
+  it('keeps accepted history above the folder and out of replayed requests', () => {
+    const sample = gallery('steps3');
+    const task = sample.task!;
+    const [accepted, pending, source] = task.steps;
+    const replay = {
+      ...source,
+      id: '4',
+      ordinal: 4,
+      parent: accepted.id,
+      epoch: 2,
+      replayed: ['2. ' + pending.ask],
+    };
+    const scene = show({
+      ...sample,
+      task: {
+        ...task,
+        pointer: replay.id,
+        folder_line: {
+          ...task.folder_line,
+          epoch: 2,
+          context_head: accepted.id,
+        },
+        steps: [...task.steps, replay],
+      },
+    });
+    const requested = textOf(
+      scene.get(Locator.className('rw-requests')) as Shown
+    );
+    expect(requested).toContain(pending.ask);
+    expect(requested).toContain(source.ask);
+    expect(requested).not.toContain(accepted.ask);
+    scene.expect(Locator.attr('data-place', 'folder')).toHaveCount(1);
+  });
+
   it('points a held folder at the task that holds it', () => {
     const opened = transition(
       initialModel(),
@@ -692,10 +728,11 @@ describe('Trial run on the desktop', () => {
     assert.strictEqual(second.threads.length, 2);
     assert.strictEqual(sheetState(second), 'Held');
     const scene = show(second);
+    const holder = second.threads.find(s => s.id !== second.activeThreadId)!;
+    const message = holder.title + ' is working in this folder.';
+    scene.expect(Locator.attr('id', 'prompt-status')).toHaveText(message);
     scene.expect(sheet).toHaveAttribute('data-state', 'Held');
-    scene
-      .expect(Locator.className('rw-held'))
-      .toHaveText('Another task is working in this folder.');
+    scene.expect(Locator.className('rw-held')).toHaveText(message);
     scene.expect(primary).toHaveCount(1);
     scene.expect(primary).toHaveText('Open that task');
     const run = transition(
@@ -703,11 +740,7 @@ describe('Trial run on the desktop', () => {
       M.RunAcpSingle()
     );
     assert.isEmpty(run.jobs);
-    assert.strictEqual(
-      run.toasts[0].title,
-      'Another task is working in this folder.'
-    );
-    const holder = second.threads.find(s => s.id !== second.activeThreadId)!;
+    assert.strictEqual(run.toasts[0].title, message);
     const back = step(second, M.SelectThread({ id: holder.id }));
     assert.strictEqual(back.activeThreadId, holder.id);
     show(back).expect(sheet).toHaveAttribute('data-state', 'Running');
@@ -963,6 +996,20 @@ describe('Hostile text', () => {
     }
   });
 
+  it.each(['', '  \n\t'])(
+    'retains the command and exit status of a silent check (%j)',
+    check_output => {
+      const m = withVerdict('passed', {
+        check_command: 'make test',
+        check_output,
+        exit_code: 0,
+      });
+      show({ ...m, terminalOpen: true, terminalTab: 'check' })
+        .expect(Locator.className('rw-term-plain'))
+        .toHaveText('$ make test No output produced. exit 0');
+    }
+  );
+
   it('shows recorded check output in the Check tab as plain text', () => {
     const m = { ...model(), terminalOpen: true, terminalTab: 'check' as const };
     const { scene } = inertScreen(m, 'check tab');
@@ -1153,6 +1200,7 @@ describe('Disabled controls', () => {
     'worktree',
     'thread',
     'deleteThread',
+    'cleanupWorktree',
     'context',
   ] as const;
   const menus = [

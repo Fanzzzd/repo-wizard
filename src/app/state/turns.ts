@@ -20,6 +20,7 @@ import { nextRound, siblingWorktreeContention } from './threads';
 import type { Transition } from './AppStore';
 import { toneOf, trialId, fileStat, fileKind } from './trial';
 import { locate } from './steps';
+import { holderMessage } from './sheet';
 
 const DEFAULT_MAX_TRIES = 2;
 const STOPPING = 'Stopping…';
@@ -288,8 +289,7 @@ export function updateTurn(t: Transition, msg: AppMessage) {
         );
       if (!m.trusted?.includes(rootPath) || !getProbe(m)?.ok)
         return send(M.ConnectAgents());
-      if (siblingWorktreeContention(m, rootPath))
-        return fail('Another task is working in this folder.');
+      if (siblingWorktreeContention(m, rootPath)) return fail(holderMessage(m));
       if (m.viewing)
         patch({
           review: m.storedReview ?? null,
@@ -343,6 +343,17 @@ export function updateTurn(t: Transition, msg: AppMessage) {
         break;
       }
       if (live && isDemoPath(rootPath)) {
+        if (runs.length && m.activeStep && m.instructions.trim()) {
+          const amended = [...(m.activeStep.amendments ?? []), m.instructions];
+          patch({
+            activeStep: { ...m.activeStep, amendments: amended },
+            instructions: '',
+          });
+          return notice(
+            'Sample only. The amended step starts again from its parent.',
+            'info'
+          );
+        }
         const task = m.task,
           next = task?.pointer ? Number(task.pointer) - 1 : -1;
         const recorded = m.recordings?.[next + 1];
@@ -402,7 +413,7 @@ export function updateTurn(t: Transition, msg: AppMessage) {
       if (m.loading) return fail('The repository is loading.');
       if (!rootPath) return send(M.OpenFolder());
       if (live && siblingWorktreeContention(m, rootPath))
-        return fail('Another task is working in this folder.');
+        return fail(holderMessage(m));
       if (live && !m.instructions.trim()) {
         patch({ view: 'workspace', panel: 'compose' });
         return fail('Write a goal first.');
@@ -508,7 +519,21 @@ export function updateTurn(t: Transition, msg: AppMessage) {
       if (!run) break;
       if (isDemoPath(run.rootPath)) {
         // The sample shows a frozen frame. Stop closes it.
-        patch({ runs: [], harness: null, single: idle });
+        patch({
+          runs: [],
+          activeStep: null,
+          harness: null,
+          single: idle,
+          ...(m.task && m.activeStep
+            ? {
+                task: {
+                  ...m.task,
+                  steps: m.task.steps.filter(s => s.state !== 'running'),
+                  next_ordinal: m.task.next_ordinal - 1,
+                },
+              }
+            : {}),
+        });
         return notice('Sample: the frame is closed. Nothing ran here.', 'info');
       }
       // The run stays on screen until the engine answers with its receipt.
