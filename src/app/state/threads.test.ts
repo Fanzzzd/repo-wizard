@@ -1676,3 +1676,449 @@ describe('Opening another project', () => {
     expect(activeThread(picked.model)!.branch).toBe(linked.branch);
   });
 });
+
+describe('A worktree removed outside the app', () => {
+  const passed = () => sampleModel({ state: 'passed' });
+  const argsIn = (job: Job) => (job as { args?: unknown }).args;
+  const jobsNamed = (jobs: readonly Job[], name: string) =>
+    jobs.filter(job => job.name === name).map(argsIn);
+  /** Every argument the commands carry, to look for a folder among them. */
+  const sent = (jobs: readonly Job[]) => JSON.stringify(jobs.map(argsIn));
+  const taskOf = (m: AppModel, id: string) => m.threads.find(s => s.id === id)!;
+  /** One task on main and the active one in the linked checkout. */
+  const inCheckout = () => {
+    const home = desktop();
+    const away = step(
+      home,
+      M.NewThreadInWorktree({ worktreePath: linked.path })
+    );
+    return {
+      homeId: home.activeThreadId!,
+      id: away.activeThreadId!,
+      away: { ...away, loading: false },
+    };
+  };
+  /** What a refresh answers once the checkout is gone from disk. */
+  const missing = (m: AppModel, worktrees?: AppModel['worktrees']) =>
+    M.LoadedWorkspace({
+      version: m.loadVersion,
+      rootPath: linked.path,
+      tree: { name: '', path: linked.path, isDirectory: true },
+      project: null,
+      missing: true,
+      ...(worktrees ? { worktrees } : {}),
+    });
+  /** The desktop after the checkout was removed behind the app's back. */
+  const removed =
+    (list: AppModel['worktrees'] | null, error: string) =>
+    async (cmd: string, args: Record<string, unknown>) => {
+      const path = String(args.path ?? args.repoPath);
+      switch (cmd) {
+        case 'list_directory_recursive':
+          if (path === linked.path) throw error;
+          return tree(path);
+        case 'list_worktrees':
+          // Git cannot run inside a folder that no longer exists.
+          if (path !== root || !list) throw 'fatal: not a git repository';
+          return list;
+        case 'get_git_status':
+          if (path !== root) throw 'fatal: not a git repository';
+          return { hasStagedChanges: false, hasUnstagedChanges: false };
+        default:
+          throw Error('Unexpected command ' + cmd);
+      }
+    };
+  const notFound =
+    'An internal error occurred: No such file or directory (os error 2)';
+  const movedNotice = {
+    title: 'This worktree was removed. The task history is kept.',
+    type: 'info',
+  };
+  const stoppingNotice = {
+    title: 'The worktree of New task was removed. Its run is stopping.',
+    type: 'warning',
+  };
+
+  it('asks Git from the project folder and leaves a checkout that is gone', async () => {
+    const { invoke } = mockDesktop();
+    const { away, homeId } = inCheckout();
+    const outcomes: [AppModel['worktrees'] | null, string][] = [
+      // `git worktree remove`: Git drops the entry.
+      [[main], notFound],
+      // The folder was deleted: Git keeps the entry and calls it prunable.
+      [[main, { ...linked, prunable: true }], notFound],
+      // Git cannot answer at all. The missing folder speaks for itself.
+      [null, notFound],
+      // The system's sentence is not one the app knows. Git's list decides.
+      [[main], 'An internal error occurred: Datei nicht gefunden'],
+    ];
+    for (const [list, error] of outcomes) {
+      invoke.mockClear();
+      invoke.mockImplementation(removed(list, error) as never);
+      const refresh = transition(away, M.RefreshFiles());
+      expect(argsOf(refresh.jobs, 'RefreshFiles')).toMatchObject({
+        rootPath: linked.path,
+        projectRoot: root,
+        restore: false,
+      });
+      const moved = await complete(refresh, 'RefreshFiles');
+      expect(
+        invoke.mock.calls
+          .filter(([cmd]) => cmd === 'list_worktrees')
+          .map(([, args]) => args.repoPath)
+      ).toEqual([root]);
+      const m = moved.model;
+      expect(m).toMatchObject({
+        rootPath: root,
+        activeThreadId: homeId,
+        fileTree: null,
+        openError: '',
+      });
+      expect(m.worktrees).toEqual([main]);
+      expect(watchProject(m).deps?.[0]).toBe(root);
+      expect(moved.toasts).toEqual([movedNotice]);
+      expect(jobsNamed(moved.jobs, 'OpenTask')).toEqual([
+        { owner: homeId, rootPath: root },
+      ]);
+      for (const name of ['RefreshFiles', 'DetectCheck'])
+        expect(argsOf(moved.jobs, name)).toMatchObject({ rootPath: root });
+      expect(sent(moved.jobs)).not.toContain(linked.path);
+
+      // The main folder's files load, and the next task opens there.
+      const loaded = await complete(moved, 'RefreshFiles');
+      expect(loaded.toasts).toEqual([]);
+      expect(loaded.model).toMatchObject({
+        loading: false,
+        rootPath: root,
+        files: [root + '/index.ts'],
+      });
+      const next = transition(loaded.model, M.NewThread());
+      expect(next.toasts).toEqual([]);
+      expect(activeThread(next.model)!.worktreePath).toBe(root);
+      expect(jobsNamed(next.jobs, 'OpenTask')).toEqual([
+        { owner: next.model.activeThreadId, rootPath: root },
+      ]);
+      expect(sent(next.jobs)).not.toContain(linked.path);
+    }
+  });
+
+  it('reports a folder it cannot read and keeps a checkout Git still lists', async () => {
+    const { invoke } = mockDesktop();
+    const { away, id } = inCheckout();
+    invoke.mockImplementation(
+      removed(
+        [main, linked],
+        'An internal error occurred: bad pattern'
+      ) as never
+    );
+    const failed = await complete(
+      transition(away, M.RefreshFiles()),
+      'RefreshFiles'
+    );
+    expect(failed.model).toMatchObject({
+      rootPath: linked.path,
+      activeThreadId: id,
+      loading: false,
+    });
+    expect(failed.jobs).toEqual([]);
+    expect(failed.toasts).toEqual([
+      { title: expect.stringContaining('bad pattern'), type: 'error' },
+    ]);
+
+    // The project's own folder has nowhere else to go. It says so plainly.
+    invoke.mockImplementation((async (cmd: string) => {
+      throw cmd === 'list_directory_recursive' ? notFound : 'fatal: no repo';
+    }) as never);
+    const lost = await complete(
+      transition({ ...desktop(), loading: false }, M.RefreshFiles()),
+      'RefreshFiles'
+    );
+    expect(lost.model).toMatchObject({
+      rootPath: root,
+      loading: false,
+      openError: 'This folder is no longer available.',
+    });
+    expect(lost.jobs).toEqual([]);
+  });
+
+  it('moves off a checkout the refresh found missing, to an open task or a fresh main draft', () => {
+    const { away, homeId, id } = inCheckout();
+    // With Git's answer, without it, and against a list that lags behind.
+    for (const worktrees of [[main], undefined, [main, linked]]) {
+      const changed = transition(away, missing(away, worktrees));
+      const m = changed.model;
+      expect(m).toMatchObject({ rootPath: root, activeThreadId: homeId });
+      expect(m.worktrees).toEqual([main]);
+      expect(threadGroups(m).lists.active.map(s => s.id)).toEqual([homeId]);
+      expect(changed.toasts).toEqual([movedNotice]);
+      expect(jobsNamed(changed.jobs, 'OpenTask')).toEqual([
+        { owner: homeId, rootPath: root },
+      ]);
+      expect(sent(changed.jobs)).not.toContain(linked.path);
+
+      const ready = { ...m, loading: false };
+      const next = transition(ready, M.NewThread());
+      expect(activeThread(next.model)!.worktreePath).toBe(root);
+      expect(jobsNamed(next.jobs, 'OpenTask')).toEqual([
+        { owner: next.model.activeThreadId, rootPath: root },
+      ]);
+      expect(sent(next.jobs)).not.toContain(linked.path);
+      const refused = transition(
+        ready,
+        M.NewThreadInWorktree({ worktreePath: linked.path })
+      );
+      expect(refused.jobs).toEqual([]);
+      expect(refused.model.threads).toEqual(ready.threads);
+      expect(transition(ready, select(id)).model.activeThreadId).toBe(homeId);
+    }
+
+    // No open task is left on main, so a fresh draft takes the main folder.
+    const alone = step(away, M.SettleThread({ id: homeId, settled: true }));
+    const drafted = transition(alone, missing(alone, [main]));
+    const fresh = activeThread(drafted.model)!;
+    expect(fresh).toMatchObject({ worktreePath: root, settled: false });
+    expect([homeId, id]).not.toContain(fresh.id);
+    expect(drafted.model.rootPath).toBe(root);
+    expect(jobsNamed(drafted.jobs, 'OpenTask')).toEqual([
+      { owner: fresh.id, rootPath: root },
+    ]);
+    expect(sent(drafted.jobs)).not.toContain(linked.path);
+
+    // A run that was only being prepared does not leave its task "Working".
+    const starting = step(
+      { ...away, preparing: 'single' as const },
+      M.ThreadClockTick()
+    );
+    expect(threadStatus(activeThread(starting)!)).toBe('working');
+    const dropped = transition(starting, missing(starting, [main])).model;
+    expect(dropped.preparing).toBeNull();
+    expect(taskOf(dropped, id).preparing).toBeNull();
+    expect(threadStatus(taskOf(dropped, id))).toBe('idle');
+
+    // A folder that was read exists. Git's silence alone moves nothing.
+    const read = transition(
+      away,
+      M.LoadedWorkspace({
+        version: away.loadVersion,
+        rootPath: linked.path,
+        tree: tree(linked.path),
+        project: null,
+      })
+    );
+    expect(read.toasts).toEqual([]);
+    expect(read.model).toMatchObject({
+      rootPath: linked.path,
+      activeThreadId: id,
+      files: [linked.path + '/index.ts'],
+    });
+  });
+
+  it('stops a background run whose worktree is gone and frees the window when it ends', () => {
+    const { away, homeId, id } = inCheckout();
+    const run = { ...runOf('run-bg', 'edit', linked.path), taskId: id };
+    const asking = step(
+      live(away, run),
+      M.PermissionAsked({ id: run.id, requestId: 'ask-1', title: 'Write' })
+    );
+    const back = { ...step(asking, select(homeId)), loading: false };
+    expect(back.activeThreadId).toBe(homeId);
+    const refresh = (m: AppModel) => {
+      const asked = step(m, M.RefreshFiles());
+      return transition(
+        asked,
+        M.LoadedWorkspace({
+          version: asked.loadVersion,
+          rootPath: root,
+          tree: tree(root),
+          worktrees: [main],
+          project: null,
+        })
+      );
+    };
+    const listed = refresh(back);
+    // The task cannot be opened to answer or stop, so the app does both.
+    expect(
+      listed.jobs
+        .filter(job => job.name !== 'RefreshFiles')
+        .map(job => [job.name, argsIn(job)])
+    ).toEqual([
+      ['AnswerPermission', { requestId: 'ask-1', allow: false }],
+      ['CancelAcpRun', { id: run.id }],
+    ]);
+    expect(listed.toasts).toEqual([stoppingNotice]);
+    expect(listed.model).toMatchObject({ activeThreadId: homeId, runs: [] });
+    expect(transition(listed.model, select(id)).model.activeThreadId).toBe(
+      homeId
+    );
+    // The next refresh finds nothing new to stop.
+    const again = refresh(listed.model);
+    expect(again.toasts).toEqual([]);
+    expect(jobsNamed(again.jobs, 'CancelAcpRun')).toEqual([]);
+
+    // Until the engine answers, the run's output still reaches its task.
+    const streamed = transition(
+      listed.model,
+      M.AcpChunk({ id: run.id, frame: { ...idle, rawMarkdown: 'late' } })
+    );
+    expect(streamed.jobs).toEqual([]);
+    expect(taskOf(streamed.model, id).single.rawMarkdown).toBe('late');
+    expect(
+      transition(streamed.model, M.OpenProject({ rootPath: '/other' })).toasts
+    ).toEqual([
+      {
+        title: 'Stop the active run before changing folders.',
+        type: 'warning',
+      },
+    ]);
+
+    // With or without a receipt, the end of the run clears it.
+    for (const verdict of [null, 'passed'] as const) {
+      const done = transition(streamed.model, ended(run.id, verdict));
+      const m = done.model;
+      expect(m).toMatchObject({ activeThreadId: homeId, rootPath: root });
+      expect(taskOf(m, id)).toMatchObject({ runs: [], unread: true });
+      expect(threadBadge(taskOf(m, id))).toBe(verdict ? 'Ready' : 'Failed');
+      expect(done.toasts).toHaveLength(1);
+      // No engine call asks the missing folder what happened.
+      expect(done.jobs).toEqual([]);
+
+      const opening = transition(m, M.OpenProject({ rootPath: '/other' }));
+      expect(opening.toasts).toEqual([]);
+      expect(argsOf(opening.jobs, 'RefreshFiles')).toMatchObject({
+        rootPath: '/other',
+        projectRoot: '/other',
+        restore: true,
+      });
+      const closing = transition(m, M.CloseWindow());
+      expect(closing.toasts).toEqual([]);
+      expect(closing.jobs.map(job => job.name)).toContain('CloseWindow');
+      const settling = transition(m, M.SettleThread({ id, settled: true }));
+      expect(settling.toasts).toEqual([]);
+      expect(taskOf(settling.model, id).settled).toBe(true);
+      // An unwritten result has no folder left to be written to.
+      const deleting = transition(m, M.DeleteThread({ id }));
+      expect(deleting.toasts).toEqual([]);
+      expect(deleting.jobs).toEqual([]);
+      expect(deleting.model.threads.map(s => s.id)).toEqual([homeId]);
+    }
+  });
+
+  it('moves off a checkout that vanished mid-run and still ends that run', () => {
+    const { away, homeId, id } = inCheckout();
+    const run = { ...runOf('run-live', 'edit', linked.path), taskId: id };
+    const working = live(away, run);
+    const moved = transition(working, missing(working, [main]));
+    expect(moved.model).toMatchObject({
+      activeThreadId: homeId,
+      rootPath: root,
+      runs: [],
+    });
+    expect(jobsNamed(moved.jobs, 'CancelAcpRun')).toEqual([{ id: run.id }]);
+    expect(moved.toasts).toEqual([stoppingNotice]);
+    expect(taskOf(moved.model, id).runs).toEqual([run]);
+    expect(
+      sent(moved.jobs.filter(job => job.name !== 'CancelAcpRun'))
+    ).not.toContain(linked.path);
+    const done = transition(moved.model, ended(run.id, null));
+    expect(taskOf(done.model, id).runs).toEqual([]);
+    expect(done.jobs).toEqual([]);
+  });
+
+  it('drops late answers about a missing folder and releases an engine call left waiting', () => {
+    const { away, homeId, id } = inCheckout();
+    // Nothing was in flight: a late failure belongs to nobody.
+    const quiet = transition(away, missing(away, [main])).model;
+    const late = transition(
+      quiet,
+      M.Failed({ scope: 'trial', owner: id, error: notFound })
+    );
+    expect(late.toasts).toEqual([]);
+    expect(late.jobs).toEqual([]);
+    expect(late.model.threads).toEqual(quiet.threads);
+
+    // A write was in flight when the folder vanished. Its answer must land,
+    // or the task would hold the window for good.
+    const own = { ...passed().task!, id, root: linked.path };
+    const writing = step(
+      { ...away, task: own, reviewBusy: true },
+      M.ThreadClockTick()
+    );
+    const left = {
+      ...transition(writing, missing(writing, [main])).model,
+      loading: false,
+    };
+    expect(left.activeThreadId).toBe(homeId);
+    expect(taskOf(left, id).reviewBusy).toBe(true);
+    expect(
+      transition(left, M.OpenProject({ rootPath: '/other' })).toasts
+    ).toHaveLength(1);
+    const moved = {
+      ...own,
+      generation: own.generation + 1,
+      folder_line: {
+        ...own.folder_line,
+        epoch: own.folder_line.epoch + 1,
+      },
+    };
+    for (const answer of [
+      M.Failed({ scope: 'trial', owner: id, error: 'The write failed.' }),
+      M.TaskLoaded({
+        owner: id,
+        task: moved,
+        review: null,
+        viewing: null,
+        marks: {},
+      }),
+    ]) {
+      const answered = transition(left, answer);
+      expect(taskOf(answered.model, id).reviewBusy).toBe(false);
+      // Whatever the answer says changed, the folder is not read again.
+      expect(answered.jobs).toEqual([]);
+      expect(answered.model).toMatchObject({
+        activeThreadId: homeId,
+        rootPath: root,
+      });
+      expect(
+        transition(answered.model, M.OpenProject({ rootPath: '/other' })).toasts
+      ).toEqual([]);
+    }
+  });
+
+  it('lets a task go when its unwritten change has no folder left', () => {
+    const { away, homeId, id } = inCheckout();
+    const pending = step(
+      { ...away, review: passed().review },
+      M.ThreadClockTick()
+    );
+    expect(threadBadge(activeThread(pending)!)).toBe('Ready');
+    const back = { ...step(pending, select(homeId)), loading: false };
+    const remove = M.DeleteThread({ id }),
+      archive = M.ArchiveThread({ id, archived: true });
+    // While the checkout exists the change is settled there first.
+    for (const message of [remove, archive]) {
+      const refused = transition(back, message);
+      expect(refused.toasts[0]?.title).toMatch(/settle the change before/);
+      expect(refused.model.threads).toEqual(back.threads);
+    }
+    const gone = { ...back, worktrees: [main] };
+    const deleted = transition(gone, remove);
+    expect(deleted.toasts).toEqual([]);
+    expect(deleted.jobs).toEqual([]);
+    expect(deleted.model.threads.map(s => s.id)).toEqual([homeId]);
+    const archived = transition(gone, archive);
+    expect(archived.toasts).toEqual([]);
+    expect(taskOf(archived.model, id).archived).toBe(true);
+    // Work still in flight holds the task wherever its folder went.
+    const busy = {
+      ...gone,
+      threads: gone.threads.map(s =>
+        s.id === id ? { ...s, reviewBusy: true } : s
+      ),
+    };
+    for (const message of [remove, archive]) {
+      const refused = transition(busy, message);
+      expect(refused.toasts[0]?.title).toMatch(/^Finish the run/);
+      expect(refused.model.threads).toEqual(busy.threads);
+    }
+  });
+});

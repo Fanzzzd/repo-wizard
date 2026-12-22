@@ -1,3 +1,4 @@
+import { readdirSync, readFileSync } from 'node:fs';
 import { assert, describe, it } from '@effect/vitest';
 import { Effect, Schema } from 'effect';
 import { HtmlPlay, HtmlLocator, HtmlScene } from 'effect/ui/html/testing';
@@ -930,6 +931,75 @@ describe('Trial run on the desktop', () => {
     }
   });
 
+  it('says why an open task is out of reach once its worktree is gone, and still lets it go', () => {
+    const rootPath = '/shop';
+    const side = localTree('/shop-side', 'feature', true);
+    const home = step(
+      initialModel(),
+      M.LoadedWorkspace({
+        version: 0,
+        rootPath,
+        project,
+        worktrees: [localTree(rootPath), side],
+        tree: { name: 'shop', path: rootPath, isDirectory: true, children: [] },
+      })
+    );
+    const checkout = step(
+      home,
+      M.NewThreadInWorktree({ worktreePath: side.path })
+    );
+    const id = checkout.activeThreadId!;
+    // The checkout disappears outside the app with a result still unwritten.
+    const pending = step(
+      {
+        ...checkout,
+        loading: false,
+        terminalOpen: true,
+        review: withVerdict('passed').review,
+      },
+      M.RenameThread({ id, title: 'Shipping' })
+    );
+    const gone = step(
+      pending,
+      M.LoadedWorkspace({
+        version: pending.loadVersion,
+        rootPath: side.path,
+        project: null,
+        missing: true,
+        worktrees: [localTree(rootPath)],
+        tree: { name: '', path: side.path, isDirectory: true },
+      })
+    );
+    expect(gone.activeThreadId).toBe(home.activeThreadId);
+    const kept = gone.threads.find(s => s.id === id)!;
+    expect(kept).toMatchObject({ settled: false, archived: false });
+    expect(kept.review).not.toBeNull();
+    show(gone)
+      .expect(Locator.className('rw-term-where'))
+      .toHaveText('shop · main');
+
+    const open = { ...gone, loading: false };
+    const menu = show(step(open, M.EditThread({ id })));
+    menu
+      .expect(
+        Locator.text(
+          'This worktree was removed. Restore it to resume the task.',
+          { exact: true }
+        )
+      )
+      .toHaveCount(1);
+    expect(menu.get(button('Delete task')).attrs).not.toHaveProperty(
+      'disabled'
+    );
+    const deleted = transition(open, M.DeleteThread({ id }));
+    expect(deleted.toasts).toEqual([]);
+    expect(deleted.model.threads.map(s => s.id)).toEqual([home.activeThreadId]);
+    // A task whose folder is in place carries no such line.
+    show(step({ ...checkout, loading: false }, M.EditThread({ id })))
+      .expect(Locator.text('worktree was removed'))
+      .toHaveCount(0);
+  });
+
   it('offers the run settings behind Change and one extra way to run', () => {
     const settings = show({ ...armed(), menu: 'change' });
     settings
@@ -1477,6 +1547,61 @@ describe('Disabled controls', () => {
     }
     expect(silent).toEqual([]);
     expect(found).toBeGreaterThan(40);
+  });
+
+  it('fade a disabled icon so it cannot pass for a live one', () => {
+    const rootPath = '/shop';
+    const side = localTree('/shop-side', 'feature', true);
+    const checkout = step(
+      initialModel(),
+      M.LoadedWorkspace({
+        version: 0,
+        rootPath,
+        project,
+        worktrees: [localTree(rootPath), side],
+        tree: { name: 'shop', path: rootPath, isDirectory: true, children: [] },
+      }),
+      M.NewThreadInWorktree({ worktreePath: side.path })
+    );
+    const id = checkout.activeThreadId!;
+    const history = step(
+      { ...checkout, loading: false },
+      M.RenameThread({ id, title: 'Shipping' }),
+      M.SettleThread({ id, settled: true }),
+      M.WorktreeChecked({ id, worktreePath: side.path, clean: true }),
+      M.CleanupWorktree({ id }),
+      M.WorktreeRemoved({ id, keepTask: true }),
+      M.SetThreadFilterMode({ mode: 'settled' })
+    );
+    const rail = show(history);
+    const off = rail.get(button('Unsettle Shipping')).attrs!;
+    const on = rail.get(button('Manage Shipping')).attrs!;
+    expect(off).toHaveProperty('disabled');
+    expect(on).not.toHaveProperty('disabled');
+    // Both carry the hook the stylesheet fades by. Only one is disabled.
+    for (const attrs of [off, on])
+      expect(String(attrs.class).split(' ')).toContain('rw-icon-button');
+
+    const css = readFileSync('src/styles/observatory.css', 'utf8');
+    const rule = (selector: string) =>
+      css.slice(css.indexOf(selector + ' {')).split('}')[0];
+    const faded = rule('button.rw-icon-button:disabled');
+    expect(Number(/opacity: (0\.\d+);/.exec(faded)?.[1])).toBeLessThan(0.5);
+    // No box is left that could read as a hover or pressed state.
+    expect(faded).toMatch(/background-color: transparent;/);
+    expect(rule('button:disabled,\nselect:disabled')).toMatch(
+      /cursor: not-allowed;/
+    );
+    // A toolbar that mutes its icons must not undo the fade.
+    for (const name of readdirSync('src/styles'))
+      for (const [, selector, body] of readFileSync(
+        'src/styles/' + name,
+        'utf8'
+      ).matchAll(/([^{}]+)\{([^{}]*)\}/g))
+        if (/button[^,]*:disabled/.test(selector!))
+          expect(body, name + ': ' + selector!.trim()).not.toMatch(
+            /opacity:\s*1\b/
+          );
   });
 });
 

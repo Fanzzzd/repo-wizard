@@ -14,6 +14,7 @@ import {
 import { freshProject, initialModel, taskTimeouts } from './domain';
 import { canAccept, isApplied, toneOf, totalStat } from './trial';
 import type { Transition } from './AppStore';
+import * as acp from './acp';
 import * as cmd from './commands';
 
 export const activeThread = (m: AppModel) =>
@@ -59,6 +60,16 @@ export const resumeBlock = (m: AppModel, s: ThreadSession) =>
   folderAvailable(m, s)
     ? undefined
     : 'This worktree was removed. Restore it to resume the task.';
+/**
+ * A change that still waits to be written or discarded. Both happen in the
+ * task's folder, so once the folder is gone the change holds nothing back.
+ */
+const unsettledChange = (
+  m: AppModel,
+  s: ThreadSession,
+  state: Pick<AppModel, 'review'> = s
+) =>
+  !!state.review && !isApplied(state.review.receipt) && folderAvailable(m, s);
 export function localTree(
   path: string,
   branch = 'main',
@@ -430,9 +441,37 @@ export function refreshWorktrees(t: Transition, trees: AppModel['worktrees']) {
         : s;
     }),
   });
+  // A run cannot land in a folder that is gone, and its task can no longer be
+  // opened to stop it. The engine ends the run and its last word still
+  // reaches the task, so nothing is left waiting on it.
+  const stranded = t.model.threads.filter(
+    s =>
+      folderAvailable(m, s) &&
+      !folderAvailable(t.model, s) &&
+      (s.id === m.activeThreadId ? m : s).runs.length > 0
+  );
+  for (const s of stranded) {
+    const state = s.id === m.activeThreadId ? m : s;
+    for (const asked of state.harness?.permissions ?? [])
+      t.issue(
+        acp.AnswerPermission.make({ requestId: asked.requestId, allow: false })
+      );
+    for (const run of state.runs)
+      t.issue(acp.CancelAcpRun.make({ id: run.id }));
+    t.notice(
+      'The worktree of ' + s.title + ' was removed. Its run is stopping.',
+      'warning'
+    );
+  }
   const current = activeThread(t.model);
-  if (current && !folderAvailable(t.model, current))
+  if (current && !folderAvailable(t.model, current)) {
+    // A start that was still being prepared has no folder left to run in,
+    // and its answer will not find this task in front any more.
+    if (t.model.preparing) t.patch({ preparing: null });
     activate(t, ensureEligibleActiveThread(t));
+    if (t.model.activeThreadId && !stranded.includes(current))
+      t.notice('This worktree was removed. The task history is kept.', 'info');
+  }
 }
 
 export function restoreThreads(
@@ -760,9 +799,7 @@ export function updateThreads(t: Transition, msg: AppMessage) {
       if (
         msg._tag === 'ArchiveThread' &&
         msg.archived &&
-        ((state.review && !isApplied(state.review.receipt)) ||
-          state.reviewBusy ||
-          working(state))
+        (unsettledChange(m, s, state) || state.reviewBusy || working(state))
       )
         return warn('Finish the run or settle the change before archiving.');
       if (msg._tag === 'SettleThread' && msg.settled && working(state))
@@ -863,11 +900,7 @@ export function updateThreads(t: Transition, msg: AppMessage) {
           });
         break;
       }
-      if (
-        (s.review && !isApplied(s.review.receipt)) ||
-        s.reviewBusy ||
-        s.runs.length
-      )
+      if (unsettledChange(m, s) || s.reviewBusy || s.runs.length)
         return warn(
           'Finish the run or settle the change before deleting this task.'
         );

@@ -25,6 +25,7 @@ export function isFileNotFoundError(error: unknown): boolean {
   ).toLowerCase();
   return (
     errorMessage.includes('no such file or directory') ||
-    errorMessage.includes('the system cannot find the file specified')
+    errorMessage.includes('the system cannot find the file specified') ||
+    errorMessage.includes('the system cannot find the path specified')
   );
 }

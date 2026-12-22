@@ -95,6 +95,11 @@ function ownTaskOnly(t: Transition) {
     ...(m.viewing ? { review: m.storedReview ?? null } : {}),
   });
 }
+/**
+ * What an event may still leave behind for a task whose folder is gone. Every
+ * other command reads or watches that folder.
+ */
+const needsNoFolder = (job: cmd.Job) => job.name === cmd.PlaySound.name;
 export function transition(previous: AppModel, message: AppMessage) {
   const jobs: cmd.Job[] = [];
   const toasts: ToastItem[] = [];
@@ -131,7 +136,11 @@ export function transition(previous: AppModel, message: AppMessage) {
   const owner = eventOwner(model, message);
   if (owner && owner !== model.activeThreadId) {
     const s = model.threads.find(s => s.id === owner);
-    if (s && folderAvailable(model, s)) {
+    const available = !!s && folderAvailable(model, s);
+    // A task hears the end of what it started even after its folder is gone:
+    // a run or an engine call left waiting would hold the window open. Any
+    // other word about a missing folder is a late answer and is dropped.
+    if (s && (available || s.reviewBusy || s.runs.length)) {
       const foreground = model;
       model = {
         ...foreground,
@@ -146,7 +155,8 @@ export function transition(previous: AppModel, message: AppMessage) {
       return {
         model,
         toasts,
-        jobs: jobs.map(job =>
+        // Nothing is read from a folder that is gone.
+        jobs: (available ? jobs : jobs.filter(needsNoFolder)).map(job =>
           Command.map(job, result =>
             '_tag' in result &&
             result._tag === 'Failed' &&
@@ -497,6 +507,7 @@ function update(t: Transition, msg: AppMessage): void {
         cmd.RefreshFiles.make({
           ...scan,
           rootPath: msg.rootPath,
+          projectRoot: msg.rootPath,
           restore: true,
         })
       );
@@ -537,7 +548,13 @@ function update(t: Transition, msg: AppMessage): void {
       if (!rootPath) return send(M.OpenFolder());
       if (m.loading) break;
       patch({ loading: true, menu: null, loadVersion: serial });
-      issue(cmd.RefreshFiles.make({ ...scan, restore: false }));
+      issue(
+        cmd.RefreshFiles.make({
+          ...scan,
+          projectRoot: projectPath(m),
+          restore: false,
+        })
+      );
       break;
     case 'LoadedWorkspace': {
       if (msg.version !== m.loadVersion) break;
@@ -599,8 +616,13 @@ function update(t: Transition, msg: AppMessage): void {
         }
         issue(cmd.DetectCheck.make({ rootPath: msg.rootPath }));
       }
-      if (!msg.project && msg.worktrees && !isDemoPath(rootPath)) {
-        refreshWorktrees(t, msg.worktrees);
+      // Git's list says which folders exist. A folder that could not be read
+      // is gone whatever the last list said, and whether or not Git answered.
+      const trees = msg.missing
+        ? (msg.worktrees ?? m.worktrees).filter(w => w.path !== msg.rootPath)
+        : msg.worktrees;
+      if (!msg.project && trees && !isDemoPath(rootPath)) {
+        refreshWorktrees(t, trees);
         if (t.model.rootPath !== rootPath) break;
       }
       patch({

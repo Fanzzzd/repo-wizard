@@ -530,6 +530,8 @@ export const AppMessage = UiSchema.TaggedEnum({
     project: S.NullOr(Project),
     worktrees: S.optionalKey(S.Array(Worktree)),
     gitStatus: S.optionalKey(S.NullOr(Status)),
+    /** The folder is gone from disk, so there was no tree to read. */
+    missing: S.optionalKey(bool),
   },
   RefreshFiles: {},
   ReloadThreadFiles: {},

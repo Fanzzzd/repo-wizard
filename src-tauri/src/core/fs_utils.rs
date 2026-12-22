@@ -29,6 +29,12 @@ pub async fn list_directory_recursive(
     tokio::task::spawn_blocking(move || {
         let root_path = &root_path_owned;
 
+        // The walker skips what it cannot read, so a folder that is gone
+        // would come back as an empty tree. It is an error instead.
+        if !std::fs::metadata(root_path)?.is_dir() {
+            return Err(anyhow!("{} is not a folder", root_path.display()));
+        }
+
         let mut builder = WalkBuilder::new(root_path);
         builder.hidden(false).git_ignore(respect_gitignore);
 
@@ -436,6 +442,59 @@ mod tests {
 
     fn io_kind(error: &anyhow::Error) -> ErrorKind {
         error.downcast_ref::<std::io::Error>().unwrap().kind()
+    }
+
+    fn list_all() -> IgnoreSettings {
+        IgnoreSettings {
+            respect_gitignore: false,
+            custom_ignore_patterns: String::new(),
+        }
+    }
+
+    #[tokio::test]
+    async fn listing_names_folders_first_and_reports_a_missing_root() {
+        let dir = tempdir().unwrap();
+        let root = dir.path().join("checkout");
+        fs::create_dir_all(root.join("src")).unwrap();
+        fs::write(root.join("src/main.rs"), "fn main() {}").unwrap();
+        fs::write(root.join("a.txt"), "a").unwrap();
+
+        let tree = list_directory_recursive(&root, list_all()).await.unwrap();
+        assert!(tree.is_directory);
+        assert_eq!(tree.name, "checkout");
+        let names: Vec<_> = tree
+            .children
+            .unwrap()
+            .into_iter()
+            .map(|node| (node.name, node.is_directory))
+            .collect();
+        assert_eq!(
+            names,
+            [("src".to_owned(), true), ("a.txt".to_owned(), false)]
+        );
+
+        // An empty folder is a tree with nothing in it, not an error.
+        let empty = dir.path().join("empty");
+        fs::create_dir(&empty).unwrap();
+        let tree = list_directory_recursive(&empty, list_all()).await.unwrap();
+        assert!(tree.is_directory && tree.children.is_none());
+
+        // A removed folder must not pass for an empty one.
+        fs::remove_dir_all(&root).unwrap();
+        let gone = list_directory_recursive(&root, list_all())
+            .await
+            .unwrap_err();
+        assert_eq!(io_kind(&gone), ErrorKind::NotFound);
+        // The UI recognises the system's own sentence, so nothing wraps it.
+        let system = gone.downcast_ref::<std::io::Error>().unwrap();
+        assert_eq!(gone.to_string(), system.to_string());
+
+        let file = dir.path().join("file");
+        fs::write(&file, "text").unwrap();
+        let error = list_directory_recursive(&file, list_all())
+            .await
+            .unwrap_err();
+        assert!(error.to_string().ends_with("is not a folder"));
     }
 
     #[tokio::test]

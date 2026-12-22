@@ -29,6 +29,7 @@ import {
 } from '#lib/token_estimator';
 import { M, type H, type AppModel } from '../types';
 import { allAgents, getProbe, sumTokens } from '../state/domain';
+import { resumeBlock } from '../state/threads';
 import { threadActions } from './ThreadSidebar';
 import { ChangeDetails } from './ChangeDetails';
 import { fileCountLabel } from './ChangeNavigator';
@@ -769,7 +770,9 @@ function threadDialog(
       );
   const rename = M.RenameThread({ id, title: m.threadTitle });
   const actions = threadActions(m, s);
-  const reason = actions.find(action => action.reason)?.reason;
+  // A task whose worktree is gone says so here whether or not it was settled:
+  // it left the active list, and this is where it is found again.
+  const reason = resumeBlock(m, s);
   return h.div.class('rw-stack').children(
     h.strong(s.title),
     h.small

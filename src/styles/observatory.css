@@ -43,6 +43,12 @@ select:disabled {
   background-color: var(--muted);
   color: var(--disabled);
 }
+/* An icon has no label to grey out, and a toolbar often mutes its ink
+   already. Disabled, it fades and keeps no box, so it cannot pass for live. */
+button.rw-icon-button:disabled {
+  background-color: transparent;
+  opacity: 0.4;
+}
 label,
 textarea,
 input,

@@ -64,6 +64,7 @@ export const iconButton = (
   Button(h, {
     variant: 'ghost',
     size: 'icon-sm',
+    class: 'rw-icon-button',
     onPress,
     props: { disabled: !!disabledReason },
   })

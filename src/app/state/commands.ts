@@ -12,6 +12,7 @@ import { getInitialWorkspacePath } from '../../services/projectService';
 import { estimateTokens } from '#lib/token_estimator';
 import { buildPrompt } from '#lib/prompt_builder';
 import { getMimeTypeFromPath } from '#lib/mime_types';
+import { isFileNotFoundError } from '#lib/error';
 import { errorText } from '#lib/errorHandler';
 import {
   M,
@@ -284,8 +285,8 @@ export const SearchFiles = Command.make(
 );
 export const RefreshFiles = Command.make(
   'RefreshFiles',
-  { args: { ...scan, restore: S.Boolean } },
-  ({ rootPath, version, settings, restore }) =>
+  { args: { ...scan, projectRoot: str, restore: S.Boolean } },
+  ({ rootPath, projectRoot, version, settings, restore }) =>
     task(
       'workspace',
       async () => {
@@ -299,23 +300,52 @@ export const RefreshFiles = Command.make(
           });
         }
         if (!api.hasTauriIpc()) throw Error(DESKTOP_ONLY);
-        const [tree, saved, worktrees, gitStatus] = await Promise.all([
-          api.listDirectoryRecursive(rootPath, settings),
+        // Git answers for every checkout from the project's own folder. Asked
+        // inside a linked checkout that was removed, it could only fail.
+        const home = projectRoot || rootPath;
+        const [listing, saved, listed, gitStatus] = await Promise.all([
+          api.listDirectoryRecursive(rootPath, settings).then(
+            tree => ({ tree }),
+            (error: unknown) => ({ error })
+          ),
           restore
             ? writes
                 .catch(() => {})
                 .then(() => load(projectKey(rootPath)))
                 .catch(() => ({}))
             : null,
-          api.listWorktrees(rootPath).catch(() => null),
+          api.listWorktrees(home).catch(() => null),
           api.getGitStatus(rootPath).catch(() => null),
         ]);
+        const worktrees = Array.isArray(listed) ? { worktrees: listed } : {};
+        if ('error' in listing) {
+          const linked = rootPath !== home;
+          // The system says the folder is gone, or Git no longer has it.
+          const gone =
+            isFileNotFoundError(listing.error) ||
+            (linked &&
+              Array.isArray(listed) &&
+              !listed.some(w => w.path === rootPath && !w.prunable));
+          if (!gone) throw listing.error;
+          if (!linked) throw Error('This folder is no longer available.');
+          // The checkout is gone and the project is not. Git's list goes
+          // along, so the app can move to a folder that still exists.
+          return M.LoadedWorkspace({
+            rootPath,
+            version,
+            tree: { name: '', path: rootPath, isDirectory: true },
+            project: null,
+            missing: true,
+            ...worktrees,
+          });
+        }
+        const { tree } = listing;
         return M.LoadedWorkspace({
           rootPath,
           version,
           tree,
           gitStatus,
-          ...(Array.isArray(worktrees) ? { worktrees } : {}),
+          ...worktrees,
           project: restore
             ? Option.getOrElse(
                 S.decodeUnknownOption(Project)(
