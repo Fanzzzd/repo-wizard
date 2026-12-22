@@ -16,7 +16,11 @@
 //!
 //! Streams are matched as bytes, so a value split across reads, or inside a
 //! UTF-8 code point, never reaches either side of the split.
-use std::{collections::VecDeque, ffi::OsString, sync::Arc};
+//!
+//! The refusal for a path that holds a private value is written here. It
+//! names the variable, never the value, and a one-shot pass leaves its fixed
+//! words alone.
+use std::{collections::VecDeque, ffi::OsString, ops::Range, sync::Arc};
 
 pub fn sanitize_plain(text: &str) -> String {
     clean(text, false)
@@ -104,6 +108,29 @@ impl Cleaner {
 }
 
 const MARK: &[u8] = b"[redacted]";
+
+/// Refusals for a path that holds a private value. The harness writes these
+/// words, so they disclose nothing: a short value such as `on` must not
+/// rewrite them. The variable name that follows the first one is filtered
+/// like any other text.
+const VALUE_IN_PATH: &str =
+    "Cannot import a path that contains the value of the environment variable ";
+const CREDENTIALS_IN_PATH: &str = "Cannot import a path that contains URL credentials.";
+const HARNESS_PROSE: [&str; 2] = [VALUE_IN_PATH, CREDENTIALS_IN_PATH];
+
+/// Where the harness's own sentences sit in `input`.
+fn harness_prose(input: &[u8]) -> Vec<Range<usize>> {
+    let mut spans = Vec::new();
+    for (at, _) in input.iter().enumerate().filter(|(_, b)| **b == b'C') {
+        if let Some(prose) = HARNESS_PROSE
+            .iter()
+            .find(|p| input[at..].starts_with(p.as_bytes()))
+        {
+            spans.push(at..at + prose.len());
+        }
+    }
+    spans
+}
 
 /// Whole `_` or `-` delimited name segments that mark a credential.
 const SECRET_SEGMENTS: [&str; 16] = [
@@ -285,8 +312,9 @@ fn has_userinfo(value: &[u8]) -> bool {
     (0..value.len()).any(|i| matches!(userinfo(&value[i..], true), Userinfo::Through { .. }))
 }
 
-/// Private values grouped by first byte, longest first.
-struct Secrets(Vec<Vec<Vec<u8>>>);
+/// Private values grouped by first byte, longest first. Each keeps the name
+/// of one variable that holds it, so a refusal can say which one matched.
+struct Secrets(Vec<Vec<(Vec<u8>, String)>>);
 impl Secrets {
     fn inherited() -> Self {
         Self::new(std::env::vars_os())
@@ -295,24 +323,36 @@ impl Secrets {
         let mut values = vec![Vec::new(); 256];
         for (name, value) in vars {
             let bytes = value.as_encoded_bytes();
-            if sensitive(&name.to_string_lossy().to_ascii_uppercase(), bytes) {
-                values[bytes[0] as usize].push(bytes.to_vec());
+            let name = name.to_string_lossy();
+            if sensitive(&name.to_ascii_uppercase(), bytes) {
+                values[bytes[0] as usize].push((bytes.to_vec(), name.into_owned()));
             }
         }
         for group in &mut values {
-            group.sort_unstable_by_key(|v| std::cmp::Reverse(v.len()));
-            group.dedup();
+            // Two variables with one value report the same name on every run.
+            group.sort_unstable_by(|a, b| b.0.len().cmp(&a.0.len()).then_with(|| a.cmp(b)));
+            group.dedup_by(|later, kept| later.0 == kept.0);
         }
         Self(values)
     }
 
+    /// The variable whose value starts `rest`, longest value first.
+    fn holder(&self, rest: &[u8]) -> Option<&str> {
+        self.0[*rest.first()? as usize]
+            .iter()
+            .find(|(value, _)| rest.starts_with(value))
+            .map(|(_, name)| name.as_str())
+    }
+
     // Returns the safe output and how much input it consumed. Unless `eof`,
     // a suffix that could still complete a value or a URL authority stays.
+    // A value that lies wholly inside a `public` span is left as written.
     fn scan(
         &self,
         input: &[u8],
         eof: bool,
         colors: &mut VecDeque<(usize, String)>,
+        public: &[Range<usize>],
     ) -> (Vec<u8>, usize) {
         let mut out = Vec::with_capacity(input.len());
         let mut at = 0;
@@ -324,8 +364,12 @@ impl Secrets {
             }
             let Some(&first) = input.get(at) else { break };
             let rest = &input[at..];
-            for value in &self.0[first as usize] {
+            for (value, _) in &self.0[first as usize] {
                 if rest.starts_with(value) {
+                    let end = at + value.len();
+                    if public.iter().any(|p| p.start <= at && end <= p.end) {
+                        continue;
+                    }
                     out.extend_from_slice(MARK);
                     at += value.len();
                     continue 'scan;
@@ -355,15 +399,21 @@ impl Secrets {
         (out, at)
     }
 
-    fn redact(&self, text: &str) -> String {
-        String::from_utf8_lossy(&self.scan(text.as_bytes(), true, &mut VecDeque::new()).0)
+    fn pass(&self, text: &str, public: &[Range<usize>]) -> String {
+        let bytes = text.as_bytes();
+        String::from_utf8_lossy(&self.scan(bytes, true, &mut VecDeque::new(), public).0)
             .into_owned()
+    }
+
+    /// A whole message, which may quote a refusal the harness wrote.
+    fn message(&self, text: &str) -> String {
+        self.pass(text, &harness_prose(text.as_bytes()))
     }
 
     // A control string can sit inside a value and hide it from the first
     // pass. Removing it must not put the value back together.
     fn inert(&self, text: &str, clean: fn(&str) -> String) -> String {
-        self.redact(&clean(&self.redact(text)))
+        self.message(&clean(&self.message(text)))
     }
 }
 
@@ -386,12 +436,12 @@ impl Redactor {
     }
 
     pub fn contains_sensitive(&self, bytes: &[u8]) -> bool {
-        has_userinfo(bytes)
-            || bytes.iter().enumerate().any(|(i, &first)| {
-                self.secrets.0[first as usize]
-                    .iter()
-                    .any(|v| bytes[i..].starts_with(v))
-            })
+        has_userinfo(bytes) || self.holder(bytes).is_some()
+    }
+
+    /// The first variable whose value occurs in `bytes`.
+    fn holder(&self, bytes: &[u8]) -> Option<&str> {
+        (0..bytes.len()).find_map(|at| self.secrets.holder(&bytes[at..]))
     }
 
     pub fn push(&mut self, data: &[u8]) -> Vec<u8> {
@@ -404,7 +454,7 @@ impl Redactor {
     }
 
     fn drain(&mut self, eof: bool) -> Vec<u8> {
-        let (out, used) = self.secrets.scan(&self.pending, eof, &mut self.colors);
+        let (out, used) = self.secrets.scan(&self.pending, eof, &mut self.colors, &[]);
         self.pending.drain(..used);
         out
     }
@@ -419,6 +469,27 @@ impl Redactor {
         self.contains_sensitive(text.as_bytes())
             || (text.chars().any(|c| c.is_control() || !c.is_ascii())
                 && self.contains_sensitive(sanitize_filename(text).as_bytes()))
+    }
+
+    /// One line for a reason: private values out, then inert.
+    pub(super) fn error(&self, text: &str) -> String {
+        self.secrets.inert(text, sanitize_filename)
+    }
+
+    /// Why a change may not carry this path, or `None` when it may. The
+    /// sentence names the variable whose value the path holds, never the value.
+    pub(super) fn import_refusal(&self, path: &str) -> Option<String> {
+        if !self.sensitive_name(path) {
+            return None;
+        }
+        let visible = sanitize_filename(path);
+        let holder = [path, visible.as_str()]
+            .iter()
+            .find_map(|text| self.holder(text.as_bytes()));
+        Some(match holder {
+            Some(name) => format!("{VALUE_IN_PATH}{}.", self.error(name)),
+            None => CREDENTIALS_IN_PATH.into(),
+        })
     }
 }
 
@@ -520,7 +591,7 @@ mod tests {
         pairs.iter().map(|(n, v)| (n.into(), v.into())).collect()
     }
     fn once(pairs: &[(&str, &str)], text: &str) -> String {
-        Secrets::new(vars(pairs)).redact(text)
+        Secrets::new(vars(pairs)).pass(text, &[])
     }
     // Every way to cut `text` into chunks of `size` bytes, plus one cut at
     // every offset, must give the one-shot result.
@@ -819,6 +890,63 @@ mod tests {
                 "[redacted] svn+ssh://[redacted]@host"
             );
         }
+    }
+
+    #[test]
+    fn a_refusal_names_the_variable_and_keeps_its_own_words() {
+        const VALUE: &str =
+            "Cannot import a path that contains the value of the environment variable ";
+        let refusal =
+            |pairs: &[(&str, &str)], path: &str| Redactor::new(vars(pairs)).import_refusal(path);
+        // `on` occurs in "contains" and "environment". Neither is rewritten.
+        for (name, value, path) in [
+            ("PGPASSWORD", "on", "config.json"),
+            ("HTTP_AUTH", "no", "notes.md"),
+            ("ACCESS_TOKEN", "true", "src/true.rs"),
+            ("RAILS_ENV", "development", "config/development.rb"),
+            ("NODE_FIXTURE", "abcdefgh", "tests/abcd\u{202e}efgh.py"),
+        ] {
+            let env = [(name, value)];
+            let reason = refusal(&env, path).unwrap();
+            assert_eq!(reason, format!("{VALUE}{name}."));
+            let secrets = Secrets::new(vars(&env));
+            let wrapped = format!("An internal error occurred: {reason}\nnext");
+            assert_eq!(secrets.inert(&wrapped, sanitize_plain), wrapped);
+            assert_eq!(secrets.inert(&reason, sanitize_filename), reason);
+        }
+        assert_eq!(refusal(&[("PGPASSWORD", "on")], "src/main.rs"), None);
+        assert_eq!(
+            refusal(&[], "//user:pw@host/x").as_deref(),
+            Some("Cannot import a path that contains URL credentials.")
+        );
+        // Variables that share a value report one name, the same on every run.
+        let shared = [("ZED_TOKEN", "shared"), ("ACCESS_TOKEN", "shared")];
+        assert_eq!(
+            refusal(&shared, "shared.txt").unwrap(),
+            format!("{VALUE}ACCESS_TOKEN.")
+        );
+        // A name is environment text too. One that holds a private value is masked.
+        let nested = [
+            ("FixtureNonceZ91Q243_TOKEN", "zz"),
+            ("DEMO_VALUE", "FixtureNonceZ91Q243"),
+        ];
+        assert_eq!(
+            refusal(&nested, "buzz.txt").unwrap(),
+            format!("{VALUE}[redacted]_TOKEN.")
+        );
+        // Only the fixed words are exempt. The same word from a process is
+        // masked, and so is a value that runs past the end of the sentence.
+        let on = [("PGPASSWORD", "on")];
+        assert_eq!(streamed(&on, "it contains"), "it c[redacted]tains");
+        assert_eq!(
+            Secrets::new(vars(&on)).inert("it contains", sanitize_plain),
+            "it c[redacted]tains"
+        );
+        let straddling = [("DEMO_TOKEN", "variable Nonce91")];
+        assert_eq!(
+            Secrets::new(vars(&straddling)).inert(&format!("{VALUE}Nonce91"), sanitize_plain),
+            "Cannot import a path that contains the value of the environment [redacted]"
+        );
     }
 
     #[test]

@@ -74,6 +74,36 @@ export const idle = {
   elapsed: 0,
   streamStatus: '',
 };
+/**
+ * No task on screen: what a thread shows before the engine has answered for
+ * its folder. Nothing of a task that was open before stays in control.
+ */
+export const noTask = {
+  task: null,
+  viewing: null,
+  activeStep: null,
+  storedReview: null,
+  recordings: [],
+  marks: {},
+} satisfies Partial<AppModel>;
+/**
+ * The trial settings and run state of a project that was just opened. They
+ * belong to a task, so none of them follows the user from another project.
+ */
+export const freshProject = {
+  ...noTask,
+  reviewError: '',
+  recheck: 'idle',
+  detected: null,
+  timeoutDraft: null,
+  verifyCmd: '',
+  setupCommand: '',
+  autoVerify: true,
+  maxTurns: 2,
+  promptPermissions: true,
+  harness: null,
+  ...taskTimeouts({}),
+} satisfies Partial<AppModel>;
 export function initialModel(): AppModel {
   return {
     ...settings,

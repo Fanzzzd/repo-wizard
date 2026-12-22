@@ -379,6 +379,9 @@ pub fn verdict_sentence(id: VerdictId, c: VerdictContext<'_>) -> String {
         NoChange => "The agent made no changes.".into(),
         RunStopped => format!("Run stopped. {reason}"),
         Refused => format!("Cannot import this change. {reason}"),
+        Applied if c.partial && c.count == 1 => {
+            "Applied 1 file without checking this subset. Undo is available.".into()
+        }
         Applied if c.partial => format!(
             "Applied {} files without checking this subset. Undo is available.",
             c.count
@@ -611,6 +614,27 @@ mod tests {
         assert_eq!(
             classify(false, Tests, Some(0), &parse_summary("5 passing"), true).0,
             VerdictId::PassedProtected
+        );
+    }
+    #[test]
+    fn an_applied_change_counts_one_file_in_the_singular() {
+        let applied = |count, partial| {
+            let facts = VerdictContext {
+                count,
+                partial,
+                ..Default::default()
+            };
+            verdict_sentence(VerdictId::Applied, facts)
+        };
+        assert_eq!(applied(1, false), "Applied 1 file. Undo is available.");
+        assert_eq!(applied(3, false), "Applied 3 files. Undo is available.");
+        assert_eq!(
+            applied(1, true),
+            "Applied 1 file without checking this subset. Undo is available."
+        );
+        assert_eq!(
+            applied(2, true),
+            "Applied 2 files without checking this subset. Undo is available."
         );
     }
 }

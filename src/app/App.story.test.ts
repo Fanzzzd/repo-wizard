@@ -20,7 +20,7 @@ import {
   project,
 } from './state/domain';
 import { localTree } from './state/threads';
-import { transition } from './state/AppStore';
+import { projectData, transition } from './state/AppStore';
 import { trialIdle } from './state/acp';
 import { sheetState } from './state/sheet';
 import { verdictIds, verdictSentence } from './state/trial';
@@ -245,7 +245,7 @@ describe('State gallery', () => {
       'Applied 1 file. Undo is available.'
     );
     expect(verdictSentence('applied', { count: 1, partial: true })).toBe(
-      'Applied 1 files without checking this subset. Undo is available.'
+      'Applied 1 file without checking this subset. Undo is available.'
     );
   });
 
@@ -272,7 +272,7 @@ describe('State gallery', () => {
     scene
       .expect(title)
       .toHaveText(
-        'Applied 1 files without checking this subset. Undo is available.'
+        'Applied 1 file without checking this subset. Undo is available.'
       );
     scene.expect(card).toHaveText(/Before Accept: No check ran\./);
     // A change accepted although its check failed keeps saying so.
@@ -744,6 +744,130 @@ describe('Trial run on the desktop', () => {
     const back = step(second, M.SelectThread({ id: holder.id }));
     assert.strictEqual(back.activeThreadId, holder.id);
     show(back).expect(sheet).toHaveAttribute('data-state', 'Running');
+  });
+
+  it('shows only the opened project after a switch: its steps, its controls and its name in the terminal', () => {
+    const load = (
+      from: AppModel,
+      rootPath: string,
+      saved: Parameters<typeof M.LoadedWorkspace>[0]['project'] = project,
+      worktrees = [localTree(rootPath)]
+    ) => {
+      const opening = transition(from, M.OpenProject({ rootPath })).model;
+      return transition(
+        opening,
+        M.LoadedWorkspace({
+          version: opening.loadVersion,
+          rootPath,
+          tree: {
+            name: 'repo',
+            path: rootPath,
+            isDirectory: true,
+            children: [],
+          },
+          project: saved,
+          worktrees,
+        })
+      ).model;
+    };
+    const rows = Locator.inside(
+      Locator.className('rw-ladder-wide'),
+      Locator.className('rw-step-row')
+    );
+    const view = (n: number) => Locator.attr('aria-label', 'View step ' + n);
+    const where = Locator.className('rw-term-where');
+    const current = Locator.and(
+      Locator.className('rw-thread'),
+      Locator.attr('aria-current', 'true')
+    );
+    // The first project is seventeen generations into a three-step task.
+    const recorded = gallery('steps3');
+    const first = load(initialModel(), '/h1');
+    const deep = step(
+      {
+        ...first,
+        terminalOpen: true,
+        review: recorded.review,
+        task: {
+          ...recorded.task!,
+          id: first.activeThreadId!,
+          root: '/h1',
+          generation: 17,
+        },
+      },
+      M.ThreadClockTick()
+    );
+    const before = show(deep);
+    before.expect(rows).toHaveCount(3);
+    before
+      .expect(Locator.inside(Locator.className('rw-ladder-wide'), view(1)))
+      .toHaveCount(1);
+    before.expect(button('Back one')).toHaveCount(1);
+    before.expect(where).toHaveText('h1 · main');
+
+    // A project that was never opened has no steps, and nothing to go back to.
+    const second = load(deep, '/m2');
+    const after = show(second);
+    after.expect(Locator.className('rw-step-row')).toHaveCount(0);
+    after.expect(button('Back one')).toHaveCount(0);
+    after.expect(button('Redo')).toHaveCount(0);
+    for (const n of [1, 2, 3]) after.expect(view(n)).toHaveCount(0);
+    after.expect(sheet).toHaveAttribute('data-state', 'Draft');
+    after.expect(where).toHaveText('m2 · main');
+    assert.notInclude(screenText(after), recorded.task!.steps[0].ask);
+
+    // Its own task arrives at generation 1 and takes the ladder.
+    const own = gallery('passed');
+    const loaded = step(
+      second,
+      M.TaskLoaded({
+        owner: second.activeThreadId!,
+        task: {
+          ...own.task!,
+          id: second.activeThreadId!,
+          root: '/m2',
+          generation: 1,
+        },
+        review: own.review,
+        viewing: null,
+        marks: {},
+      })
+    );
+    assert.deepInclude(loaded.task, { root: '/m2', generation: 1 });
+    const mine = show(loaded);
+    mine.expect(rows).toHaveCount(1);
+    mine.expect(button('Back one')).toHaveCount(1);
+    mine.expect(where).toHaveText('m2 · main');
+
+    // A task settled in a worktree that stays on disk was selected when the
+    // project closed. The project reopens on the task the rail lists, and the
+    // rail and the terminal name that one.
+    const side = { ...localTree('/m2-side', 'judge-dirty', true) };
+    const trees = [localTree('/m2'), side];
+    const home = second.activeThreadId!;
+    const settled = step(
+      { ...second, worktrees: trees },
+      M.RenameThread({ id: home, title: 'one' }),
+      M.NewThreadInWorktree({ worktreePath: side.path })
+    );
+    const away = settled.activeThreadId!;
+    const closed = step(
+      { ...settled, loading: false },
+      M.SettleThread({ id: away, settled: true })
+    );
+    assert.strictEqual(closed.activeThreadId, away);
+    const reopened = load(
+      load(closed, '/h1'),
+      '/m2',
+      projectData(closed),
+      trees
+    );
+    assert.strictEqual(reopened.activeThreadId, home);
+    const again = show(reopened);
+    again.expect(current).toHaveCount(1);
+    again.expect(current).toHaveAttribute('aria-label', 'one');
+    again.expect(where).toHaveText('m2 · main');
+    again.expect(button('Settled (1)')).toHaveCount(1);
   });
 
   it('offers the run settings behind Change and one extra way to run', () => {

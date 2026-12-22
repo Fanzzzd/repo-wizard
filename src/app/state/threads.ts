@@ -42,6 +42,14 @@ export const siblingWorktreeContention = (
       (s.reviewBusy || s.runs.length > 0)
   );
 export const projectPath = (m: AppModel) => m.projectRoot || m.rootPath;
+/**
+ * A task keeps its history after its worktree is removed. Only a folder Git
+ * still lists, with its directory in place, can be opened or asked about.
+ */
+export const folderAvailable = (
+  m: Pick<AppModel, 'worktrees'>,
+  s: Pick<ThreadSession, 'worktreePath'>
+) => m.worktrees.some(w => w.path === s.worktreePath && !w.prunable);
 export function localTree(
   path: string,
   branch = 'main',
@@ -405,7 +413,11 @@ export function restoreThreads(
     };
     return [session];
   });
-  if (!threads.some(s => worktrees.some(w => w.path === s.worktreePath)))
+  // The project opens on a task the list shows: one that is neither settled
+  // nor archived, in a folder that still exists. Settled history stays put.
+  const open = (s: ThreadSession) =>
+    !s.settled && !s.archived && folderAvailable({ worktrees }, s);
+  if (!threads.some(open))
     threads.push(
       makeThread(
         threads.length ? { ...initialModel(), rootPath: root } : m,
@@ -413,11 +425,8 @@ export function restoreThreads(
       )
     );
   const thread =
-    threads.find(
-      s =>
-        s.id === project.activeThreadId &&
-        worktrees.some(w => w.path === s.worktreePath)
-    ) ?? threads.find(s => worktrees.some(w => w.path === s.worktreePath))!;
+    threads.find(s => s.id === project.activeThreadId && open(s)) ??
+    threads.find(open)!;
   t.patch({
     projectRoot: root,
     threads,
@@ -750,8 +759,15 @@ export function updateThreads(t: Transition, msg: AppMessage) {
     case 'SelectThread': {
       const s = m.threads.find(x => x.id === msg.id);
       if (!s || !switching(s.worktreePath)) break;
-      if (!m.worktrees.some(w => w.path === s.worktreePath))
-        return warn('This folder is no longer available.');
+      if (!folderAvailable(m, s))
+        // A settled task whose worktree was cleaned up is history. Nothing
+        // went wrong, and there is no folder to open or ask the engine about.
+        return s.settled
+          ? notice(
+              'This worktree was removed. The task history is kept.',
+              'info'
+            )
+          : warn('This folder is no longer available.');
       if (s.unread)
         patch({
           threads: m.threads.map(x => (x === s ? { ...x, unread: false } : x)),

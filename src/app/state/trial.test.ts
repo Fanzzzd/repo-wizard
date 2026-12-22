@@ -68,7 +68,10 @@ describe('Verdict sentences', () => {
       'Applied 3 files. Undo is available.'
     );
     expect(verdictSentence('applied', { count: 1, partial: true })).toBe(
-      'Applied 1 files without checking this subset. Undo is available.'
+      'Applied 1 file without checking this subset. Undo is available.'
+    );
+    expect(verdictSentence('applied', { count: 2, partial: true })).toBe(
+      'Applied 2 files without checking this subset. Undo is available.'
     );
     expect(Object.values(classLabels)).toEqual([
       'tests',
@@ -97,6 +100,7 @@ describe('Verdict sentences', () => {
       'Run stopped. ',
       'Cannot import this change. ',
       ' files without checking this subset. Undo is available.',
+      'Applied 1 file without checking this subset. Undo is available.',
       'Applied 1 file. Undo is available.',
       ' files. Undo is available.',
     ])
@@ -140,7 +144,7 @@ describe('Green', () => {
       tests_run: null,
       check_output: '',
       verdict_sentence:
-        'Applied 1 files without checking this subset. Undo is available.',
+        'Applied 1 file without checking this subset. Undo is available.',
     });
     expect(part.operations.map(op => op.path)).toEqual(['src/cart.js']);
     // The subset was never checked by itself.

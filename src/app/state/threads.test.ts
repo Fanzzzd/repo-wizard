@@ -1027,13 +1027,24 @@ describe('Thread triage', () => {
       );
     }
     const restored = restore();
-    expect(activeThread(restored)).toMatchObject({
+    expect(restored.threads.find(s => s.id === id)).toMatchObject({
       pinned: true,
       settled: true,
       archived: true,
       unread: true,
       updatedAt: activeThread(m)!.updatedAt,
     });
+    // The list hides a settled or archived task, so the project opens on a
+    // fresh draft and the hidden one stays a click away.
+    expect(restored.activeThreadId).not.toBe(id);
+    expect(activeThread(restored)).toMatchObject({
+      settled: false,
+      archived: false,
+      worktreePath: root,
+    });
+    expect(threadGroups(restored).lists.active.map(s => s.id)).toEqual([
+      restored.activeThreadId,
+    ]);
     expect(activeThread(step(restored, select(id)))!.unread).toBe(false);
     for (const key of ['pinned', 'settled', 'archived', 'unread'])
       delete data.threads[0][key];
@@ -1131,5 +1142,302 @@ describe('Thread triage', () => {
     );
     expect(closed.review).toBeNull();
     expect(activeThread(closed)?.archived).toBe(true);
+  });
+});
+
+describe('Opening another project', () => {
+  const other = '/second';
+  const passed = () => sampleModel({ state: 'passed' });
+  const jobsNamed = (jobs: readonly Job[], name: string) =>
+    jobs
+      .filter(job => job.name === name)
+      .map(job => (job as { args?: unknown }).args);
+  /** The first project, seventeen generations into a three-step task. */
+  const deep = () => {
+    const m = desktop();
+    const recorded = sampleModel({ state: 'steps3' });
+    return step(
+      {
+        ...m,
+        task: {
+          ...recorded.task!,
+          root,
+          id: m.activeThreadId!,
+          generation: 17,
+        },
+        marks: { '1': 'The check passed in a fresh copy.' },
+        review: recorded.review,
+        setupCommand: 'npm ci',
+        promptPermissions: false,
+        maxTurns: 5,
+      },
+      M.ThreadClockTick()
+    );
+  };
+  /** A project as the folder picker loads it over the one that was open. */
+  const open = (
+    from: AppModel,
+    rootPath = other,
+    saved: Project = project,
+    worktrees = [localTree(rootPath)]
+  ) => {
+    const opening = transition(from, M.OpenProject({ rootPath }));
+    return transition(
+      opening.model,
+      M.LoadedWorkspace({
+        rootPath,
+        tree: tree(rootPath),
+        project: saved,
+        worktrees,
+        version: opening.model.loadVersion,
+      })
+    );
+  };
+  const stepControls = [
+    M.BackOne(),
+    M.RedoStep(),
+    M.UseStep({ target: null }),
+    M.ShowStep({ id: '1' }),
+    M.ShowStep({ id: '3' }),
+    M.UndoTrial(),
+    M.DiscardTrial(),
+    M.AcceptTrial(),
+    M.RecheckTrial(),
+  ];
+
+  it('hands every step control to the new folder and none to the one before', () => {
+    const first = deep();
+    expect(first.task).toMatchObject({ root, generation: 17 });
+    expect(first.task!.steps.map(s => s.id)).toEqual(['1', '2', '3']);
+    const opened = open(first);
+    const m = opened.model,
+      id = m.activeThreadId!;
+    expect(m.rootPath).toBe(other);
+    expect(m.threads.map(s => s.worktreePath)).toEqual([other]);
+    // Nothing of the first project's task is on screen or on the new thread.
+    for (const state of [m, activeThread(m)!])
+      expect(state).toMatchObject({
+        task: null,
+        viewing: null,
+        activeStep: null,
+        storedReview: null,
+        review: null,
+        marks: {},
+        recordings: [],
+        setupCommand: '',
+        promptPermissions: true,
+        maxTurns: 2,
+      });
+    expect(sheetState(m)).toBe('Draft');
+    expect(jobsNamed(opened.jobs, 'OpenTask')).toEqual([
+      { owner: id, rootPath: other },
+    ]);
+    // Until the engine answers for this folder no control addresses a step.
+    for (const action of stepControls)
+      expect(transition(m, action).jobs, action._tag).toEqual([]);
+
+    // The engine answers with the new folder's own task at generation 1.
+    const own = { ...passed().task!, id, root: other, generation: 1 };
+    const loaded = step(
+      m,
+      M.TaskLoaded({
+        owner: id,
+        task: own,
+        review: passed().review,
+        viewing: null,
+        marks: {},
+      })
+    );
+    expect(loaded.task).toEqual(own);
+    expect(loaded.task!.steps.map(s => s.id)).toEqual(['1']);
+    const target = { rootPath: other, taskId: id, expectedGeneration: 1 };
+    const back = transition(loaded, M.BackOne());
+    expect(jobsNamed(back.jobs, 'MoveStep')).toEqual([
+      { ...target, target: null },
+    ]);
+    const accept = transition(loaded, M.AcceptTrial());
+    expect(jobsNamed(accept.jobs, 'AcceptTrial')).toMatchObject([
+      { ...target, stepId: '1' },
+    ]);
+    const written = {
+      ...loaded,
+      review: null,
+      task: {
+        ...own,
+        pointer: null,
+        folder_line: { ...own.folder_line, write_id: 'write-1' },
+      },
+    };
+    expect(
+      jobsNamed(transition(written, M.UndoTrial()).jobs, 'UndoTrial')
+    ).toEqual([target]);
+    const sent = [back, accept, transition(written, M.UndoTrial())].flatMap(t =>
+      t.jobs.map(job => (job as { args?: unknown }).args)
+    );
+    expect(JSON.stringify(sent)).not.toContain(root);
+  });
+
+  it('compares generations only within one task and drops a task that is not the thread’s own', () => {
+    const first = deep();
+    const m = open(first).model,
+      id = m.activeThreadId!;
+    const own = { ...passed().task!, id, root: other, generation: 1 };
+    const answer = (task: typeof own) =>
+      M.TaskLoaded({
+        owner: id,
+        task,
+        review: passed().review,
+        viewing: null,
+        marks: {},
+      });
+    // Another thread's task never stays, whatever put it there.
+    const foreign: AppModel = {
+      ...m,
+      task: first.task!,
+      marks: first.marks!,
+      viewing: '2',
+      storedReview: first.review,
+    };
+    for (const action of stepControls) {
+      const after = transition(foreign, action);
+      expect(after.jobs, action._tag).toEqual([]);
+      expect(after.model, action._tag).toMatchObject({
+        task: null,
+        viewing: null,
+        marks: {},
+      });
+    }
+    expect(step(foreign, answer(own)).task).toEqual(own);
+    // The same id in another folder is another task too: seventeen there
+    // does not outrank one here.
+    const moved: AppModel = { ...m, task: { ...own, root, generation: 17 } };
+    expect(step(moved, answer(own)).task).toEqual(own);
+    // Within one task an older answer still loses to a newer one.
+    const ahead = step(m, answer({ ...own, generation: 4 }));
+    expect(step(ahead, answer(own)).task?.generation).toBe(4);
+    expect(
+      step(ahead, answer({ ...own, generation: 5 })).task?.generation
+    ).toBe(5);
+  });
+
+  it('opens no task in a worktree that was cleaned up and shows its history without an error', async () => {
+    const { invoke } = mockDesktop();
+    const inTree = step(
+      desktop(),
+      M.NewThreadInWorktree({ worktreePath: linked.path })
+    );
+    const id = inTree.activeThreadId!;
+    const home = inTree.threads.find(s => s.worktreePath === root)!.id;
+    const offered = step(
+      { ...inTree, loading: false },
+      M.SettleThread({ id, settled: true }),
+      M.WorktreeChecked({ id, worktreePath: linked.path, clean: true }),
+      M.CleanupWorktree({ id })
+    );
+    expect(offered.worktreeBusy).toBe(true);
+    const cleaned = step(offered, M.WorktreeRemoved({ id, keepTask: true }));
+    expect(cleaned).toMatchObject({ rootPath: root, activeThreadId: home });
+    expect(cleaned.worktrees).toEqual([main]);
+    const kept = projectData(cleaned);
+    expect(kept.threads?.find(s => s.id === id)).toMatchObject({
+      settled: true,
+      worktreePath: linked.path,
+    });
+
+    // Another project, then this one again. Git no longer lists the worktree.
+    const away = open(cleaned).model;
+    const reopened = open(away, root, kept, [main]);
+    expect(reopened.toasts).toEqual([]);
+    expect(jobsNamed(reopened.jobs, 'OpenTask')).toEqual([
+      { owner: home, rootPath: root },
+    ]);
+    const m = reopened.model;
+    expect(m).toMatchObject({ rootPath: root, activeThreadId: home });
+    expect(m.threads.find(s => s.id === id)).toMatchObject({
+      settled: true,
+      task: null,
+      worktreePath: linked.path,
+    });
+    // The engine is asked about the folder that exists and about no other.
+    const engine = async (name: string) => {
+      if (name === 'open_or_create_task')
+        return { ...passed().task!, id: home, root, steps: [], pointer: null };
+      if (name === 'task_result') return null;
+      throw Error('No such file or directory (os error 2)');
+    };
+    invoke.mockImplementation(engine as never);
+    let settled = reopened;
+    for (const job of reopened.jobs.filter(j => j.name === 'OpenTask')) {
+      const result = await execute(job);
+      if (!Schema.is(M)(result)) throw Error('Expected a message');
+      settled = transition(settled.model, result);
+      expect(settled.toasts).toEqual([]);
+    }
+    expect(settled.model.task).toMatchObject({ id: home, root });
+    const asked = invoke.mock.calls.filter(
+      ([name]) => name === 'open_or_create_task'
+    );
+    expect(asked.map(([, args]) => args.rootPath)).toEqual([root]);
+
+    // The settled task is history: one calm line, no engine call, no error.
+    const picked = transition(settled.model, select(id));
+    expect(picked.toasts).toEqual([
+      {
+        title: 'This worktree was removed. The task history is kept.',
+        type: 'info',
+      },
+    ]);
+    expect(picked.jobs).toEqual([]);
+    expect(picked.model).toMatchObject({
+      rootPath: root,
+      activeThreadId: home,
+      reviewError: '',
+    });
+    // A folder Git lists but that is gone from disk is not opened either.
+    const gone = open(away, root, kept, [main, { ...linked, prunable: true }]);
+    expect(gone.toasts).toEqual([]);
+    expect(jobsNamed(gone.jobs, 'OpenTask')).toEqual([
+      { owner: home, rootPath: root },
+    ]);
+  });
+
+  it('opens on a task the list shows, so the rail and the terminal name the same one', () => {
+    const inTree = step(
+      desktop(),
+      M.NewThreadInWorktree({ worktreePath: linked.path })
+    );
+    const id = inTree.activeThreadId!;
+    const home = inTree.threads.find(s => s.worktreePath === root)!.id;
+    // Settled in a worktree that stays on disk: the task remains selected.
+    const settled = step(
+      { ...inTree, loading: false },
+      M.SettleThread({ id, settled: true })
+    );
+    expect(settled.activeThreadId).toBe(id);
+    const saved = projectData(settled);
+    expect(saved.activeThreadId).toBe(id);
+    const reopened = open(open(settled).model, root, saved, [main, linked]);
+    const m = reopened.model;
+    expect(reopened.toasts).toEqual([]);
+    // The project comes back on the open task, in its folder and on its branch.
+    expect(m).toMatchObject({ activeThreadId: home, rootPath: root });
+    expect(activeThread(m)!.branch).toBe(main.branch);
+    const { lists } = threadGroups(m);
+    expect(lists.active.map(s => s.id)).toEqual([home]);
+    expect(lists.settled.map(s => s.id)).toEqual([id]);
+    // The settled task still has its folder, so its result is brought back.
+    expect(jobsNamed(reopened.jobs, 'OpenTask')).toEqual(
+      expect.arrayContaining([
+        { owner: home, rootPath: root },
+        { owner: id, rootPath: linked.path },
+      ])
+    );
+    const picked = transition(m, select(id));
+    expect(picked.toasts).toEqual([]);
+    expect(picked.model).toMatchObject({
+      activeThreadId: id,
+      rootPath: linked.path,
+    });
+    expect(activeThread(picked.model)!.branch).toBe(linked.branch);
   });
 });

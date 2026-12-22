@@ -177,7 +177,21 @@ pub struct Fingerprint {
     pub digest: String,
     pub entries: BTreeMap<String, String>,
 }
+/// Git state that is part of a folder but is not a file in it. Each row is the
+/// query whose answer is fingerprinted and the words a notice uses for it.
+const GIT_STATE: [(&[&str], &str); 4] = [
+    (&["for-each-ref"], "branches or tags"),
+    (&["stash", "list"], "stashes"),
+    (&["config", "--local", "--list"], "Git settings"),
+    (&["worktree", "list", "--porcelain"], "worktrees"),
+];
+/// The fingerprint entry of one Git query. Stored fingerprints hold this key.
+fn git_state_key(args: &[&str]) -> String {
+    format!(".git/{}", args[0])
+}
 impl Fingerprint {
+    /// What differs, as names for a notice: file paths, and plain words for
+    /// Git state such as a new branch, which has no path to review.
     pub fn changed_paths(&self, other: &Self) -> Vec<String> {
         self.entries
             .keys()
@@ -187,7 +201,12 @@ impl Fingerprint {
             .collect::<BTreeSet<_>>()
             .into_iter()
             .map(|path| {
-                if path.starts_with('\0') {
+                let state = GIT_STATE
+                    .iter()
+                    .find(|(args, _)| git_state_key(args) == path);
+                if let Some((_, words)) = state {
+                    (*words).into()
+                } else if path.starts_with('\0') {
                     "[redacted]".into()
                 } else {
                     sanitize_error(&path)
@@ -199,16 +218,8 @@ impl Fingerprint {
 pub fn folder_fingerprint(root: &Path) -> Result<Fingerprint> {
     let mut entries = BTreeMap::new();
     let files = if root.join(".git").try_exists()? {
-        for args in [
-            &["for-each-ref"][..],
-            &["stash", "list"],
-            &["config", "--local", "--list"],
-            &["worktree", "list", "--porcelain"],
-        ] {
-            entries.insert(
-                format!(".git/{}", args[0]),
-                sha256_hex(&output(root, args)?),
-            );
+        for (args, _) in GIT_STATE {
+            entries.insert(git_state_key(args), sha256_hex(&output(root, args)?));
         }
         git_files(root)?
     } else {
@@ -555,18 +566,21 @@ fn ignored_changed(a: &Path, b: &Path) -> Result<bool> {
     Ok(contents(a, &left)? != contents(b, &right)?)
 }
 
-const PRIVATE_PATH: &str = "Cannot import a path containing a private value.";
+/// Refuses a path that holds a private value. The reason names the variable.
+fn importable(redactor: &Redactor, path: &str) -> Result<()> {
+    match redactor.import_refusal(path) {
+        Some(reason) => bail!(reason),
+        None => Ok(()),
+    }
+}
 
 pub(super) fn validate_import_paths(ops: &[ChangeOp]) -> Result<()> {
     let redactor = Redactor::inherited();
-    ensure!(
-        !ops.iter().any(|op| redactor.sensitive_name(&op.path)),
-        PRIVATE_PATH
-    );
-    Ok(())
+    ops.iter()
+        .try_for_each(|op| importable(&redactor, &op.path))
 }
 
-fn capture(base: &Path, agent: &Path, cap: u64) -> Result<CapturedChange> {
+fn capture(base: &Path, agent: &Path, cap: u64, redactor: &Redactor) -> Result<CapturedChange> {
     let old = walk(base)?;
     let new = walk(agent)?;
     let mut change = CapturedChange::default();
@@ -619,7 +633,6 @@ fn capture(base: &Path, agent: &Path, cap: u64) -> Result<CapturedChange> {
     } else {
         new.clone()
     };
-    let redactor = Redactor::inherited();
     for path in old.union(&new) {
         if !visible.contains(path) && (!additions.contains(path) || old.contains(path)) {
             if !old.contains(path)
@@ -631,7 +644,7 @@ fn capture(base: &Path, agent: &Path, cap: u64) -> Result<CapturedChange> {
             continue;
         }
         if !old.contains(path) || !new.contains(path) {
-            ensure!(!redactor.sensitive_name(path), PRIVATE_PATH);
+            importable(redactor, path)?;
         }
         validate(path)?;
         let a = if old.contains(path) {
@@ -647,7 +660,7 @@ fn capture(base: &Path, agent: &Path, cap: u64) -> Result<CapturedChange> {
         if a == b {
             continue;
         }
-        ensure!(!redactor.sensitive_name(path), PRIVATE_PATH);
+        importable(redactor, path)?;
         if let Some(image) = &mut b {
             ensure!(
                 image.bytes.len() as u64 <= cap,
@@ -684,8 +697,12 @@ fn capture(base: &Path, agent: &Path, cap: u64) -> Result<CapturedChange> {
     Ok(change)
 }
 pub fn capture_trial_diff(base: &Path, agent: &Path, max_file_bytes: u64) -> CapturedChange {
-    capture(base, agent, max_file_bytes).unwrap_or_else(|err| CapturedChange {
-        refused_reason: Some(sanitize_error(&err.to_string())),
+    captured(base, agent, max_file_bytes, &Redactor::inherited())
+}
+/// The change, or the reason it is refused, as one line that is safe to show.
+fn captured(base: &Path, agent: &Path, cap: u64, redactor: &Redactor) -> CapturedChange {
+    capture(base, agent, cap, redactor).unwrap_or_else(|err| CapturedChange {
+        refused_reason: Some(redactor.error(&err.to_string())),
         diff_sha256: diff_hash(&[]),
         ..Default::default()
     })
@@ -991,6 +1008,109 @@ mod tests {
         fs::remove_dir_all(a.join("nested"))?;
         write(&a, "large", b"123456789")?;
         assert!(capture().refused_reason.unwrap().contains("8 byte"));
+        Ok(())
+    }
+    #[test]
+    fn a_path_holding_a_private_value_is_refused_by_variable_name() -> Result<()> {
+        let d = tempfile::tempdir()?;
+        let (base, agent) = (d.path().join("base"), d.path().join("agent"));
+        write(&base, "kept", b"old")?;
+        let env = |pairs: &[(&str, &str)]| {
+            Redactor::new(
+                pairs
+                    .iter()
+                    .map(|(name, value)| (name.into(), value.into())),
+            )
+        };
+        let reason = |file: &str, pairs: &[(&str, &str)]| -> Result<Option<String>> {
+            fs::remove_dir_all(&agent).ok();
+            duplicate(&base, &agent)?;
+            write(&agent, file, b"{}")?;
+            let change = captured(&base, &agent, MAX_IMPORT_FILE_BYTES, &env(pairs));
+            assert_eq!(change.ops.is_empty(), change.refused_reason.is_some());
+            Ok(change.refused_reason)
+        };
+        // A short value must neither rewrite the sentence nor appear as the cause.
+        assert_eq!(
+            reason("config.json", &[("PGPASSWORD", "on")])?.as_deref(),
+            Some("Cannot import a path that contains the value of the environment variable PGPASSWORD.")
+        );
+        let named = reason("config/development.rb", &[("RAILS_ENV", "development")])?.unwrap();
+        assert_eq!(
+            named,
+            "Cannot import a path that contains the value of the environment variable RAILS_ENV."
+        );
+        assert!(!named.contains("development") && !named.contains("[redacted]"));
+        // The sentence survives the passes a reason crosses on its way to a
+        // receipt, an error and a terminal.
+        let secrets = env(&[("PGPASSWORD", "on"), ("RAILS_ENV", "development")]);
+        let sentence = format!("Cannot import this change. {named}");
+        assert_eq!(secrets.error(&secrets.error(&sentence)), sentence);
+        // The same files import once nothing private matches their names.
+        assert_eq!(reason("config.json", &[("PGPASSWORD", "x")])?, None);
+        assert_eq!(reason("config.json", &[])?, None);
+        Ok(())
+    }
+    #[test]
+    fn git_state_changes_are_named_in_words_not_as_paths() -> Result<()> {
+        let d = tempfile::tempdir()?;
+        let root = d.path().join("repo");
+        write(&root, "a", b"original")?;
+        let run = |args: &[&str]| -> Result<()> {
+            let done = git(&root)
+                .args(["-c", "user.name=Fixture", "-c", "user.email=f@example.org"])
+                .args(["-c", "commit.gpgSign=false"])
+                .args(args)
+                .output()?;
+            ensure!(done.status.success(), "git {args:?} failed");
+            Ok(())
+        };
+        run(&["init", "-q"])?;
+        run(&["add", "."])?;
+        run(&["commit", "-qm", "initial"])?;
+        let base = folder_fingerprint(&root)?;
+        run(&["branch", "feature"])?;
+        let branched = folder_fingerprint(&root)?;
+        assert_ne!(base, branched);
+        assert_eq!(base.changed_paths(&branched), ["branches or tags"]);
+        assert_eq!(
+            super::super::trial_check::verdict_sentence(
+                super::super::trial_check::VerdictId::Stale,
+                super::super::trial_check::VerdictContext {
+                    stale: &base.changed_paths(&branched),
+                    ..Default::default()
+                }
+            ),
+            "The folder changed. Review branches or tags and run again."
+        );
+        run(&["config", "--local", "fixture.flag", "1"])?;
+        let side = d.path().join("side");
+        run(&[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "side",
+            &side.to_string_lossy(),
+        ])?;
+        write(&root, "a", b"edited")?;
+        run(&["stash", "-q"])?;
+        write(&root, "a", b"edited again")?;
+        write(&root, "b", b"new")?;
+        let names = base.changed_paths(&folder_fingerprint(&root)?);
+        assert_eq!(
+            names,
+            [
+                "Git settings",
+                "branches or tags",
+                "stashes",
+                "worktrees",
+                "a",
+                "b"
+            ]
+        );
+        // The keys stored with earlier results are unchanged.
+        assert!(base.entries.contains_key(".git/for-each-ref"));
         Ok(())
     }
 }

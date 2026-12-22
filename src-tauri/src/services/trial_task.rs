@@ -517,7 +517,9 @@ fn reconcile(f: &Folder, t: &mut Task) -> Result<()> {
                     epoch: t.folder_line.epoch + 1,
                     fingerprint: b.post.context("Missing post-write fingerprint.")?.digest,
                     context_head: (!w.partial).then(|| w.step_id.clone()),
-                    accepted_files_changed: t.folder_line.accepted_files_changed,
+                    // This write was built on the bytes it found, so edits
+                    // made before it are part of what the folder now holds.
+                    accepted_files_changed: false,
                     write_id: Some(w.id.clone()),
                     at: Some(w.at),
                     file_count: w.paths.len(),

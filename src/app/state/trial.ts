@@ -115,12 +115,12 @@ export const verdictSentence = (id: VerdictId, c: SentenceFacts = {}) => {
       return `Run stopped. ${reason}`;
     case 'refused':
       return `Cannot import this change. ${reason}`;
-    case 'applied':
+    case 'applied': {
+      const files = count === 1 ? '1 file' : `${count} files`;
       return c.partial
-        ? `Applied ${count} files without checking this subset. Undo is available.`
-        : count === 1
-          ? 'Applied 1 file. Undo is available.'
-          : `Applied ${count} files. Undo is available.`;
+        ? `Applied ${files} without checking this subset. Undo is available.`
+        : `Applied ${files}. Undo is available.`;
+    }
   }
 };
 

@@ -309,6 +309,10 @@ def lifecycle():
         t.send(b"/shell\r")
         t.expect(b"cooked shell")
         t.mark = t.data.rfind(b"cooked shell")
+        # The screen from before the shell still shows the heading, so wait
+        # for the terminal to be taken back. Keys sent sooner land in the
+        # shell's cooked mode, where Enter arrives as a line feed.
+        t.wait(lambda: b"?1049h" in t.data[t.mark:])
         t.expect(b"Describe the change")
         n=len(observed.read_text().splitlines())
         t.send(b"wait\r")

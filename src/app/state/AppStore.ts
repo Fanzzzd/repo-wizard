@@ -1,9 +1,10 @@
-import { scopeOf } from './steps';
+import { foreignTask, scopeOf } from './steps';
 import { isDemoPath } from '#lib/demo_sentinel';
 import { Schema as S } from 'effect';
 import { Command } from 'effect/ui';
 import {
   eventOwner,
+  folderAvailable,
   hasPendingSessions,
   hydrate,
   leftDrawer,
@@ -28,8 +29,10 @@ import {
 } from '../types';
 import { paletteChoice, paletteItems } from '../components/CommandPalette';
 import {
+  freshProject,
   ignore,
   isIdle,
+  noTask,
   validTimeout,
   initialModel,
   starterRules,
@@ -76,6 +79,21 @@ const prefKeys = Object.keys(Preferences.fields) as (keyof Preferences)[];
 const projectKeys = Object.keys(Project.fields) as (keyof Project)[];
 export const projectChanged = (a: AppModel, b: AppModel) =>
   projectKeys.some(k => a[k] !== b[k]);
+/**
+ * A task answers for one thread. A message never meets another thread's task,
+ * steps or result on the thread it runs for, and never leaves one there, so
+ * Back one, View step, Accept and Undo can only reach that thread's folder.
+ */
+function ownTaskOnly(t: Transition) {
+  const m = t.model;
+  if (!foreignTask(m)) return;
+  t.patch({
+    ...noTask,
+    recheck: 'idle',
+    // A step in view belongs to the task it was read from.
+    ...(m.viewing ? { review: m.storedReview ?? null } : {}),
+  });
+}
 export function transition(previous: AppModel, message: AppMessage) {
   const jobs: cmd.Job[] = [];
   const toasts: ToastItem[] = [];
@@ -103,6 +121,12 @@ export function transition(previous: AppModel, message: AppMessage) {
       toasts.push({ title: inertLine(title), type });
     },
   };
+  const run = () => {
+    ownTaskOnly(t);
+    t.send(message);
+    ownTaskOnly(t);
+  };
+  ownTaskOnly(t);
   const owner = eventOwner(model, message);
   if (owner && owner !== model.activeThreadId) {
     const s = model.threads.find(s => s.id === owner);
@@ -115,7 +139,7 @@ export function transition(previous: AppModel, message: AppMessage) {
         loading: false,
         worktreeBusy: false,
       };
-      t.send(message);
+      run();
       syncThread(t, previous, message);
       model = { ...foreground, threads: model.threads };
       return {
@@ -133,7 +157,7 @@ export function transition(previous: AppModel, message: AppMessage) {
         // Engine commands carry their owner themselves.
       };
     }
-  } else t.send(message);
+  } else run();
   syncThread(t, previous, message);
   if (model.timeoutDraft && model.menu !== 'change')
     t.patch({ timeoutDraft: null });
@@ -549,20 +573,22 @@ function update(t: Transition, msg: AppMessage): void {
           expanded: (msg.tree.children ?? [])
             .filter(x => x.name === 'src')
             .map(x => x.path),
-          verifyCmd: '',
-          autoVerify: true,
-          harness: null,
+          // The task, steps and result of the folder that was open before
+          // must not answer for this one.
+          ...freshProject,
           trusted: m.trusted ?? [],
           trustNotice: m.trustNotice ?? '',
         });
         restoreThreads(t, msg.project, msg.worktrees ?? []);
         send(M.DiscoverAcp());
         // Recover interrupted sessions and bring back the open results of
-        // every folder this project's tasks work in.
+        // every folder this project's tasks work in. A task whose worktree
+        // was removed keeps its history and has no folder to open.
         for (const s of t.model.threads.filter(s => !s.archived).reverse())
-          issue(
-            results.OpenTask.make({ owner: s.id, rootPath: s.worktreePath })
-          );
+          if (folderAvailable(t.model, s))
+            issue(
+              results.OpenTask.make({ owner: s.id, rootPath: s.worktreePath })
+            );
         if (t.model.rootPath !== msg.rootPath) {
           patch({ loading: false, workspaceVersion: serial });
           send(M.RefreshFiles());

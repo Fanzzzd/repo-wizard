@@ -169,6 +169,10 @@ async fn partial_write_preserves_full_proposal_and_undo_after_clear() -> Result<
         Some(vec!["item".into()]),
     )?;
     assert!(!applied.receipt.green && applied.receipt.partial);
+    assert_eq!(
+        applied.receipt.verdict_sentence,
+        "Applied 1 file without checking this subset. Undo is available."
+    );
     assert!(applied.task.folder_line.context_head.is_none());
     assert_eq!(applied.task.last_write().unwrap().paths, ["item"]);
     assert!(!t.root.join("extra").exists());
@@ -366,6 +370,46 @@ async fn replay_after_a_write_keeps_accepted_history_out_of_pending_work() -> Re
             })
         );
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_accept_after_an_outside_edit_settles_the_changed_files_note() -> Result<()> {
+    const NOTE: &str = "Previously accepted files changed outside this task";
+    let (_temp, lock, t) = fixture()?;
+    let replay = |t: Task| {
+        let lock = &lock;
+        async move {
+            let source = t.pointer.clone().context("No pending step.")?;
+            let req = request(&t, "append");
+            let done =
+                task_replay_step(lock, &t.id, t.generation, &source, req, Arc::new(|_| {})).await?;
+            Ok::<_, anyhow::Error>(done.task)
+        }
+    };
+    let brief =
+        |t: &Task| Ok::<_, anyhow::Error>(compose_task_brief(t, t.current().unwrap())?.text);
+    let first = run(&lock, &t, "append").await?.task;
+    let written = accept(&lock, &first)?.task;
+    let second = run(&lock, &written, "append").await?.task;
+    // Something else edits a file this task already wrote.
+    fs::write(t.root.join("item"), "external")?;
+    let replayed = replay(second).await?;
+    assert!(replayed.folder_line.accepted_files_changed);
+    assert!(brief(&replayed)?.contains(NOTE));
+    // The replayed step was built on those bytes. Accepting it settles them.
+    let settled = accept(&lock, &replayed)?.task;
+    assert_eq!(fs::read_to_string(t.root.join("item"))?, "external!");
+    assert!(!settled.folder_line.accepted_files_changed);
+    let next = run(&lock, &settled, "append").await?.task;
+    let text = brief(&next)?;
+    assert!(!text.contains(NOTE), "{text}");
+    assert!(text.contains("[already in the folder]"));
+    // A later outside edit to an accepted file is reported again.
+    fs::write(t.root.join("item"), "again")?;
+    let again = replay(next).await?;
+    assert!(again.folder_line.accepted_files_changed);
+    assert!(brief(&again)?.contains(NOTE));
     Ok(())
 }
 

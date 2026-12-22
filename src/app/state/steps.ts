@@ -25,6 +25,17 @@ export function chain(task: TrialTask, step: TaskStep | undefined) {
   }
   return steps;
 }
+/** One task in one folder. Only then do two generations compare. */
+export const sameTask = (
+  a: Pick<TrialTask, 'id' | 'root'>,
+  b: Pick<TrialTask, 'id' | 'root'>
+) => a.id === b.id && a.root === b.root;
+/**
+ * The task of the thread on screen. A task left over from another thread or
+ * folder is not it, so no step, Accept or Undo can be addressed to it.
+ */
+export const foreignTask = (m: Pick<AppModel, 'task' | 'activeThreadId'>) =>
+  !!m.task && !!m.activeThreadId && m.task.id !== m.activeThreadId;
 export const targetOf = (task: TrialTask): TaskTarget => ({
   rootPath: task.root,
   taskId: task.id,

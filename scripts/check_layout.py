@@ -74,7 +74,7 @@ STATES = {
     "set_aside": ("Result", "Accept 3 files", assets.PASSED),
     "applied_continue": ("Result", "View written files", "Applied 4 files. Undo is available."),
     "draft_pending": ("Result", "Run", assets.PASSED),
-    "partial": ("Result", "View written files", "Applied 1 files without checking this subset."),
+    "partial": ("Result", "View written files", "Applied 1 file without checking this subset."),
     "steering": ("Running", "Stop and retry", None),
 }
 # Only a check that passed in a fresh copy is green, and an applied change that keeps that mark.

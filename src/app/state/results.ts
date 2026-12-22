@@ -2,6 +2,7 @@ import type { TrialTask, TaskTarget, WriteTarget } from '../../types';
 import {
   baseStep,
   locate,
+  sameTask,
   scopeOf,
   targetOf,
   writeBlock,
@@ -243,7 +244,11 @@ export function updateResult(t: Transition, msg: AppMessage): boolean {
       if (
         msg.owner !== m.activeThreadId ||
         m.runs.length ||
-        (task && task.generation > msg.task.generation)
+        // Generations order the versions of one task in one folder. The
+        // count of any other task says nothing about this answer.
+        (task &&
+          sameTask(task, msg.task) &&
+          task.generation > msg.task.generation)
       )
         break;
       const again = m.recheck === 'dirty';
