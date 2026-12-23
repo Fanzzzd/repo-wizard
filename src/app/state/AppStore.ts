@@ -1259,6 +1259,8 @@ function update(t: Transition, msg: AppMessage): void {
       break;
     case 'Failed': {
       const { scope, version } = msg;
+      // The read a refused deletion asked for will not arrive.
+      if (scope === 'trial') patch({ revealAside: null });
       if (
         msg.backgroundRead &&
         (m.reviewBusy || m.viewing || results.superseded(m, msg.backgroundRead))

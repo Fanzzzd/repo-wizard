@@ -966,6 +966,154 @@ describe('Trial run on the desktop', () => {
       }
     });
 
+  /** One task on main in front and one alone in a managed checkout. */
+  function sideTask() {
+    const rootPath = '/shop',
+      side = localTree('/shop-side', 'feature', true);
+    const home = step(
+      initialModel(),
+      M.LoadedWorkspace({
+        version: 0,
+        rootPath,
+        project,
+        worktrees: [localTree(rootPath), side],
+        tree: { name: 'shop', path: rootPath, isDirectory: true, children: [] },
+      })
+    );
+    const checkout = step(
+      home,
+      M.NewThreadInWorktree({ worktreePath: side.path })
+    );
+    const id = checkout.activeThreadId!;
+    const filed = step(
+      { ...checkout, loading: false },
+      M.SelectThread({ id: home.activeThreadId! }),
+      M.ArchiveThread({ id, archived: true })
+    );
+    return { id, side, start: { ...filed, loading: false } };
+  }
+
+  it('wraps a refusal in the delete dialog between words and says it once', () => {
+    const { id, start } = sideTask();
+    const message =
+      'Changed files would be lost in /shop-side/packages/storefront/src/checkout. Finish the review of this task.';
+    const refusing = transition(
+      step(
+        start,
+        M.DeleteThread({ id }),
+        M.DeleteThread({ id, removeWorktree: true })
+      ),
+      M.TaskDeletionResult({
+        id,
+        outcome: {
+          status: 'refused',
+          kind: 'dirty_worktree',
+          message,
+          can_force: true,
+          reload_task: false,
+        },
+      })
+    );
+    // The dialog carries the sentence, so no toast repeats it beside a later result.
+    expect(refusing.toasts).toEqual([]);
+    const modal = show(refusing.model);
+    const warning = Locator.and(
+      Locator.className('rw-warning'),
+      Locator.attr('role', 'alert')
+    );
+    modal.expect(warning).toHaveCount(1);
+    modal.expect(warning).toHaveText(message);
+    const classes = (node: unknown) =>
+      String((node as Shown).attrs?.class).split(' ');
+    expect(classes(modal.get(warning))).toEqual(['rw-warning']);
+    // The warning style breaks a long path anywhere and leaves words whole.
+    const rule = /\.rw-warning \{([^}]*)\}/.exec(
+      readFileSync('src/styles/changes.css', 'utf8')
+    )![1];
+    expect(rule).toContain('overflow-wrap: anywhere;');
+    expect(rule).not.toContain('word-break');
+    // The path under the title is one token and still breaks anywhere.
+    const where = Locator.and(
+      Locator.tag('small'),
+      Locator.text('feature · /shop-side', { exact: true })
+    );
+    expect(classes(modal.get(where))).toContain('break-all');
+  });
+
+  it('opens a refused task on History with its set-aside step in view', () => {
+    const { id, side, start } = sideTask();
+    const refused = transition(
+      step(
+        start,
+        M.DeleteThread({ id }),
+        M.DeleteThread({ id, removeWorktree: false })
+      ),
+      M.TaskDeletionResult({
+        id,
+        outcome: {
+          status: 'refused',
+          kind: 'unseen_pending',
+          message:
+            'Finish the run or settle the change before deleting this task.',
+          can_force: false,
+          reload_task: true,
+        },
+      })
+    );
+    const sample = sampleModel({ state: 'passed' }).task!;
+    const waiting = { ...sample.steps[0], ask: 'Round the cart total' };
+    const task = {
+      ...sample,
+      id,
+      root: side.path,
+      generation: 8,
+      pointer: null,
+      displaced: waiting.id,
+      steps: [waiting],
+    };
+    const opened = transition(
+      refused.model,
+      M.TaskLoaded({ owner: id, task, review: null, viewing: null, marks: {} })
+    );
+    expect(opened.toasts).toEqual([
+      {
+        title:
+          'Review set-aside step "Round the cart total" in History, then delete again.',
+        type: 'warning',
+      },
+    ]);
+    const scene = show(opened.model);
+    // No dialog is left to answer a second time.
+    for (const name of ['Keep files on disk', 'Remove worktree'])
+      scene.expect(button(name)).toHaveCount(0);
+    const current = Locator.className('rw-current-sheet');
+    for (const heading of ['History', 'Set aside'])
+      scene
+        .expect(Locator.inside(current, Locator.text(heading, { exact: true })))
+        .toHaveCount(1);
+    scene
+      .expect(Locator.inside(current, Locator.className('rw-ask')))
+      .toHaveText('Round the cart total');
+    scene
+      .expect(Locator.inside(current, button('View step ' + waiting.ordinal)))
+      .toHaveCount(1);
+
+    // From here the dialog deletes the task, with either choice.
+    const asking = step(
+      { ...opened.model, loading: false },
+      M.DeleteThread({ id })
+    );
+    const dialog = show(asking);
+    for (const name of ['Keep files on disk', 'Remove worktree'])
+      dialog.expect(button(name)).toHaveCount(1);
+    for (const removeWorktree of [false, true])
+      expect(
+        transition(asking, M.DeleteThread({ id, removeWorktree })).jobs.find(
+          job => job.name === 'DeleteTask'
+        )
+      ).toMatchObject({ args: { generation: 8, removeWorktree } });
+  });
+
   it('keeps removed history on main and explains why it cannot be resumed', () => {
     const rootPath = '/shop';
     const side = localTree('/shop-side', 'feature', true);

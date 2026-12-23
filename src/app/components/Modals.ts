@@ -677,10 +677,9 @@ function threadDialog(
   const sample = isDemoPath(m.rootPath);
   const error =
     m.worktreeError &&
-    h.p
-      .class('rw-warning break-all')
-      .attr('role', 'alert')
-      .children(m.worktreeError);
+    // The warning style wraps anywhere a long path needs it, and never
+    // inside a word that fits on a line.
+    h.p.class('rw-warning').attr('role', 'alert').children(m.worktreeError);
   if (kind === 'worktree') {
     const submit = M.CreateWorktreeThread({
       branchName: m.branchName,

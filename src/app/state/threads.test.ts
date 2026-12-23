@@ -7,7 +7,14 @@ import {
   verdictFixture,
 } from '#lib/demo_workspace';
 import type { TrialReceipt, VerdictId } from '../../types';
-import { M, Project, type AppMessage, type AppModel, type Run } from '../types';
+import {
+  M,
+  Project,
+  type AppMessage,
+  type AppModel,
+  type DeleteTaskOutcome,
+  type Run,
+} from '../types';
 import { paletteItems } from '../components/CommandPalette';
 import { sampleModel } from '../testing';
 import { projectData, transition } from './AppStore';
@@ -2482,9 +2489,8 @@ describe('Deleting a task', () => {
     expect(early.toasts[0]?.title).toBe('Try normal removal first.');
 
     const dirty = await complete(transition(prompt, remove), 'DeleteTask');
-    expect(dirty.toasts).toEqual([
-      { title: 'Local edits would be lost.', type: 'error' },
-    ]);
+    // The open dialog says why. No toast repeats it and outlasts the dialog.
+    expect(dirty.toasts).toEqual([]);
     expect(dirty.jobs).toEqual([]);
     expect(dirty.model).toMatchObject({
       modal: 'deleteThread',
@@ -2654,41 +2660,525 @@ describe('Deleting a task', () => {
       expect(removed.model.worktrees).toEqual([main]);
     });
 
-  it('reloads unseen work on either deletion choice without losing the archived row', async () => {
-    const { invoke } = mockDesktop();
-    const { id, start, task } = arrange('archived', 'restarted', true);
+  /** The engine's word for work this window has not shown. */
+  const unseen = (message = refusal): DeleteTaskOutcome => ({
+    status: 'refused',
+    kind: 'unseen_pending',
+    message,
+    can_force: false,
+    reload_task: true,
+  });
+  /**
+   * The task as the engine returns it once an Undo outside this window set
+   * its waiting step aside: nothing is current, and one step is detached.
+   */
+  const setAside = (id: string, rootPath = linked.path) => {
+    const sample = passed().task!;
+    const waiting = { ...sample.steps[0], ask: 'Round the cart total' };
+    return {
+      ...sample,
+      id,
+      root: rootPath,
+      generation: 8,
+      pointer: null,
+      displaced: waiting.id,
+      steps: [waiting],
+    };
+  };
+  const read = (
+    task: NonNullable<AppModel['task']>,
+    review: AppModel['review'] = null,
+    viewing: string | null = null
+  ) => M.TaskLoaded({ owner: task.id, task, review, viewing, marks: {} });
+  const opens = (jobs: readonly Job[]) =>
+    jobs
+      .filter(job => job.name === 'OpenTask')
+      .map(job => (job as { args?: unknown }).args);
+  /** The generation a deletion names. Undefined when nothing was asked. */
+  const named = (jobs: readonly Job[]) =>
+    (argsOf(jobs, 'DeleteTask') as { generation: number | null } | undefined)
+      ?.generation;
+  /** Keep files on disk, then Remove worktree, each from a fresh dialog. */
+  const bothChoices = (m: AppModel, id: string) =>
+    [false, true].map(removeWorktree =>
+      transition(
+        step({ ...m, loading: false }, M.DeleteThread({ id })),
+        M.DeleteThread({ id, removeWorktree })
+      )
+    );
+  const reviewNotice = {
+    title:
+      'Review set-aside step "Round the cart total" in History, then delete again.',
+    type: 'warning',
+  };
+
+  it('opens an unread archived task on its set-aside step instead of deleting it on a second click', async () => {
     for (const removeWorktree of [false, true]) {
+      const { invoke } = mockDesktop();
+      const { id, homeId, start } = arrange('archived', 'restarted', true);
       const prompt = step(start, M.DeleteThread({ id }));
-      invoke.mockResolvedValueOnce({
-        status: 'refused',
-        kind: 'unseen_pending',
-        message: refusal,
-        can_force: false,
-        reload_task: true,
-      });
-      const refused = await complete(
-        transition(prompt, M.DeleteThread({ id, removeWorktree })),
-        'DeleteTask'
-      );
-      expect(refused.model.threads).toEqual(prompt.threads);
-      expect(refused.model.forceRequired).toBe(false);
-      expect(argsOf(refused.jobs, 'OpenTask')).toEqual({
-        owner: id,
+      const first = transition(prompt, M.DeleteThread({ id, removeWorktree }));
+      expect(named(first.jobs)).toBeNull();
+      invoke.mockResolvedValueOnce(unseen());
+      const refused = await complete(first, 'DeleteTask');
+      // The dialog closes on the refusal, so it cannot be answered twice.
+      expect(refused.toasts).toEqual([{ title: refusal, type: 'error' }]);
+      expect(refused.model).toMatchObject({
+        modal: null,
+        threadTarget: null,
+        worktreeBusy: false,
+        worktreeError: '',
+        forceRequired: false,
+        activeThreadId: id,
         rootPath: linked.path,
       });
-      const refreshed = { ...task, generation: 23 };
-      invoke.mockResolvedValueOnce(refreshed).mockResolvedValueOnce(null);
-      const loaded = await complete(refused, 'OpenTask');
-      expect(taskOf(loaded.model, id)).toMatchObject({
-        archived: true,
-        task: refreshed,
+      expect(ids(refused.model)).toEqual(ids(start));
+      expect(taskOf(refused.model, id)).toMatchObject({ archived: true });
+      expect(refused.model.worktrees).toEqual([main, linked]);
+      expect(opens(refused.jobs)).toEqual([
+        { owner: id, rootPath: linked.path },
+      ]);
+
+      const task = setAside(id);
+      invoke.mockResolvedValueOnce(task).mockResolvedValueOnce(null);
+      const opened = await complete(refused, 'OpenTask');
+      expect(opened.toasts).toEqual([reviewNotice]);
+      expect(opened.model).toMatchObject({
+        activeThreadId: id,
+        panel: 'history',
+        modal: null,
+        task,
+        review: null,
       });
-      const retry = transition(
-        loaded.model,
-        M.DeleteThread({ id, removeWorktree })
+      const shown = { ...opened.model, loading: false };
+
+      // Out of sight again, the step is as unseen as before the refusal.
+      const hidden = [
+        step(shown, M.Panel({ panel: 'compose' })),
+        step(shown, select(homeId)),
+      ];
+      for (const m of hidden)
+        for (const again of bothChoices(m, id)) {
+          expect(names(again.jobs)).toEqual(['DeleteTask']);
+          expect(named(again.jobs)).toBeNull();
+        }
+
+      // With History in front, the same choice deletes the task.
+      const second = bothChoices(shown, id)[Number(removeWorktree)];
+      expect(named(second.jobs)).toBe(task.generation);
+      invoke.mockResolvedValueOnce({
+        status: 'deleted',
+        worktreeRemoved: removeWorktree,
+      });
+      const deleted = await complete(second, 'DeleteTask');
+      expect(deleted.toasts).toEqual([]);
+      expect(ids(deleted.model)).toEqual([homeId]);
+      expect(deleted.model.worktrees).toEqual(
+        removeWorktree ? [main] : [main, linked]
       );
-      expect(argsOf(retry.jobs, 'DeleteTask')).toMatchObject({
-        generation: 23,
+    }
+  });
+
+  it('keeps an ordinary waiting result blocked after the refusal, from History too', async () => {
+    const { invoke } = mockDesktop();
+    const { id, start } = arrange('archived', 'restarted', true);
+    const prompt = step(start, M.DeleteThread({ id }));
+    invoke.mockResolvedValueOnce(unseen());
+    const refused = await complete(
+      transition(prompt, M.DeleteThread({ id, removeWorktree: false })),
+      'DeleteTask'
+    );
+    const sample = passed();
+    const task = { ...sample.task!, id, root: linked.path, generation: 8 };
+    const waiting = transition(refused.model, read(task, sample.review));
+    // Nothing was set aside, so the task opens on its result as usual.
+    expect(waiting.toasts).toEqual([]);
+    expect(waiting.model).toMatchObject({ panel: 'compose', task });
+    expect(waiting.model.review?.receipt.verdict_id).toBe('passed');
+    const open = { ...waiting.model, loading: false };
+    for (const m of [open, step(open, M.Panel({ panel: 'history' }))]) {
+      const asked = transition(m, M.DeleteThread({ id }));
+      expect(asked.jobs).toEqual([]);
+      expect(asked.model.modal).toBeNull();
+      expect(asked.toasts).toEqual([
+        {
+          title:
+            'Finish the run or settle the change before deleting this task.',
+          type: 'warning',
+        },
+      ]);
+    }
+    // Discarded, the result holds nothing back and the task can be named.
+    const discarded = step(
+      open,
+      read({ ...task, generation: 9, pointer: null, steps: [] }),
+      M.Panel({ panel: 'history' })
+    );
+    for (const asked of bothChoices(discarded, id))
+      expect(named(asked.jobs)).toBe(9);
+  });
+
+  for (const flag of ['open', 'archived'] as const)
+    it(`names no generation on the first click for an ${flag} background task whose set-aside step was only read`, () => {
+      const { id, homeId, start } = arrange(flag, 'restarted', true);
+      const task = setAside(id);
+      // The engine answered for the task while another one was in front.
+      const loaded = step(start, read(task));
+      expect(loaded.activeThreadId).toBe(homeId);
+      expect(loaded.panel).toBe('compose');
+      expect(taskOf(loaded, id)).toMatchObject({ task });
+      for (const asked of bothChoices(loaded, id)) {
+        expect(names(asked.jobs)).toEqual(['DeleteTask']);
+        expect(named(asked.jobs)).toBeNull();
+      }
+      // History of the task in front says nothing about this one.
+      for (const asked of bothChoices(
+        step(loaded, M.Panel({ panel: 'history' })),
+        id
+      ))
+        expect(named(asked.jobs)).toBeNull();
+    });
+
+  it('names the generation of the task in front only while its set-aside step is on screen', async () => {
+    const { invoke } = mockDesktop();
+    const { id, homeId, start } = arrange('open', 'restarted', true);
+    const task = setAside(id);
+    const front = step(
+      { ...step(start, select(id)), loading: false },
+      read(task)
+    );
+    // An ordinary read opens the task as usual: the step is not on screen.
+    expect(front).toMatchObject({ activeThreadId: id, panel: 'compose', task });
+    for (const asked of bothChoices(front, id))
+      expect(named(asked.jobs)).toBeNull();
+
+    const onHistory = step(front, M.Panel({ panel: 'history' }));
+    const viewing = step(front, read(task, passed().review, task.displaced));
+    expect(viewing).toMatchObject({
+      panel: 'compose',
+      viewing: task.displaced,
+    });
+    // Another step in view is not the one that was set aside.
+    const earlier = { ...task.steps[0], id: 'earlier' };
+    const elsewhere = step(
+      front,
+      read(
+        { ...task, steps: [earlier, ...task.steps] },
+        passed().review,
+        earlier.id
+      )
+    );
+    expect(elsewhere.viewing).toBe('earlier');
+    for (const asked of bothChoices(elsewhere, id))
+      expect(named(asked.jobs)).toBeNull();
+
+    for (const shown of [onHistory, viewing])
+      for (const removeWorktree of [false, true]) {
+        const asked = bothChoices(shown, id)[Number(removeWorktree)];
+        expect(asked.toasts).toEqual([]);
+        expect(named(asked.jobs)).toBe(task.generation);
+        invoke.mockResolvedValueOnce({
+          status: 'deleted',
+          worktreeRemoved: removeWorktree,
+        });
+        const deleted = await complete(asked, 'DeleteTask');
+        expect(ids(deleted.model)).toEqual([homeId]);
+        expect(deleted.model.worktrees).toEqual(
+          removeWorktree ? [main] : [main, linked]
+        );
+      }
+    // Seen once is not seen now: back on the task, the question is asked again.
+    for (const asked of bothChoices(
+      step(onHistory, M.Panel({ panel: 'compose' })),
+      id
+    ))
+      expect(named(asked.jobs)).toBeNull();
+  });
+
+  it('opens History for a task without its own checkout, where no dialog asks first', async () => {
+    const { invoke } = mockDesktop();
+    const home = desktop(),
+      id = home.activeThreadId!;
+    const task = setAside(id, root);
+    const front = step({ ...home, loading: false }, read(task));
+    const managing = step(front, M.EditThread({ id }));
+    const asked = transition(managing, M.DeleteThread({ id }));
+    expect(named(asked.jobs)).toBeNull();
+    invoke.mockResolvedValueOnce(unseen());
+    const refused = await complete(asked, 'DeleteTask');
+    expect(refused.toasts).toEqual([{ title: refusal, type: 'error' }]);
+    expect(refused.model).toMatchObject({
+      activeThreadId: id,
+      modal: null,
+      threadTarget: null,
+      worktreeBusy: false,
+      worktreeError: '',
+      forceRequired: false,
+    });
+    expect(ids(refused.model)).toEqual([id]);
+    // The task is already in front and is read again all the same, once.
+    expect(names(refused.jobs)).toEqual(['OpenTask']);
+    expect(opens(refused.jobs)).toEqual([{ owner: id, rootPath: root }]);
+
+    invoke.mockResolvedValueOnce(task).mockResolvedValueOnce(null);
+    const opened = await complete(refused, 'OpenTask');
+    expect(opened.toasts).toEqual([reviewNotice]);
+    expect(opened.model).toMatchObject({ panel: 'history', task });
+
+    const again = transition(opened.model, M.DeleteThread({ id }));
+    expect(named(again.jobs)).toBe(task.generation);
+    invoke.mockResolvedValueOnce({ status: 'deleted', worktreeRemoved: false });
+    const deleted = await complete(again, 'DeleteTask');
+    expect(deleted.toasts).toEqual([]);
+    expect(ids(deleted.model)).not.toContain(id);
+  });
+
+  it('says so plainly when the set-aside step has no text to name', () => {
+    const home = desktop(),
+      id = home.activeThreadId!;
+    const task = setAside(id, root);
+    const refused = transition(
+      transition(
+        step({ ...home, loading: false }, read(task)),
+        M.DeleteThread({ id })
+      ).model,
+      M.TaskDeletionResult({ id, outcome: unseen() })
+    );
+    const long = 'Round every price in the cart to two decimals, '.repeat(3);
+    for (const [ask, title] of [
+      ['', 'Review the set-aside step in History, then delete again.'],
+      [
+        long,
+        'Review set-aside step "' +
+          long.slice(0, 59).trimEnd() +
+          '…" in History, then delete again.',
+      ],
+    ]) {
+      const opened = transition(
+        refused.model,
+        read({ ...task, steps: [{ ...task.steps[0], ask }] })
+      );
+      expect(opened.model.panel).toBe('history');
+      expect(opened.toasts).toEqual([{ title, type: 'warning' }]);
+    }
+    // A step the task no longer lists is still announced, without a name.
+    const missing = transition(refused.model, read({ ...task, steps: [] }));
+    expect(missing.model.panel).toBe('history');
+    expect(missing.toasts).toEqual([
+      {
+        title: 'Review the set-aside step in History, then delete again.',
+        type: 'warning',
+      },
+    ]);
+  });
+
+  it('opens History once per refusal and leaves later reads on the task', () => {
+    const home = desktop(),
+      id = home.activeThreadId!;
+    const task = setAside(id, root);
+    const front = step({ ...home, loading: false }, read(task));
+    const refuse = (m: AppModel) =>
+      transition(
+        transition(m, M.DeleteThread({ id })).model,
+        M.TaskDeletionResult({ id, outcome: unseen() })
+      ).model;
+    const refused = refuse(front);
+    expect(refused.revealAside).toBe(id);
+    // A background refresh is not the read that was asked for.
+    const refreshed = step(
+      refused,
+      M.TaskLoaded({
+        owner: id,
+        task,
+        review: null,
+        viewing: null,
+        marks: {},
+        refresh: true,
+      })
+    );
+    expect(refreshed).toMatchObject({ panel: 'compose', revealAside: id });
+    const opened = transition(refreshed, read(task));
+    expect(opened.model).toMatchObject({ panel: 'history', revealAside: null });
+    // The next read of the same task opens on the task again, with no notice.
+    const later = transition(opened.model, read(task));
+    expect(later.model.panel).toBe('compose');
+    expect(later.toasts).toEqual([]);
+
+    // A read that fails, or a task that leaves the front, ends the wait.
+    const failed = step(
+      refuse(front),
+      M.Failed({ scope: 'trial', owner: id, error: 'The engine is busy.' })
+    );
+    expect(failed.revealAside).toBeNull();
+    expect(transition(failed, read(task)).model.panel).toBe('compose');
+    const other = step(refuse(front), M.NewThread());
+    expect(other.activeThreadId).not.toBe(id);
+    expect(other.revealAside).toBeNull();
+  });
+
+  it('closes the dialog on a changed task, opens it and reads it exactly once', async () => {
+    const { invoke } = mockDesktop();
+    const { id, start, task } = arrange('open', 'read', true);
+    const message = 'Task changed. Refresh before continuing.';
+    for (const removeWorktree of [false, true]) {
+      const prompt = step(start, M.DeleteThread({ id }));
+      const asked = transition(prompt, M.DeleteThread({ id, removeWorktree }));
+      // This window read the task, so it names the generation it saw.
+      expect(named(asked.jobs)).toBe(task.generation);
+      invoke.mockResolvedValueOnce({ ...unseen(message), kind: 'error' });
+      const refused = await complete(asked, 'DeleteTask');
+      expect(refused.toasts).toEqual([{ title: message, type: 'error' }]);
+      expect(refused.model).toMatchObject({
+        activeThreadId: id,
+        rootPath: linked.path,
+        modal: null,
+        threadTarget: null,
+        worktreeBusy: false,
+        worktreeError: '',
+        forceRequired: false,
+      });
+      expect(ids(refused.model)).toEqual(ids(start));
+      // One read of the task, and no second one for the copy already held.
+      expect(opens(refused.jobs)).toEqual([
+        { owner: id, rootPath: linked.path },
+      ]);
+      expect(names(refused.jobs)).not.toContain('RecheckTrial');
+
+      const fresh = { ...task, generation: 23 };
+      invoke.mockResolvedValueOnce(fresh).mockResolvedValueOnce(null);
+      const opened = await complete(refused, 'OpenTask');
+      // Nothing was set aside: the task opens as usual and can be deleted.
+      expect(opened.toasts).toEqual([]);
+      expect(opened.model).toMatchObject({ panel: 'compose', task: fresh });
+      for (const again of bothChoices(opened.model, id))
+        expect(named(again.jobs)).toBe(23);
+    }
+  });
+
+  it('closes the dialog and deletes nothing when the task cannot be opened yet', () => {
+    const { id, homeId, start } = arrange('archived', 'restarted', true);
+    const asking = transition(
+      step(start, M.DeleteThread({ id })),
+      M.DeleteThread({ id, removeWorktree: false })
+    );
+    const answer = M.TaskDeletionResult({ id, outcome: unseen() });
+    const closed = {
+      activeThreadId: homeId,
+      rootPath: root,
+      modal: null,
+      threadTarget: null,
+      worktreeBusy: false,
+      worktreeError: '',
+      forceRequired: false,
+    };
+    // A change is settling in the folder in front. It keeps the front.
+    const settling = transition({ ...asking.model, reviewBusy: true }, answer);
+    expect(settling.toasts).toEqual([
+      { title: refusal, type: 'error' },
+      {
+        title: 'Wait for the change in this folder to settle before switching.',
+        type: 'warning',
+      },
+    ]);
+    expect(settling.jobs).toEqual([]);
+    expect(settling.model).toMatchObject(closed);
+    expect(ids(settling.model)).toEqual(ids(start));
+    expect(taskOf(settling.model, id)).toEqual(taskOf(start, id));
+    expect(settling.model.worktrees).toEqual([main, linked]);
+    expect(settling.model.revealAside ?? null).toBeNull();
+
+    // A run is being prepared in front. Nothing is taken from under it.
+    const preparing = transition(
+      { ...asking.model, preparing: 'single' },
+      answer
+    );
+    expect(preparing.toasts).toEqual([{ title: refusal, type: 'error' }]);
+    expect(preparing.jobs).toEqual([]);
+    expect(preparing.model).toMatchObject(closed);
+    expect(taskOf(preparing.model, id)).toEqual(taskOf(start, id));
+
+    // Once the folder is free the same click opens the task.
+    const retry = transition(
+      transition(
+        step({ ...settling.model, reviewBusy: false }, M.DeleteThread({ id })),
+        M.DeleteThread({ id, removeWorktree: false })
+      ).model,
+      answer
+    );
+    expect(retry.model.activeThreadId).toBe(id);
+    expect(opens(retry.jobs)).toEqual([{ owner: id, rootPath: linked.path }]);
+  });
+
+  it('says a refusal once: in the open dialog, or in a toast when no dialog shows it', async () => {
+    const { invoke } = mockDesktop();
+    const { id, start } = arrange('archived', 'restarted', true);
+    const prompt = step(start, M.DeleteThread({ id }));
+    const shared = 'Another task uses this worktree. Keep files on disk.';
+    for (const [kind, message, can_force] of [
+      ['dirty_worktree', 'Local edits would be lost.', true],
+      ['standalone_pending', 'rw run abc is waiting for review.', true],
+      ['error', shared, false],
+      ['worktree_locked', 'The worktree is locked.', false],
+    ] as const) {
+      invoke.mockResolvedValueOnce({
+        status: 'refused',
+        kind,
+        message,
+        can_force,
+        reload_task: false,
+      });
+      const refused = await complete(
+        transition(prompt, M.DeleteThread({ id, removeWorktree: true })),
+        'DeleteTask'
+      );
+      expect(refused.model).toMatchObject({
+        modal: 'deleteThread',
+        threadTarget: id,
+        worktreeError: message,
+        forceRequired: can_force,
+      });
+      expect(refused.toasts).toEqual([]);
+      // Keeping the files then ends with no error left beside the result.
+      invoke.mockResolvedValueOnce({
+        status: 'deleted',
+        worktreeRemoved: false,
+      });
+      const kept = await complete(
+        transition(
+          refused.model,
+          M.DeleteThread({ id, removeWorktree: false })
+        ),
+        'DeleteTask'
+      );
+      expect(kept.toasts).toEqual([]);
+      expect(ids(kept.model)).not.toContain(id);
+    }
+
+    // The task's own dialog has no place for the sentence, so a toast says it.
+    const home = desktop(),
+      homeId = home.activeThreadId!;
+    const busy = 'Another Repo Wizard session is running in this folder.';
+    for (const managing of [step(home, M.EditThread({ id: homeId })), home]) {
+      invoke.mockResolvedValueOnce({
+        status: 'refused',
+        kind: 'busy',
+        message: busy,
+        can_force: false,
+        reload_task: false,
+      });
+      const refused = await complete(
+        transition(
+          { ...managing, loading: false },
+          M.DeleteThread({ id: homeId })
+        ),
+        'DeleteTask'
+      );
+      expect(refused.toasts).toEqual([{ title: busy, type: 'error' }]);
+      expect(refused.jobs).toEqual([]);
+      expect(refused.model).toMatchObject({
+        modal: managing.modal,
+        worktreeBusy: false,
+        activeThreadId: homeId,
       });
     }
   });

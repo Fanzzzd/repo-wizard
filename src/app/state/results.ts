@@ -23,7 +23,7 @@ import {
 import type { Transition } from './AppStore';
 
 import { idle } from './domain';
-import { appliedLocally, engineError } from './trial';
+import { appliedLocally, engineError, inertLine } from './trial';
 
 const str = S.String,
   bool = S.Boolean;
@@ -230,6 +230,17 @@ export const freshReview = (
   answer,
 });
 
+/** Says which step a deletion would take with the task, by what it asked. */
+function asideNotice(task: TrialTask, id: string) {
+  const ask = inertLine(locate(task, id)?.ask ?? '').trim();
+  const name = ask.length > 60 ? ask.slice(0, 59).trimEnd() + '…' : ask;
+  return (
+    'Review ' +
+    (name ? 'set-aside step "' + name + '"' : 'the set-aside step') +
+    ' in History, then delete again.'
+  );
+}
+
 function applySample(t: Transition, target: WriteTarget) {
   const { task, review } = t.model;
   if (!task || !review) return;
@@ -273,7 +284,12 @@ export function updateResult(t: Transition, msg: AppMessage): boolean {
     patch({ reviewBusy: true, reviewError: '', menu: null, recheck: 'idle' });
   switch (msg._tag) {
     case 'TaskLoaded': {
-      if (msg.owner !== m.activeThreadId || superseded(m, msg.task)) break;
+      if (msg.owner !== m.activeThreadId) break;
+      if (superseded(m, msg.task)) {
+        // A read that came too late opens nothing, on History or elsewhere.
+        if (!msg.refresh) patch({ revealAside: null });
+        break;
+      }
       const again = m.recheck === 'dirty';
       if (msg.refresh && (m.viewing || m.reviewBusy)) {
         patch({ recheck: 'idle' });
@@ -295,6 +311,12 @@ export function updateResult(t: Transition, msg: AppMessage): boolean {
           : msg.review;
       const error =
         msg.error ?? (!review ? msg.task.last_attempt?.reason : null) ?? '';
+      // A deletion the engine refused asked for this read. A step set aside
+      // outside this window is listed on History, so the task opens there.
+      const aside =
+        !msg.refresh && !msg.viewing && m.revealAside === msg.owner
+          ? msg.task.displaced
+          : null;
       patch({
         task: msg.task,
         marks: msg.marks,
@@ -313,7 +335,8 @@ export function updateResult(t: Transition, msg: AppMessage): boolean {
               view: 'workspace' as const,
               drawer: null,
               confirmation: null,
-              panel: 'compose' as const,
+              panel: aside ? ('history' as const) : ('compose' as const),
+              revealAside: null,
             }
           : {}),
         ...(!msg.refresh &&
@@ -325,6 +348,7 @@ export function updateResult(t: Transition, msg: AppMessage): boolean {
           : {}),
       });
       if (error) notice(error, 'error');
+      if (aside) notice(asideNotice(msg.task, aside), 'warning');
       if (task && task.folder_line.epoch !== msg.task.folder_line.epoch)
         send(M.RefreshFiles());
       if (again) send(M.RecheckTrial());

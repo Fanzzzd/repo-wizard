@@ -511,6 +511,8 @@ export const AppModel = S.Struct({
   timeoutDraft: S.optionalKey(S.NullOr(S.Struct(timeoutEdit))),
   /** A folder edit arrived while the open result was being rechecked. */
   recheck: S.optionalKey(S.Literals(['idle', 'busy', 'dirty'])),
+  /** The task whose next read opens on History if it holds a set-aside step. */
+  revealAside: S.optionalKey(maybe),
   fileLoading: S.optionalKey(bool),
 });
 export type AppModel = typeof AppModel.Type;

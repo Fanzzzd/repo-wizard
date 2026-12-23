@@ -296,6 +296,8 @@ export interface TrialTask {
   root: string;
   generation: number;
   pointer: string | null;
+  /** The waiting step an Undo outside this window set aside. */
+  displaced?: string | null;
   next_ordinal: number;
   folder_line: {
     epoch: number;

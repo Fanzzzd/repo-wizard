@@ -63,13 +63,31 @@ export const resumeBlock = (m: AppModel, s: ThreadSession) =>
 /**
  * A change that still waits to be written or discarded. Both happen in the
  * task's folder, so once the folder is gone the change holds nothing back.
+ * An earlier step in view is read-only: what waits is the result behind it.
  */
 const unsettledChange = (
   m: AppModel,
   s: ThreadSession,
-  state: Pick<AppModel, 'review'> = s
-) =>
-  !!state.review && !isApplied(state.review.receipt) && folderAvailable(m, s);
+  state: Pick<AppModel, 'review' | 'viewing' | 'storedReview'> = s
+) => {
+  const waiting = state.viewing ? state.storedReview : state.review;
+  return !!waiting && !isApplied(waiting.receipt) && folderAvailable(m, s);
+};
+/**
+ * The generation a deletion may name. Naming one tells the engine that this
+ * window has shown what the task holds, so a task that was never read names
+ * none, and neither does a step set aside by an Undo outside this window
+ * until the task is in front on History or on that step. This is asked again
+ * on every click: having read the task is not having shown it.
+ */
+function knownGeneration(m: AppModel, s: ThreadSession) {
+  if (!s.task || !folderAvailable(m, s)) return null;
+  const { displaced, generation } = s.task;
+  const shown =
+    s.id === m.activeThreadId &&
+    (m.panel === 'history' || m.viewing === displaced);
+  return !displaced || shown ? generation : null;
+}
 export function localTree(
   path: string,
   branch = 'main',
@@ -557,6 +575,7 @@ export function hydrate(m: AppModel, s: ThreadSession) {
     menu: null,
     confirmation: null,
     recheck: 'idle' as const,
+    revealAside: null,
     trustPrompt: null,
     pendingProbe: null,
     contextVersion: m.serial,
@@ -571,7 +590,11 @@ export function hydrate(m: AppModel, s: ThreadSession) {
     openError: '',
   };
 }
-function activate(t: Transition, s: ThreadSession | undefined) {
+/**
+ * Puts a task in front. With `reread` the engine is asked for the task once
+ * more, whether or not this window already holds a copy of it.
+ */
+function activate(t: Transition, s: ThreadSession | undefined, reread = false) {
   if (!s) return;
   const m = t.model;
   if (!folderAvailable(m, s))
@@ -580,11 +603,16 @@ function activate(t: Transition, s: ThreadSession | undefined) {
       : t.notice('This folder is no longer available.', 'warning');
   const changed = m.rootPath !== s.worktreePath && !isDemoPath(m.rootPath);
   const outgoing = activeThread(m);
+  const open = OpenTask.make({ rootPath: s.worktreePath, owner: s.id });
   if (s.unread)
     t.patch({
       threads: m.threads.map(x => (x === s ? { ...x, unread: false } : x)),
     });
-  if (s === outgoing) return t.patch({ drawer: null });
+  if (s === outgoing) {
+    t.patch({ drawer: null });
+    if (reread) t.issue(open);
+    return;
+  }
   if (outgoing) {
     const saved = snapshot(m, outgoing);
     if (saved !== outgoing)
@@ -597,9 +625,9 @@ function activate(t: Transition, s: ThreadSession | undefined) {
   t.patch({ ...hydrate(m, s), activeThreadId: s.id, threadFilter: '' });
   // Only the active folder is watched, so a result that was in the
   // background asks the engine whether its folder moved on.
-  if (!isDemoPath(s.projectRoot) && !s.runs.length && !s.viewing) {
-    if (!s.task)
-      t.issue(OpenTask.make({ rootPath: s.worktreePath, owner: s.id }));
+  if (reread) t.issue(open);
+  else if (!isDemoPath(s.projectRoot) && !s.runs.length && !s.viewing) {
+    if (!s.task) t.issue(open);
     else t.send(M.RecheckTrial());
   }
   if (changed) {
@@ -735,6 +763,27 @@ export function updateThreads(t: Transition, msg: AppMessage) {
       }
       return removeSession(t, s, outcome.worktreeRemoved);
     }
+    if (outcome.reload_task) {
+      // The engine holds something this window has not shown. Nothing is
+      // deleted from a dialog: the task opens on what it holds instead.
+      patch({
+        modal: null,
+        threadTarget: null,
+        worktreeBusy: false,
+        worktreeError: '',
+        forceRequired: false,
+      });
+      notice(outcome.message, 'error');
+      const front = s === active,
+        state = front ? m : s;
+      // A task that is busy hears from the engine through its own call.
+      if (m.loading || m.preparing || state.reviewBusy || state.runs.length)
+        return;
+      if (!front && (!switching(s.worktreePath) || m.reviewBusy)) return;
+      activate(t, s, true);
+      if (t.model.activeThreadId === s.id) patch({ revealAside: s.id });
+      return;
+    }
     patch({
       worktreeBusy: false,
       forceRequired: outcome.can_force,
@@ -743,9 +792,11 @@ export function updateThreads(t: Transition, msg: AppMessage) {
         ? { modal: 'deleteThread' as const, threadTarget: s.id }
         : {}),
     });
-    if (outcome.reload_task)
-      issue(OpenTask.make({ owner: s.id, rootPath: s.worktreePath }));
-    return notice(outcome.message, 'error');
+    // An open dialog already says why. A toast beside it would outlast it.
+    const shown =
+      t.model.modal === 'deleteThread' && t.model.threadTarget === s.id;
+    if (!shown) notice(outcome.message, 'error');
+    return;
   }
   if (msg._tag === 'WorktreeCreated' && m.worktreeBusy) {
     patch({ worktreeBusy: false, worktrees: [...m.worktrees, msg.worktree] });
@@ -959,9 +1010,7 @@ export function updateThreads(t: Transition, msg: AppMessage) {
           rootPath: s.task?.root ?? s.worktreePath,
           repoPath: projectPath(m),
           id: s.id,
-          generation: folderAvailable(m, s)
-            ? (s.task?.generation ?? null)
-            : null,
+          generation: knownGeneration(m, s),
           removeWorktree: !!msg.removeWorktree,
           force: !!msg.force,
         })
