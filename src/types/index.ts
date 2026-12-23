@@ -298,6 +298,8 @@ export interface TaskStep {
 export interface TrialTask {
   id: string;
   root: string;
+  /** Returned once when opening a folder after an interrupted write. */
+  recovery_notice?: string | null;
   generation: number;
   pointer: string | null;
   /** The waiting step an Undo outside this window set aside. */

@@ -530,8 +530,19 @@ impl Folder {
             );
         }
     }
-    fn recover(&self) -> Result<Option<String>> {
-        let mut notice = None;
+    fn recovery_notice(&self) -> Result<Option<String>> {
+        let path = self.folder.join("recovery-notice.json");
+        path.try_exists()?.then(|| read(&path)).transpose()
+    }
+    // Only the client opening this folder consumes the notice, under its lock.
+    pub(super) fn take_recovery_notice(&self) -> Result<Option<String>> {
+        let notice = self.recovery_notice()?;
+        if notice.is_some() {
+            fs::remove_file(self.folder.join("recovery-notice.json"))?;
+        }
+        Ok(notice)
+    }
+    fn recover(&self) -> Result<()> {
         if self.active().try_exists()? {
             let id: String = read(&self.active())?;
             let mut b = Bundle::load(&self.dir, &id)?;
@@ -556,7 +567,12 @@ impl Folder {
                         diff::backup_external_edits(&b.root, &b.ops, &self.folder, &id)?
                     {
                         let path = sanitize_error(&path.to_string_lossy());
-                        notice = Some(backup_notice(&path));
+                        let mut notice = self.recovery_notice()?.unwrap_or_default();
+                        if !notice.is_empty() {
+                            notice.push(' ');
+                        }
+                        notice.push_str(&backup_notice(&path));
+                        save(&self.folder.join("recovery-notice.json"), &notice)?;
                         b.receipt.recovery_backups.push(path);
                         // Keep the location even if the restore itself is interrupted.
                         b.save(&self.dir)?;
@@ -579,7 +595,7 @@ impl Folder {
         } else {
             self.cleanup_copies();
         }
-        Ok(notice)
+        Ok(())
     }
 }
 
@@ -587,10 +603,9 @@ impl Folder {
 pub fn recover_locked(lock: &TrialLock) -> Result<Option<String>> {
     let f = Folder::locked(lock)?;
     if f.active().try_exists()? {
-        f.recover()
-    } else {
-        Ok(None)
+        f.recover()?;
     }
+    f.take_recovery_notice()
 }
 
 /// Recover unfinished journals and deletions without disturbing a live owner.

@@ -26,7 +26,12 @@ import { trialIdle } from './state/acp';
 import { sheetState } from './state/sheet';
 import { verdictIds, verdictSentence } from './state/trial';
 import { paletteChoice, paletteItems } from './components/CommandPalette';
-import { TRUST_NOTICE } from './components/TaskSheet';
+import {
+  RestoreSheet,
+  TrackReview,
+  TRUST_NOTICE,
+} from './components/TaskSheet';
+import { ResizePane } from './components/Splitter';
 import { FocusCurrent, focusCurrent } from './components/ChangeNavigator';
 import { sampleModel, stoppedTask, unchangedAttempt } from './testing';
 import type {
@@ -755,6 +760,160 @@ describe('Trial run on the desktop', () => {
     scene
       .expect(Locator.className('rw-run-hint'))
       .toHaveText('Run again from step 2.');
+  });
+
+  it('replays the earlier requests before sending a draft after a second stop', () => {
+    const draft = 'delta line';
+    const task = { ...gallery('steps3').task!, root: '/repo' };
+    const [alpha, beta, source] = task.steps;
+    alpha.ask = 'alpha';
+    beta.ask = 'beta';
+    source.ask = 'gamma';
+    const follow = running({
+      ...armed(),
+      activeThreadId: task.id,
+      task,
+      instructions: draft,
+    });
+    const stop = (model: AppModel, failed: typeof task) => {
+      const id = model.runs[0].id;
+      return step(
+        model,
+        M.CancelAcpRun({ id }),
+        M.TrialDone({
+          id,
+          task: failed,
+          receipt: receipt('run_stopped', { run_id: id }),
+          frame: idle,
+          files: [],
+          error: null,
+        })
+      );
+    };
+    const attempt = {
+      run_id: follow.run.id,
+      verdict_id: 'run_stopped' as const,
+      reason: 'Cancelled.',
+      ask: draft,
+      parent: source.id,
+    };
+    const stopped = stop(follow.model, { ...task, last_attempt: attempt });
+    const stale = step(
+      stopped,
+      M.TaskLoaded({
+        owner: task.id,
+        task: stopped.task!,
+        review: withVerdict('stale').review,
+        viewing: null,
+        marks: {},
+        refresh: true,
+      })
+    );
+    const replay = step(stale, M.RunAgain());
+    expect(replay.instructions).toBe(draft);
+    expect(replay.runs[0]).toMatchObject({
+      operation: 'replay',
+      source: source.id,
+    });
+    const failed = {
+      ...source,
+      id: '5',
+      ordinal: 5,
+      epoch: 1,
+      parent: null,
+      replay_of: source.id,
+      replayed: ['1. alpha', '2. beta'],
+      run_id: replay.runs[0].id,
+      state: 'failed' as const,
+    };
+    const pending = stop(replay, {
+      ...task,
+      pointer: null,
+      folder_line: { ...task.folder_line, epoch: 1 },
+      steps: [...task.steps, failed],
+      last_attempt: {
+        ...attempt,
+        parent: null,
+        ask: source.ask,
+        run_id: failed.run_id,
+        replay_of: source.id,
+      },
+    });
+    const goal = Locator.attr('id', 'instructions');
+    const requests = (model: AppModel) => {
+      const block = show(model).get(Locator.className('rw-requests')) as Shown;
+      return block.children?.filter(n => n.tag === 'p').map(textOf);
+    };
+    expect(requests(pending)).toEqual(['1. alpha', '2. beta', 'gamma']);
+    const dock = () =>
+      show(pending)
+        .expectMount(ResizePane({ part: 'threads' }))
+        .expectMount(RestoreSheet({}))
+        .expectMount(TrackReview({}))
+        .expectMount(FocusCurrent({ writeId: '', trusting: false }));
+    const scene = dock();
+    scene.expect(goal).toHaveValue(draft);
+    scene.expect(primary).toHaveText('Run again');
+    scene
+      .expect(Locator.className('rw-run-hint'))
+      .toHaveText('Replay step 3 first. Your draft stays here.');
+    scene
+      .keydown(goal, 'Enter')
+      .expectIgnored()
+      .expect(primary)
+      .toHaveText('Run again');
+    for (const started of [
+      scene.click(primary),
+      dock().keydown(goal, 'Enter', { meta: true }),
+    ]) {
+      started.expect(Locator.className('rw-activity-ask')).toHaveText('gamma');
+      started.expect(goal).toHaveValue(draft);
+    }
+    const cleared = dock().type(goal, '');
+    cleared.expect(primary).toHaveText('Run again');
+    cleared.click(primary).expect(goal).toHaveValue('');
+
+    const again = step(pending, M.RunAcpSingle());
+    expect(again.runs[0]).toMatchObject({
+      operation: 'replay',
+      source: source.id,
+      prompt: 'gamma',
+    });
+    expect(again.instructions).toBe(draft);
+    const published = {
+      ...failed,
+      id: '6',
+      ordinal: 6,
+      state: 'published' as const,
+      run_id: again.runs[0].id,
+    };
+    const done = step(
+      again,
+      M.TrialDone({
+        id: published.run_id,
+        task: {
+          ...pending.task!,
+          pointer: published.id,
+          steps: [...pending.task!.steps, published],
+          last_attempt: null,
+        },
+        receipt: receipt('passed', { run_id: published.run_id }),
+        frame: idle,
+        files: files('passed'),
+        error: null,
+      })
+    );
+    expect(requests(done)).toEqual(requests(pending));
+    show(done)
+      .expect(goal)
+      .toHaveValue(draft)
+      .expect(primary)
+      .toHaveText('Run');
+    expect(step(done, M.RunAcpSingle()).runs[0]).toMatchObject({
+      operation: 'run',
+      source: null,
+      prompt: draft,
+    });
   });
 
   it('hides Retry differently while viewing an earlier step', () => {

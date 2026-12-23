@@ -579,7 +579,7 @@ pub async fn open_or_create_task(
     root_path: PathBuf,
     task_id: Option<String>,
     force_new: bool,
-) -> Result<task::Task> {
+) -> Result<task::OpenedTask> {
     Ok(task::open_or_create_task(
         &root_path,
         task_id.as_deref(),

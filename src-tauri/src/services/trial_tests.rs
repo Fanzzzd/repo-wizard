@@ -553,6 +553,96 @@ async fn recovery_ignores_gaps_between_unlink_and_replacement() -> Result<()> {
     Ok(())
 }
 
+async fn sweep_partial_apply(root: &Path, external_edit: bool) -> Result<Folder> {
+    let edit = "for name in ['a', 'b', 'old']: P(name).write_text('new')";
+    let r = run(req(root, edit, "true")).await?;
+    let lock = TrialLock::acquire(root, "test")?;
+    let f = Folder::open(&lock)?;
+    let mut b = Bundle::load(&f.dir, &r.run_id)?;
+    b.phase = Phase::Applying;
+    f.begin(&b)?;
+    fs::write(
+        root.join("a"),
+        if external_edit { "outside" } else { "new" },
+    )?;
+    fs::remove_file(root.join("b"))?;
+    drop(lock);
+    recover_interrupted()?;
+    assert!(!f.active().exists());
+    for name in ["a", "b", "old"] {
+        assert_eq!(fs::read_to_string(root.join(name))?, "original");
+    }
+    Ok(f)
+}
+
+#[tokio::test]
+async fn startup_preserves_the_backup_notice_for_the_next_folder_command() -> Result<()> {
+    if isolated()? {
+        return Ok(());
+    }
+    let repo = fixture(false)?;
+    let f = sweep_partial_apply(&repo.path().canonicalize()?, true).await?;
+    recover_interrupted()?;
+    let lock = TrialLock::acquire(&f.root, "test")?;
+    let receipt = reclaim_locked(&lock)?.unwrap();
+    let backups = f.folder.join("recovery-backups").join(receipt.run_id);
+    let path = fs::read_dir(backups)?.next().unwrap()?.path();
+    assert_eq!(fs::read_to_string(path.join("a"))?, "outside");
+    let saved = sanitize_error(&path.to_string_lossy());
+    assert_eq!(receipt.recovery_backups, [saved.clone()]);
+    assert_eq!(
+        recover_locked(&lock)?,
+        Some(format!("Saved external edits in {saved}."))
+    );
+    assert_eq!(recover_locked(&lock)?, None);
+    assert!(!f.folder.join("recovery-notice.json").exists());
+    Ok(())
+}
+
+#[tokio::test]
+async fn startup_reports_the_backup_on_the_first_empty_desktop_task() -> Result<()> {
+    use crate::services::trial_task::open_or_create_task;
+    if isolated()? {
+        return Ok(());
+    }
+    let repo = fixture(false)?;
+    let f = sweep_partial_apply(&repo.path().canonicalize()?, true).await?;
+    assert!(!f.folder.join("active_task.json").exists());
+    let opened = open_or_create_task(&f.root, None, false)?;
+    assert!(opened.task.steps.is_empty());
+    let payload = serde_json::to_value(&opened)?;
+    assert_eq!(payload["id"], opened.task.id);
+    assert!(payload["recovery_notice"]
+        .as_str()
+        .unwrap()
+        .starts_with("Saved external edits in "));
+    assert_eq!(
+        open_or_create_task(&f.root, None, false)?.recovery_notice,
+        None
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn startup_without_external_edits_leaves_no_backup_or_notice() -> Result<()> {
+    use crate::services::trial_task::open_or_create_task;
+    if isolated()? {
+        return Ok(());
+    }
+    let repo = fixture(false)?;
+    let f = sweep_partial_apply(&repo.path().canonicalize()?, false).await?;
+    assert!(!f.folder.join("recovery-backups").exists());
+    assert!(!f.folder.join("recovery-notice.json").exists());
+    let lock = TrialLock::acquire(&f.root, "test")?;
+    assert_eq!(recover_locked(&lock)?, None);
+    drop(lock);
+    assert_eq!(
+        open_or_create_task(&f.root, None, false)?.recovery_notice,
+        None
+    );
+    Ok(())
+}
+
 #[tokio::test]
 async fn recovery_preserves_external_edits_during_apply_and_undo() -> Result<()> {
     if isolated()? {

@@ -70,6 +70,7 @@ import {
 } from '../state/trial';
 import {
   chain,
+  pendingReplay,
   repeatStep,
   requestedInstructions,
   locate,
@@ -1138,7 +1139,7 @@ const taskAttempt = (m: AppModel) =>
 // The input stays mounted. Keep the review opener and the sheet scroll position
 // with this window's dock while Monaco occupies the center pane, and tell the
 // notifications where the dock begins.
-const TrackReview = Mount.make('TrackReview', {}, (dock: HTMLElement) =>
+export const TrackReview = Mount.make('TrackReview', {}, (dock: HTMLElement) =>
   Effect.gen(function* () {
     const center = dock.parentElement!;
     yield* publishDockTop(dock);
@@ -1163,7 +1164,7 @@ const TrackReview = Mount.make('TrackReview', {}, (dock: HTMLElement) =>
     return yield* Effect.never;
   })
 );
-const RestoreSheet = Mount.make('RestoreSheet', {}, (el: HTMLElement) =>
+export const RestoreSheet = Mount.make('RestoreSheet', {}, (el: HTMLElement) =>
   Effect.sync(() => {
     const center = el.closest('.rw-center');
     const dock = center?.querySelector<HTMLElement>('.rw-prompt-dock');
@@ -1197,6 +1198,12 @@ export function TaskSheet(h: H, m: AppModel) {
       : state === 'Trust'
         ? trust(h, m)
         : [
+            !run &&
+              m.task?.recovery_notice &&
+              h.p
+                .class('rw-warning')
+                .attr('role', 'alert')
+                .children(inertLine(m.task.recovery_notice)),
             !s && !!live && h.h2.id('outcome-title').children(live),
             !!m.reviewError &&
               !live.endsWith(inertLine(m.reviewError)) &&
@@ -1284,8 +1291,14 @@ export function PromptDock(h: H, m: AppModel) {
     blocked = writeBlock(m);
   const editable =
     !m.viewing && !m.preparing && !m.reviewBusy && !m.trustPrompt;
-  const submit = m.taskMode === 'clipboard' ? M.CopyPrompt() : M.RunAcpSingle();
-  const send = editable && m.instructions.trim() ? submit : undefined;
+  const replay = !m.runs.length && pendingReplay(task);
+  const submit = replay
+    ? M.RunAgain()
+    : m.taskMode === 'clipboard'
+      ? M.CopyPrompt()
+      : M.RunAcpSingle();
+  const send =
+    editable && (replay || m.instructions.trim()) ? submit : undefined;
   const locked = !!blocked,
     acceptLabel = r?.green
       ? 'Accept ' + plural(r.operations.length, 'file')
@@ -1452,6 +1465,9 @@ export function PromptDock(h: H, m: AppModel) {
       'Open that task',
       M.SelectThread({ id: holdingThread(m)!.id })
     );
+  } else if (replay) {
+    status = 'Replay step ' + replay.ordinal + ' first. Your draft stays here.';
+    action = primary(h, 'Run again', submit);
   } else if (pending && !draft) {
     status = 'Accept writes to ' + folder + '.';
     action = r?.green

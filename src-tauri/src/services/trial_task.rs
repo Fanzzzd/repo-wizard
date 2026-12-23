@@ -703,43 +703,59 @@ fn import_last(f: &Folder, t: &mut Task) -> Result<()> {
     t.steps.push(s);
     Ok(())
 }
-pub fn open_or_create_task(root: &Path, id: Option<&str>, force_new: bool) -> Result<Task> {
-    open_locked(&TrialLock::acquire(root, "Desktop")?, id, force_new)
+
+#[derive(Serialize, Deserialize)]
+pub struct OpenedTask {
+    #[serde(flatten)]
+    pub task: Task,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recovery_notice: Option<String>,
+}
+pub fn open_or_create_task(root: &Path, id: Option<&str>, force_new: bool) -> Result<OpenedTask> {
+    let lock = TrialLock::acquire(root, "Desktop")?;
+    let f = Folder::open(&lock)?;
+    let task = open_in_folder(&f, id, force_new)?;
+    Ok(OpenedTask {
+        task,
+        recovery_notice: f.take_recovery_notice()?,
+    })
 }
 pub fn open_locked(lock: &TrialLock, id: Option<&str>, force_new: bool) -> Result<Task> {
     // Folder::open recovers the same journal as reclaim_locked, without
     // refreshing (and potentially overwriting) a historical receipt.
-    let f = Folder::open(lock)?;
+    open_in_folder(&Folder::open(lock)?, id, force_new)
+}
+fn open_in_folder(f: &Folder, id: Option<&str>, force_new: bool) -> Result<Task> {
     private_dir(&f.folder.join("tasks"))?;
-    sweep_closed_tasks(&f);
+    sweep_closed_tasks(f);
     let active = f.folder.join("active_task.json");
     let previous = if active.try_exists()? {
         let id = read::<String>(&active)?;
-        (path(&f, &id)?.try_exists()? && !load_record(&f, &id)?.closed).then_some(id)
+        (path(f, &id)?.try_exists()? && !load_record(f, &id)?.closed).then_some(id)
     } else {
         None
     };
     let requested = id.or_else(|| previous.as_deref().filter(|_| !force_new));
     let key = requested.map(str::to_owned).unwrap_or_else(uuid);
     if let Some(prev) = previous.as_deref().filter(|prev| *prev != key) {
-        let mut last = load(&f, prev)?;
-        reconcile(&f, &mut last)?;
+        let mut last = load(f, prev)?;
+        reconcile(f, &mut last)?;
     }
-    let mut t = if path(&f, &key)?.try_exists()? {
+    let mut t = if path(f, &key)?.try_exists()? {
         ensure!(!force_new, "Task already exists.");
-        load(&f, &key)?
+        load(f, &key)?
     } else {
-        let mut new = Task::new(&f, key)?;
-        if !force_new && previous.is_none() && task_records(&f)?.iter().all(|t| t.closed) {
-            import_last(&f, &mut new)?;
+        let mut new = Task::new(f, key)?;
+        if !force_new && previous.is_none() && task_records(f)?.iter().all(|t| t.closed) {
+            import_last(f, &mut new)?;
         }
-        new.commit(&f)?;
+        new.commit(f)?;
         if let Some(step) = new.current() {
             save(&f.folder.join("last.json"), &step.run_id)?;
         }
         new
     };
-    reconcile(&f, &mut t)?;
+    reconcile(f, &mut t)?;
     save(&active, &t.id)?;
     Ok(t)
 }

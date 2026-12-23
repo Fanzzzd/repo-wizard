@@ -27,6 +27,7 @@ import { collectChanges, type Job } from './commands';
 import { canRunTask, initialModel, project, runReadiness } from './domain';
 
 import { sheetState } from './sheet';
+import { OpenTask } from './results';
 import { localTree } from './threads';
 import { verdictIds } from './trial';
 
@@ -124,6 +125,37 @@ afterEach(() => {
 });
 
 describe('Cold start: the run button connects instead of sitting disabled', () => {
+  it('shows a recovered backup on the first empty sheet and warns once', async () => {
+    const notice =
+      'Saved external edits in /state/recovery-backups/trial/copy.';
+    const task = {
+      ...sample().task!,
+      root: '/repo',
+      recovery_notice: notice,
+    };
+    vi.stubGlobal('window', { crypto: globalThis.crypto });
+    mockIPC(command => {
+      if (command === 'open_or_create_task') return task;
+      if (command === 'task_result') return null;
+      throw Error(command);
+    });
+    const loaded = await settle(
+      OpenTask.make({ owner: task.id, rootPath: task.root })
+    );
+    if (loaded?._tag !== 'TaskLoaded') throw Error('Expected an open task');
+    const opened = transition(
+      { ...desktop(), activeThreadId: task.id },
+      loaded
+    );
+    expect(opened.toasts).toEqual([{ type: 'warning', title: notice }]);
+    const scene = HtmlScene.start(Observatory, {}).given(opened.model);
+    scene.expect(Locator.className('rw-draft-body')).toExist();
+    scene.expect(Locator.className('rw-warning')).toHaveText(notice);
+    expect(
+      transition(opened.model, { ...loaded, refresh: true }).toasts
+    ).toEqual([]);
+  });
+
   it('waits for recorded folder trust before Connect, provider selection or a direct probe', () => {
     for (const action of [
       M.ConnectAgents(),
@@ -777,13 +809,20 @@ describe('Live run', () => {
               { sourceStepId: source, taskId: task.id },
             ],
       ]);
-      expect(
-        step({ ...model, instructions: 'new plan' }, M.RunAgain()).runs[0]
-      ).toMatchObject({
-        operation: 'run',
-        source: null,
-        prompt: 'new plan',
-      });
+      const drafted = step(
+        { ...model, instructions: 'new plan' },
+        M.RunAgain()
+      );
+      if (operation === 'replay') {
+        expect(drafted.runs[0]).toMatchObject({ operation, source, prompt });
+        expect(drafted.instructions).toBe('new plan');
+      } else {
+        expect(drafted.runs[0]).toMatchObject({
+          operation: 'run',
+          source: null,
+          prompt: 'new plan',
+        });
+      }
     }
   );
 

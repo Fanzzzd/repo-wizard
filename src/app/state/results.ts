@@ -286,6 +286,8 @@ export function updateResult(t: Transition, msg: AppMessage): boolean {
   switch (msg._tag) {
     case 'TaskLoaded': {
       if (msg.owner !== m.activeThreadId) break;
+      if (!msg.refresh && !msg.viewing && msg.task.recovery_notice)
+        warn(msg.task.recovery_notice);
       if (superseded(m, msg.task)) {
         // A read that came too late opens nothing, on History or elsewhere.
         if (!msg.refresh) patch({ revealAside: null });

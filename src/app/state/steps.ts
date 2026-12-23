@@ -40,6 +40,18 @@ export function stoppedFollowUp(task: TrialTask) {
     return attempt.ask;
 }
 
+function replaySource(task: TrialTask) {
+  return locate(
+    task,
+    task.last_attempt?.replay_of ?? failedStep(task)?.replay_of
+  );
+}
+
+export function pendingReplay(task?: TrialTask | null) {
+  if (!task?.pointer && task?.last_attempt?.verdict_id === 'run_stopped')
+    return replaySource(task);
+}
+
 export function repeatStep(task: TrialTask, receipt?: TrialReceipt) {
   const attempt = task.last_attempt;
   const current = locate(task, task.pointer);
@@ -53,10 +65,9 @@ export function repeatStep(task: TrialTask, receipt?: TrialReceipt) {
   if (!attempt) return;
   const checked = checkedStep(task);
   if (checked) return { operation: 'check', source: checked.id };
-  const failed = failedStep(task);
-  const replay = locate(task, attempt.replay_of ?? failed?.replay_of);
+  const replay = replaySource(task);
   if (replay) return { operation: 'replay', source: replay.id };
-  const retry = locate(task, attempt.retry_of ?? failed?.retry_of);
+  const retry = locate(task, attempt.retry_of ?? failedStep(task)?.retry_of);
   if (retry) return { operation: 'retry', source: retry.id };
 }
 

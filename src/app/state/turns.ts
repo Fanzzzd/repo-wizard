@@ -19,7 +19,7 @@ import * as results from './results';
 import { nextRound, siblingWorktreeContention } from './threads';
 import type { Transition } from './AppStore';
 import { toneOf, trialId, fileStat, fileKind } from './trial';
-import { locate, repeatStep, stoppedFollowUp } from './steps';
+import { locate, pendingReplay, repeatStep, stoppedFollowUp } from './steps';
 import { holderMessage } from './sheet';
 
 const DEFAULT_MAX_TRIES = 2;
@@ -91,7 +91,7 @@ function start(
     runs: [run],
     menu: null,
     recheck: 'idle',
-    instructions: '',
+    instructions: source ? m.instructions : '',
     activeStep: null,
     preparing: null,
     trustPrompt: null,
@@ -270,7 +270,7 @@ export function updateTurn(t: Transition, msg: AppMessage) {
           'Only recorded edits replay here. Real agents run in the desktop app.'
         );
       const task = m.task;
-      if (task && !m.instructions.length) {
+      if (task && (!m.instructions.length || pendingReplay(task))) {
         const repeat = repeatStep(task, m.review?.receipt);
         if (repeat) return send(M.RunStep(repeat));
         if (task.last_attempt?.ask && task.pointer)
@@ -287,9 +287,11 @@ export function updateTurn(t: Transition, msg: AppMessage) {
       break;
     }
     case 'RunStep': {
+      const resumingReplay =
+        msg.operation === 'replay' && pendingReplay(m.task)?.id === msg.source;
       if (
         busy ||
-        m.instructions.length ||
+        (m.instructions.length && !resumingReplay) ||
         !msg.source ||
         !m.task ||
         !locate(m.task, msg.source)
@@ -348,6 +350,7 @@ export function updateTurn(t: Transition, msg: AppMessage) {
       const live = msg._tag === 'RunAcpSingle';
       patch({ menu: null });
       if (live && m.viewing) return fail('Return to the current step first.');
+      if (live && !busy && pendingReplay(m.task)) return send(M.RunAgain());
       if (
         live &&
         runs.length &&
