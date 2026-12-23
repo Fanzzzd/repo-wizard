@@ -20,6 +20,7 @@ import re
 import selectors
 import shutil
 import subprocess
+import sys
 import tempfile
 import time
 import urllib.request
@@ -32,7 +33,19 @@ from PIL import Image, ImageChops, ImageStat
 ROOT = Path(__file__).resolve().parents[1]
 ASSETS = ROOT / "docs/assets"
 QA = Path(os.environ.get("RW_CAPTURE_DIR") or "/tmp/rw-v2-qa")
-CHROME = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+def find_chrome():
+    if configured := os.environ.get("CHROME"):
+        return configured
+    mac = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+    if os.path.isfile(mac):
+        return mac
+    for candidate in ("google-chrome", "google-chrome-stable", "chromium", "chromium-browser"):
+        if found := shutil.which(candidate):
+            return found
+    return mac
+
+
+CHROME = find_chrome()
 RW = ROOT / "src-tauri/target/release/rw"
 # The recording the desktop sample reads. The binary must reproduce it.
 STEPS = json.loads((ROOT / "samples/shop-app/demo_task.json").read_text())["steps"]
@@ -345,18 +358,21 @@ def browser(work):
             env=plain_env(),
             stdout=subprocess.PIPE,
         )
+        chrome_args = [
+            CHROME,
+            "--headless=new",
+            "--force-color-profile=srgb",
+            "--no-first-run",
+            "--disable-background-networking",
+            "--disable-component-update",
+            "--remote-debugging-port=0",
+            f"--user-data-dir={work / 'profile'}",
+        ]
+        if sys.platform.startswith("linux"):
+            chrome_args.extend(["--no-sandbox", "--disable-dev-shm-usage"])
+        chrome_args.append("about:blank")
         start(
-            [
-                CHROME,
-                "--headless=new",
-                "--force-color-profile=srgb",
-                "--no-first-run",
-                "--disable-background-networking",
-                "--disable-component-update",
-                "--remote-debugging-port=0",
-                f"--user-data-dir={work / 'profile'}",
-                "about:blank",
-            ],
+            chrome_args,
             stderr=subprocess.DEVNULL,
         )
         url = preview_url(server)
