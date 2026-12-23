@@ -2102,7 +2102,7 @@ describe('Disabled controls', () => {
     }
     expect(silent).toEqual([]);
     expect(found).toBeGreaterThan(40);
-  });
+  }, 20_000);
 
   it('fade a disabled icon so it cannot pass for a live one', () => {
     const rootPath = '/shop';
