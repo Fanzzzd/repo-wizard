@@ -4,6 +4,14 @@ import { canAccept, isApplied } from './trial';
 export const draftBlock = 'Send or clear your draft first.';
 export const locate = (task: TrialTask, id: string | null | undefined) =>
   task.steps.find(s => s.id === id && s.state === 'published');
+export function failedStep(task: TrialTask) {
+  const run = task.last_attempt?.run_id;
+  return run
+    ? task.steps.find(
+        s => s.state === 'failed' && (s.run_id ?? s.bundle_id) === run
+      )
+    : undefined;
+}
 export const currentWrite = (task: TrialTask) =>
   task.writes.find(w => w.id === task.folder_line.write_id);
 export const shownStep = (m: AppModel) =>

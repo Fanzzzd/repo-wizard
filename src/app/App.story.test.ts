@@ -27,7 +27,7 @@ import { sheetState } from './state/sheet';
 import { verdictIds, verdictSentence } from './state/trial';
 import { paletteChoice, paletteItems } from './components/CommandPalette';
 import { TRUST_NOTICE } from './components/TaskSheet';
-import { sampleModel } from './testing';
+import { sampleModel, stoppedTask } from './testing';
 import type {
   AcpDiscoveredAgent,
   AcpProbeResult,
@@ -674,6 +674,28 @@ describe('Trial run on the desktop', () => {
     scene.expect(Locator.attr('id', 'instructions')).toHaveValue(run.prompt);
     scene.expect(primary).toHaveText('Run');
   });
+  it.each([
+    ['retry', ['alpha line', 'perm beta line']],
+    ['replay', ['1. alpha line', '2. perm beta line', 'final line']],
+    ['follow-up', ['alpha line', 'perm beta line', 'final line']],
+    ['missing', ['alpha line', 'perm beta line', 'final line']],
+  ] as const)(
+    'shows the submitted requests after a stopped %s attempt',
+    (kind, expected) => {
+      const task = stoppedTask(kind);
+      const scene = show({
+        ...withVerdict('run_stopped', { run_id: 'stopped-run' }),
+        activeThreadId: task.id,
+        task,
+      });
+      scene.expect(primary).toHaveText('Run again');
+      const requested = scene.get(Locator.className('rw-requests')) as Shown;
+      expect(
+        requested.children?.filter(n => n.tag === 'p').map(textOf)
+      ).toEqual(expected);
+    }
+  );
+
   it('keeps accepted history above the folder and out of replayed requests', () => {
     const sample = gallery('steps3');
     const task = sample.task!;

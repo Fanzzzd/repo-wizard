@@ -136,6 +136,35 @@ impl CheckSummary {
     }
 }
 
+fn go_duration(token: &str) -> bool {
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    ["ns", "us", "µs", "ms", "s", "m", "h"].iter().any(|unit| {
+        token.strip_suffix(unit).is_some_and(|n| {
+            n.split_once('.')
+                .map_or_else(|| digits(n), |(whole, part)| digits(whole) && digits(part))
+        })
+    })
+}
+
+fn go_package_ran(line: &str) -> Option<bool> {
+    // Keep the parentheses on (cached). TAP also starts a test line with "ok".
+    let tokens = line.split_whitespace().collect::<Vec<_>>();
+    let tail = match tokens.as_slice() {
+        ["?", _, "[no", "test", "files]"] | ["ok" | "?", _, "[no", "tests", "to", "run]"] => {
+            return Some(false)
+        }
+        ["ok", _, time, rest @ ..] if *time == "(cached)" || go_duration(time) => rest,
+        _ => return None,
+    };
+    let no_tests = tail.strip_suffix(&["[no", "tests", "to", "run]"]);
+    match no_tests.unwrap_or(tail) {
+        [] | ["coverage:", _, "of", "statements", ..] | ["coverage:", "[no", "statements]"] => {
+            Some(no_tests.is_none())
+        }
+        _ => None,
+    }
+}
+
 pub fn parse_summary(output: &str) -> CheckSummary {
     let clean = sanitize_plain(output);
     let mut result = CheckSummary::default();
@@ -181,14 +210,8 @@ pub fn parse_summary(output: &str) -> CheckSummary {
             }
         } else if line.contains("NO TESTS RAN") {
             result = count(0, "unittest")
-        } else if line.starts_with("ok ")
-            || line.starts_with("ok\t")
-            || line.contains("[no test files]")
-        {
-            let ran = !line.contains("[no tests to run]")
-                && !line.contains("[no test files]")
-                && words.len() >= 3;
-            if ran || line.contains("[no test") {
+        } else if matches!(words.first(), Some(&"ok" | &"?")) {
+            if let Some(ran) = go_package_ran(line) {
                 go = Some(go.unwrap_or(false) || ran)
             }
         } else if matches!(words.as_slice(), ["#" | "ℹ", "tests" | "pass", ..]) {
@@ -552,6 +575,67 @@ mod tests {
                     VerdictId::NonTestCheck
                 );
             }
+        }
+    }
+    #[test]
+    fn tap_and_build_messages_are_not_go_package_results() {
+        for (output, tests, verdict) in [
+            (
+                "ok 1 - x # SKIP\n# tests 1\n# pass 0",
+                0,
+                VerdictId::NoTestsRan,
+            ),
+            (
+                "ok 1 - a\nok 2 - b\n# tests 2\n# pass 2",
+                2,
+                VerdictId::Passed,
+            ),
+        ] {
+            let summary = parse_summary(output);
+            assert_eq!(summary, CheckSummary::count(tests, "node"));
+            assert_eq!(classify(false, Tests, Some(0), &summary, false).0, verdict);
+        }
+        for output in [
+            "ok built the bundle",
+            "ok 1 - works",
+            "ok pkg 1.s",
+            "ok pkg 1s later",
+        ] {
+            let summary = parse_summary(output);
+            assert_eq!(summary, CheckSummary::default(), "{output}");
+            assert_eq!(
+                classify(false, Tests, Some(0), &summary, false).0,
+                VerdictId::NonTestCheck
+            );
+        }
+    }
+    #[test]
+    fn go_packages_report_executed_or_empty_suites() {
+        for output in [
+            "ok  example.com/pkg 0.123s",
+            "ok\texample.com/pkg\t(cached)",
+            "ok  example.com/pkg 0.01s coverage: 50.0% of statements",
+            "? other [no test files]\nok pkg 12ms",
+        ] {
+            let summary = parse_summary(output);
+            assert_eq!(summary.parser, Some("go"), "{output}");
+            assert!(summary.tests_run.is_none() && !summary.zero_tests);
+            assert_eq!(
+                classify(false, Tests, Some(0), &summary, false).0,
+                VerdictId::Passed
+            );
+        }
+        for output in [
+            "?   example.com/pkg [no test files]",
+            "?\texample.com/pkg\t[no tests to run]",
+            "ok  example.com/pkg [no tests to run]",
+            "ok\texample.com/pkg\t1.2s\t[no tests to run]",
+        ] {
+            assert_eq!(
+                parse_summary(output),
+                CheckSummary::count(0, "go"),
+                "{output}"
+            );
         }
     }
     #[test]

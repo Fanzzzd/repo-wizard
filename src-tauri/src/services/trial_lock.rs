@@ -142,11 +142,14 @@ impl TrialLock {
                 file.take(2048).read_to_string(&mut buf)?;
                 let holder: Holder = serde_json::from_str(&buf)
                     .context("Another Repo Wizard session is starting in this folder.")?;
-                anyhow::bail!(
-                    "Another Repo Wizard session ({}, pid {}) is running in this folder.",
-                    holder.surface,
-                    holder.pid
-                );
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::WouldBlock,
+                    format!(
+                        "Another Repo Wizard session ({}, pid {}) is running in this folder.",
+                        holder.surface, holder.pid
+                    ),
+                )
+                .into());
             }
             Err(fs::TryLockError::Error(e)) => return Err(e.into()),
         }

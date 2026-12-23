@@ -282,9 +282,7 @@ fn copy_tree(src: &Path, dest: &Path) -> Result<()> {
         .stderr(Stdio::null())
         .status()?;
     if !status.success() {
-        if dest.try_exists()? {
-            fs::remove_dir_all(dest)?
-        }
+        super::trial_engine::remove_trial_tree(dest)?;
         ensure!(
             Command::new("cp")
                 .arg("-R")

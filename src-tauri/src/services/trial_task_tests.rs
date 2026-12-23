@@ -825,6 +825,73 @@ fn replayed_instructions_are_named_by_ordinal() {
         "The folder changed, so the working directory does not contain instructions 1, 3. Apply them together with the current instruction."
     );
 }
+#[tokio::test]
+async fn stopped_retries_and_replays_can_repeat_the_original_source() -> Result<()> {
+    for replay in [false, true] {
+        let (_temp, lock, t) = fixture()?;
+        let first = run(&lock, &t, "first").await?.task;
+        let second = run(&lock, &first, "append").await?.task;
+        let mut stop = request(&t, "unused");
+        stop.config.args[1] = "raise SystemExit(1)".into();
+        let second_id = second.pointer.as_deref().unwrap();
+        let mut failed = task_retry_step(
+            &lock,
+            &t.id,
+            second.generation,
+            second_id,
+            stop.clone(),
+            Arc::new(|_| {}),
+        )
+        .await?
+        .task;
+        assert_eq!(failed.last_attempt.as_ref().unwrap().verdict_id, RunStopped);
+        let mut source = second_id.to_owned();
+        if replay {
+            let fourth = run(&lock, &failed, "append").await?.task;
+            source = fourth.pointer.unwrap();
+            fs::write(t.root.join("external"), "changed")?;
+            failed = task_replay_step(
+                &lock,
+                &t.id,
+                fourth.generation,
+                &source,
+                stop,
+                Arc::new(|_| {}),
+            )
+            .await?
+            .task;
+            assert_eq!(failed.last_attempt.as_ref().unwrap().verdict_id, RunStopped);
+        }
+        let previous = failed.steps.last().unwrap();
+        assert_eq!(previous.ordinal, if replay { 5 } else { 3 });
+        let result = start(
+            &lock,
+            &t.id,
+            failed.generation,
+            request(&t, "unused"),
+            Some(&source),
+            replay,
+            Arc::new(|_| {}),
+        )
+        .await?
+        .task;
+        let current = result.current().unwrap();
+        assert_eq!(current.ordinal, previous.ordinal + 1);
+        assert_eq!(current.parent, previous.parent);
+        let brief = compose_task_brief(&result, current)?.text;
+        if replay {
+            assert_eq!(current.replay_of.as_ref(), Some(&source));
+            assert_eq!(current.replayed, ["1. first", "2. append"]);
+            assert!(brief.contains("does not contain instructions 1..2"));
+        } else {
+            assert_eq!(current.retry_of.as_ref(), Some(&source));
+            assert_eq!(current.parent, first.pointer);
+            assert!(brief.contains("Do it a different way."));
+        }
+    }
+    Ok(())
+}
+
 // The agent's own log of what it was sent, so the text is the delivered brief.
 #[tokio::test]
 async fn stale_replay_names_what_the_copy_lacks_and_only_a_retry_asks_for_another_way() -> Result<()>

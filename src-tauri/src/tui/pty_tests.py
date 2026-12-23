@@ -40,9 +40,13 @@ for line in sys.stdin:
             assert "transient" not in Path("data").read_text()
         if ". fail-check" in goal:
             Path("hidden").write_text("fail")
-        f = Path("data")
-        f.write_text(f.read_text() + "!")
-        f.chmod(0o755)
+        if ". protected" in goal:
+            for f in Path("tests").glob("test_*_integration.py"):
+                f.write_text("updated")
+        else:
+            f = Path("data")
+            f.write_text(f.read_text() + "!")
+            f.chmod(0o755)
         for kind in ["agent_message_chunk","agent_thought_chunk"]:
             print(json.dumps(dict(jsonrpc="2.0",method="session/update",params=dict(update=dict(
                 sessionUpdate=kind,content=dict(type="text",text="hello\x1b]52;c;unsafe\x07"))))),flush=True)
@@ -54,10 +58,10 @@ for line in sys.stdin:
 
 
 class Terminal:
-    def __init__(self, *args, controlling=False):
+    def __init__(self, *args, controlling=False, size=(100, 28)):
         self.master, self.slave = os.openpty()
         self.original = termios.tcgetattr(self.slave)
-        self.size(100, 28)
+        self.size(*size)
         env = dict(os.environ, SHELL=str(shell), TERM="xterm-256color", NO_COLOR="1",
                    OBSERVED=str(observed), RW_STATE_DIR=str(state))
         argv = ["tui", "--repo", str(root), "--agent", str(agent), "--verify",
@@ -441,6 +445,42 @@ def commands():
         finish(t)
 
 
+def protected_paths():
+    names = "checkout coupons currency discount payment receipts returns shipping".split()
+    paths = [f"tests/test_{name}_integration.py" for name in names]
+    (root / "tests").mkdir()
+    for path in paths:
+        (root / path).write_text("initial")
+
+    def visible(t):
+        # Inspect the current screen, including filenames split across rows.
+        screen = "".join(t.canvas[pos] for pos in sorted(t.canvas, key=lambda pos: (pos[1], pos[0])))
+        return "".join(screen.split())
+
+    def check_sheet(t):
+        sentence = "The check passed with protected edits to " + ", ".join(paths) + "."
+        t.wait(lambda: sentence.replace(" ", "") in visible(t) and "/acceptanywaywrites8files" in visible(t))
+
+    with Terminal("--trust", "--color", "never", size=(60, 16)) as t:
+        t.expect(b"Describe the change")
+        t.send(b"protected\r")
+        check_sheet(t)
+        for size in [(80, 24), (60, 16)]:
+            t.size(*size)
+            t.proc.send_signal(signal.SIGWINCH)
+            check_sheet(t)
+        t.send(b"/accept anyway\r")
+        t.expect(b"y confirm")
+        assert all(path in visible(t) for path in paths) or "Escthen/output" in visible(t)
+        t.send(enter)
+        check_sheet(t)
+        finish(t)
+    with Terminal("--ascii", size=(60, 16)) as t:
+        check_sheet(t)
+        finish(t)
+    assert all((root / path).read_text() == "initial" for path in paths)
+
+
 def deleted_task_recovery():
     with Terminal("--trust") as t:
         t.expect(b"Describe the change")
@@ -518,4 +558,15 @@ with TemporaryDirectory() as temp:
             t.restored(101)
     state = base/"deletion-state"
     deleted_task_recovery()
+    state = base/"protected-state"
+    protected_paths()
+    if not LIBTEST:
+        next(state.glob("*/active_task.json")).with_name("active.json").write_text(json.dumps("invalid/id"))
+        broken = root
+        root = base/"healthy"
+        root.mkdir()
+        with Terminal() as t:
+            t.expect(b"Describe the change")
+            assert str(broken).encode() in t.data and b"Invalid trial id." in t.data
+            finish(t)
     print("Terminal sessions passed")

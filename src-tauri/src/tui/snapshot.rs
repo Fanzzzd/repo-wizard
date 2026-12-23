@@ -453,6 +453,71 @@ mod tests {
         );
     }
     #[tokio::test]
+    async fn protected_paths_fit_the_smallest_sheet_and_longer_lists_point_to_output() -> Result<()>
+    {
+        if skip() {
+            return Ok(());
+        }
+        let (mut engine, mut app) = ready().await?;
+        let paths = [
+            "checkout", "coupons", "currency", "discount", "payment", "receipts", "returns",
+            "shipping",
+        ]
+        .map(|name| format!("tests/test_{name}_integration.py"));
+        let r = app.turn.result.as_mut().unwrap();
+        set_verdict(r, PassedProtected);
+        r.protected_edits = paths.to_vec();
+        r.verdict_sentence = verdict_sentence(
+            PassedProtected,
+            VerdictContext {
+                protected: &r.protected_edits,
+                ..Default::default()
+            },
+        );
+        let sentence = r.verdict_sentence.clone();
+        let sheet = text(&render(&app, &theme(), (60, 16))?);
+        let flat = sheet.split_whitespace().collect::<String>();
+        for path in &paths {
+            assert!(flat.contains(path), "{sheet}");
+        }
+        assert!(flat.contains(&sentence.replace(' ', "")), "{sheet}");
+        assert!(sheet.contains("/accept anyway"), "{sheet}");
+
+        let r = app.turn.result.as_mut().unwrap();
+        r.protected_edits
+            .push(format!("tests/{}_last.py", "界".repeat(80)));
+        r.verdict_sentence = verdict_sentence(
+            PassedProtected,
+            VerdictContext {
+                protected: &r.protected_edits,
+                ..Default::default()
+            },
+        );
+        let sheet = text(&render(&app, &theme(), (60, 16))?);
+        assert!(
+            sheet.contains("/output for the full verdict") && sheet.contains("/accept anyway"),
+            "{sheet}"
+        );
+        command(&mut app, &mut engine, "/accept anyway").await?;
+        let confirm = text(&render(&app, &theme(), (60, 16))?);
+        assert!(
+            confirm.contains("Esc then /output") && confirm.contains("y confirm"),
+            "{confirm}"
+        );
+        press(&mut app, &mut engine, Enter).await?;
+        assert!(app.confirm.is_none());
+        command(&mut app, &mut engine, "/output").await?;
+        let output = text(&render(&app, &theme(), (60, 16))?);
+        assert!(
+            output
+                .split_whitespace()
+                .collect::<String>()
+                .contains("_last.py."),
+            "{output}"
+        );
+        Ok(())
+    }
+    #[tokio::test]
     async fn all_verdict_sentences_and_actions_fit_without_false_green() -> Result<()> {
         if skip() {
             return Ok(());

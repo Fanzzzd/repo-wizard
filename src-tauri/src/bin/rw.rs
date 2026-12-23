@@ -1041,7 +1041,12 @@ async fn main() -> Result<std::process::ExitCode> {
         && (first.is_none() || first == Some("tui"))
         && !env::args().any(|a| matches!(a.as_str(), "--help" | "-h" | "--version" | "-V"))
     {
-        trial_engine::recover_interrupted()?;
+        if let Err(e) = trial_engine::recover_interrupted() {
+            eprintln!(
+                "Warning: trial recovery failed for {}",
+                sanitize_error(&format!("{e:#}"))
+            );
+        }
     }
     if opens_tui(first, tty) {
         return tui::entry(std::iter::empty()).await;

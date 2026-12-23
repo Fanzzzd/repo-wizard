@@ -19,7 +19,7 @@ import * as results from './results';
 import { nextRound, siblingWorktreeContention } from './threads';
 import type { Transition } from './AppStore';
 import { toneOf, trialId, fileStat, fileKind } from './trial';
-import { locate } from './steps';
+import { failedStep, locate } from './steps';
 import { holderMessage } from './sheet';
 
 const DEFAULT_MAX_TRIES = 2;
@@ -263,8 +263,19 @@ export function updateTurn(t: Transition, msg: AppMessage) {
           'Only recorded edits replay here. Real agents run in the desktop app.'
         );
       const task = m.task;
-      if (task?.pointer && m.review?.receipt.verdict_id === 'stale')
-        return send(M.RunStep({ operation: 'replay', source: task.pointer }));
+      if (task && !m.instructions.length) {
+        const failed = failedStep(task);
+        if (failed?.replay_of && locate(task, failed.replay_of))
+          return send(
+            M.RunStep({ operation: 'replay', source: failed.replay_of })
+          );
+        if (failed?.retry_of && locate(task, failed.retry_of))
+          return send(
+            M.RunStep({ operation: 'retry', source: failed.retry_of })
+          );
+        if (task.pointer && m.review?.receipt.verdict_id === 'stale')
+          return send(M.RunStep({ operation: 'replay', source: task.pointer }));
+      }
       patch({
         instructions:
           m.instructions ||

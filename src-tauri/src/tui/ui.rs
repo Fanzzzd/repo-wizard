@@ -276,21 +276,44 @@ impl Canvas<'_> {
             return;
         };
         if y >= end {
+            if matches!(app.confirm, Some((Effect::Accept(_), _))) {
+                self.bold(
+                    2,
+                    self.h - 1,
+                    w,
+                    "Esc then /output for the full verdict",
+                    Amber,
+                );
+            }
             return;
         }
         let passed = r.green && r.check_verdict() == VerdictId::Passed;
         let color = if passed { Emerald } else { Amber };
-        self.bold(2, y, 9, "Check", Label);
         let sentence = if passed {
             format!("✓ {}", r.verdict_sentence)
         } else {
             r.verdict_sentence.clone()
         };
-        for line in wrap_words(&sentence, w - 9) {
-            if y >= end {
+        let sentence = self.theme.glyphs(&sentence);
+        let available = usize::from(end - y);
+        let lines = wrap_words(&sentence, w - 9);
+        let (x, lines) = if lines.len() <= available {
+            self.bold(2, y, 9, "Check", Label);
+            (11, lines)
+        } else {
+            (2, wrap(&format!("Check    {sentence}"), w))
+        };
+        for line in &lines {
+            if y == end - 1 && lines.len() > available {
+                let hint = if app.confirm.is_some() {
+                    "… Esc then /output for the full verdict"
+                } else {
+                    "… /output for the full verdict"
+                };
+                self.bold(2, y, w, hint, Amber);
                 return;
             }
-            self.bold(11, y, w - 9, &line, color);
+            self.bold(x, y, self.w - x - 2, line, color);
             y += 1;
         }
         if y >= end {

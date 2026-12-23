@@ -430,6 +430,108 @@ async fn readonly_target_and_second_write_failure_are_atomic() -> Result<()> {
 }
 
 #[tokio::test]
+async fn read_only_trial_directories_preserve_the_verdict_and_previous_undo() -> Result<()> {
+    if isolated()? {
+        return Ok(());
+    }
+    let repo = fixture(false)?;
+    let root = repo.path().canonicalize()?;
+    let first = run(req(&root, EDIT, "true")).await?;
+    accept_trial(&first.run_id, false, None)?;
+    let outside = tempfile::tempdir()?;
+    let file = outside.path().join("original");
+    fs::write(&file, "untouched")?;
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o444))?;
+    let result = run(req(
+        &root,
+        "P('agent-ro').mkdir(); P('agent-ro/item').touch(); P('agent-ro').chmod(0o555)",
+        &format!(
+            "mkdir ro && touch ro/x && ln -s {file:?} ro/link && chmod 555 ro && echo '3 passed'"
+        ),
+    ))
+    .await?;
+    assert_eq!(result.verdict_id, Passed);
+    assert_eq!(result.tests_run, Some(3));
+    let folder = state(None)?.join(key(&root));
+    assert_eq!(read::<String>(&folder.join("last.json"))?, result.run_id);
+    assert!(!folder.join("active.json").exists());
+    assert!(!folder.join("copies").exists());
+    assert_eq!(file.metadata()?.permissions().mode() & 0o777, 0o444);
+    assert_eq!(undo_latest(&root, None)?.run_id, first.run_id);
+    assert_eq!(fs::read_to_string(root.join("a"))?, "original");
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn finder_locked_check_files_are_removed_with_the_copy() -> Result<()> {
+    if isolated()? {
+        return Ok(());
+    }
+    let repo = fixture(false)?;
+    let root = repo.path().canonicalize()?;
+    let result = run(req(
+        &root,
+        EDIT,
+        "touch locked && chflags uchg locked && echo '1 passed'",
+    ))
+    .await?;
+    assert_eq!(result.verdict_id, Passed);
+    assert!(!state(None)?.join(key(&root)).join("copies").exists());
+    Ok(())
+}
+
+#[tokio::test]
+async fn recovery_reports_broken_folders_and_finishes_the_other_journals() -> Result<()> {
+    if isolated()? {
+        return Ok(());
+    }
+    let temp = tempfile::tempdir()?;
+    let base = temp.path().canonicalize()?;
+    let dir = state(None)?;
+    for name in ["broken-a", "broken-b", "healthy", "leftover"] {
+        let root = base.join(name);
+        fs::create_dir(&root)?;
+        acknowledge_folder_trust(&root)?;
+        let lock = TrialLock::acquire(&root, "test")?;
+        let f = Folder::open(&lock)?;
+        fs::create_dir(f.copies())?;
+        match name {
+            "healthy" => {
+                let request = req(&root, EDIT, "true");
+                f.begin(&new_bundle(
+                    &request,
+                    &pinned_check(&request),
+                    diff::folder_fingerprint(&root)?,
+                    now(),
+                ))?;
+            }
+            "leftover" => (),
+            _ => save(&f.active(), &"invalid/id")?,
+        }
+    }
+    let error = recover_interrupted().unwrap_err().to_string();
+    for name in ["broken-a", "broken-b"] {
+        assert!(
+            error.contains(&format!("{}: Invalid trial id.", base.join(name).display())),
+            "{error}"
+        );
+    }
+    for name in ["healthy", "leftover"] {
+        let folder = dir.join(key(&base.join(name)));
+        assert!(!folder.join("active.json").exists());
+        assert!(!folder.join("copies").exists());
+    }
+    let healthy = base.join("healthy");
+    assert_eq!(
+        reclaim_trial_state(&healthy)?.unwrap().verdict_id,
+        RunStopped
+    );
+    assert_eq!(run(req(&healthy, EDIT, "true")).await?.verdict_id, Passed);
+    Ok(())
+}
+
+#[tokio::test]
 async fn killed_owner_releases_lock_and_next_start_recovers_transactions() -> Result<()> {
     if let Ok(root) = std::env::var("RW_CRASH_FIXTURE") {
         let root = Path::new(&root);

@@ -278,6 +278,9 @@ export interface CliInstallResult {
 export interface TaskStep {
   checks?: string[];
   id: string;
+  run_id?: string;
+  retry_of?: string | null;
+  replay_of?: string | null;
   ordinal: number;
   parent: string | null;
   epoch: number;

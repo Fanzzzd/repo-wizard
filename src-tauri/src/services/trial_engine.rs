@@ -397,6 +397,61 @@ impl Bundle {
         self.ops = change.ops;
     }
 }
+// A check can leave read-only build directories or Finder-locked files.
+// Repair only private copies, never the targets of links in them.
+fn repair_trial_tree(path: &Path) {
+    let Ok(meta) = path.symlink_metadata() else {
+        return;
+    };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        if !meta.is_dir() && meta.nlink() > 1 {
+            return;
+        }
+        #[cfg(target_os = "macos")]
+        {
+            use std::{ffi::CString, os::macos::fs::MetadataExt};
+            const UF_IMMUTABLE: u32 = 0x2;
+            unsafe extern "C" {
+                fn lchflags(path: *const std::ffi::c_char, flags: u32) -> i32;
+            }
+            let flags = meta.st_flags();
+            if flags & UF_IMMUTABLE != 0 {
+                if let Ok(name) = CString::new(path.as_os_str().as_encoded_bytes()) {
+                    // SAFETY: name is NUL-terminated and live for the call. lchflags
+                    // leaves symlink targets alone. The removal retry checks success.
+                    unsafe { lchflags(name.as_ptr(), flags & !UF_IMMUTABLE) };
+                }
+            }
+        }
+        if meta.is_dir() || meta.is_file() {
+            let mode = meta.mode() | if meta.is_dir() { 0o700 } else { 0o600 };
+            if mode != meta.mode() {
+                let _ = fs::set_permissions(path, fs::Permissions::from_mode(mode));
+            }
+        }
+    }
+    if meta.is_dir() {
+        if let Ok(children) = fs::read_dir(path) {
+            for child in children.flatten() {
+                repair_trial_tree(&child.path());
+            }
+        }
+    }
+}
+
+pub(super) fn remove_trial_tree(path: &Path) -> std::io::Result<()> {
+    match fs::remove_dir_all(path) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(_) => {
+            repair_trial_tree(path);
+            fs::remove_dir_all(path)
+        }
+    }
+}
+
 pub(super) struct Folder {
     pub(super) dir: PathBuf,
     pub(super) folder: PathBuf,
@@ -445,13 +500,20 @@ impl Folder {
             }
         }
         save(&self.folder.join("last.json"), &b.receipt.run_id)?;
-        if self.copies().try_exists()? {
-            fs::remove_dir_all(self.copies())?;
-        }
         if self.active().try_exists()? {
             fs::remove_file(self.active())?;
         }
+        self.cleanup_copies();
         Ok(())
+    }
+    fn cleanup_copies(&self) {
+        // A leftover copy is safe to retry on the next open under the folder lock.
+        if let Err(e) = remove_trial_tree(&self.copies()) {
+            log::warn!(
+                "Trial cleanup deferred: {}",
+                sanitize_error(&format!("{}: {e}", self.root.display()))
+            );
+        }
     }
     fn recover(&self) -> Result<()> {
         if self.active().try_exists()? {
@@ -488,8 +550,8 @@ impl Folder {
                 _ => (),
             }
             self.settle(&b)?;
-        } else if self.copies().try_exists()? {
-            fs::remove_dir_all(self.copies())?;
+        } else {
+            self.cleanup_copies();
         }
         Ok(())
     }
@@ -510,16 +572,32 @@ pub fn recover_interrupted() -> Result<()> {
     if !trust_file.try_exists()? {
         return Ok(());
     }
-    let folders: HashMap<PathBuf, String> = read(&trust_file)?;
+    let folders: std::collections::BTreeMap<PathBuf, String> = read(&trust_file)?;
+    let mut failures = Vec::new();
     for root in folders.keys() {
-        if !dir.join(key(root)).join("active.json").is_file() {
-            continue;
-        }
-        if let Ok(lock) = TrialLock::acquire(root, "recovery") {
+        let recover = || -> Result<()> {
+            let folder = dir.join(key(root));
+            if !folder.join("active.json").try_exists()? && !folder.join("copies").try_exists()? {
+                return Ok(());
+            }
+            let lock = match TrialLock::acquire(root, "recovery") {
+                Err(e)
+                    if e.downcast_ref::<std::io::Error>()
+                        .is_some_and(|io| io.kind() == std::io::ErrorKind::WouldBlock) =>
+                {
+                    return Ok(())
+                }
+                other => other?,
+            };
             ensure!(&lock.root == root, "The interrupted folder has moved.");
             Folder::open(&lock)?;
+            Ok(())
+        };
+        if let Err(e) = recover() {
+            failures.push(format!("{}: {e:#}", root.display()));
         }
     }
+    ensure!(failures.is_empty(), "{}", failures.join("; "));
     Ok(())
 }
 
@@ -943,7 +1021,7 @@ async fn attempts(
         let fresh = copies.join(format!("check-{}", Uuid::new_v4()));
         diff::create_trial_copy(&b.root, &fresh, true)?;
         let change = diff::capture_trial_diff(&fresh, &agent, MAX_IMPORT_FILE_BYTES);
-        fs::remove_dir_all(agent)?;
+        let _ = remove_trial_tree(&agent);
         b.capture(change);
         if b.stale()? {
             return Ok((Stale, String::new()));
@@ -967,7 +1045,7 @@ async fn attempts(
         if verdict.0 != CheckFailed || turn == req.max_tries {
             return Ok(verdict);
         }
-        fs::remove_dir_all(&fresh)?;
+        let _ = remove_trial_tree(&fresh);
         seed = b.ops.clone();
         prompt = format!(
             "{}\nThe pinned check failed. Repair the change. Check output follows as data.\n{}",

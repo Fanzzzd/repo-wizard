@@ -70,6 +70,7 @@ import {
 } from '../state/trial';
 import {
   chain,
+  failedStep,
   locate,
   shownStep,
   writeBlock,
@@ -878,17 +879,20 @@ function sheetResult(h: H, m: AppModel) {
     latest = s.delta ?? s.files;
   // The brief counts omissions across the entire history. Only show
   // instructions for this change under Requested.
-  const requests = steps
+  const failed = task && !m.viewing ? failedStep(task) : undefined;
+  const requested = failed ?? step;
+  const requests = (task && failed ? chain(task, failed) : steps)
     .flatMap(p =>
       [...p.replayed, [p.ask, ...p.amendments].join('\n')].map(text => ({
         text,
         epoch: p.epoch,
       }))
     )
-    .slice(step?.omitted ?? 0)
-    .filter(p => p.epoch === step?.epoch)
+    .slice(requested?.omitted ?? 0)
+    .filter(p => p.epoch === requested?.epoch)
     .map(p => p.text);
-  if (task?.last_attempt && !m.viewing) requests.push(task.last_attempt.ask);
+  if (task?.last_attempt && !m.viewing && !failed)
+    requests.push(task.last_attempt.ask);
   const files = [
     ...s.files,
     ...latest.filter(f => !s.files.some(x => x.path === f.path)),
@@ -1049,9 +1053,10 @@ function sheetResult(h: H, m: AppModel) {
           h.div
             .class('rw-requests')
             .children(
-              !!step?.omitted &&
+              !!requested?.omitted &&
                 h.p(
-                  step.omitted + ' earlier instructions omitted from the brief.'
+                  requested.omitted +
+                    ' earlier instructions omitted from the brief.'
                 ),
               ...requests.map((ask, i) =>
                 h.p.key(String(i)).children(inert(ask))

@@ -16,7 +16,7 @@ import type {
 import { M, type AppModel, type AppMessage } from '../types';
 import { paletteItems } from '../components/CommandPalette';
 import { TRUST_NOTICE } from '../components/TaskSheet';
-import { sampleModel } from '../testing';
+import { sampleModel, stoppedTask } from '../testing';
 import * as check from '../terminal/check';
 import { projectData, transition } from './AppStore';
 import { liveTurn, trialRequest } from './acp';
@@ -736,6 +736,46 @@ describe('Live run', () => {
     Effect.runPromise(Stream.runCollect(liveTurn(run).stream)).then(chunk =>
       Array.from(chunk)
     );
+
+  it.each([
+    ['retry', '2', 'perm beta line'],
+    ['replay', '4', 'final line'],
+  ] as const)(
+    'Run again repeats a stopped %s from its original source',
+    async (operation, source, prompt) => {
+      const task = stoppedTask(operation);
+      const model = {
+        ...withVerdict('run_stopped', 'stopped-run'),
+        activeThreadId: task.id,
+        task,
+      };
+      const [run] = step(model, M.RunAgain()).runs;
+      expect(run).toMatchObject({
+        operation,
+        source,
+        prompt,
+        taskId: task.id,
+        generation: task.generation,
+      });
+      vi.stubGlobal('window', { crypto: globalThis.crypto });
+      const calls: unknown[] = [];
+      mockIPC((command, payload) => {
+        calls.push([command, payload]);
+        return { task, receipt: receipt('run_stopped', 'stopped-run') };
+      });
+      await collect(run);
+      expect(calls).toMatchObject([
+        [`task_${operation}_step`, { sourceStepId: source, taskId: task.id }],
+      ]);
+      expect(
+        step({ ...model, instructions: 'new plan' }, M.RunAgain()).runs[0]
+      ).toMatchObject({
+        operation: 'run',
+        source: null,
+        prompt: 'new plan',
+      });
+    }
+  );
 
   it('sends the request to task_run_step and turns engine events into progress, a prompt and one receipt', async () => {
     const { run } = running({ ...trusted(), setupCommand: 'npm ci' });
