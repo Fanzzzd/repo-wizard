@@ -369,7 +369,7 @@ def browser(work):
             f"--user-data-dir={work / 'profile'}",
         ]
         if sys.platform.startswith("linux"):
-            chrome_args.extend(["--no-sandbox", "--disable-dev-shm-usage"])
+            chrome_args.extend(["--no-sandbox", "--disable-dev-shm-usage", "--disable-gpu"])
         chrome_args.append("about:blank")
         start(
             chrome_args,

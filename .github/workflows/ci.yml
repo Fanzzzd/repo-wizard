@@ -17,8 +17,8 @@ concurrency:
 jobs:
   web:
     name: Web Checks, UI Tests & Layout
-    # scripts/check_layout.py drives Chrome on Ubuntu or macOS.
-    runs-on: ubuntu-latest
+    # scripts/check_layout.py drives the Chrome that macOS runners ship in /Applications.
+    runs-on: macos-15-intel
     # The layout check takes a few minutes. A step that stops answering ends here.
     timeout-minutes: 20
     steps:
