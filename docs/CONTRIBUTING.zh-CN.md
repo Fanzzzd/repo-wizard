@@ -12,7 +12,6 @@
 - **系统 WebView 依赖** (仅构建 Tauri 桌面端时需要；使用 `--no-default-features` 构建无界面 `rw` CLI 无需 GUI 依赖)：
   - macOS：Xcode Command Line Tools
   - Linux (Ubuntu/Debian)：`libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf`
-  - Windows：WebView2 与 Visual Studio C++ Build Tools
 
 ## 本地开发
 
@@ -80,7 +79,8 @@ for s in coding_pilot swe_race swe_science terminal_bench; do python3 -B -m unit
 
 ## 发布流程 (维护者)
 
-发布由 `.github/workflows/release.yml` 与 [semantic-release](https://github.com/semantic-release/semantic-release) 自动驱动：
+在 GitHub Actions 中选择 **Release and Build** (`.github/workflows/release.yml`)，通过 `workflow_dispatch` 在 `main` 上手动运行。推送和合并都不会触发发布。
 
-1. 合并到 `next` 会生成草稿预发布 (`app-vX.Y.Z-next.N`)。
-2. 从 `next` 合并到 `main` 会同步更新版本号 (`package.json`、`Cargo.toml`、`tauri.conf.json`) 与 `CHANGELOG.md`，打上 `app-vX.Y.Z` 标签，并行构建 macOS / Linux / Windows 桌面安装包与独立 `rw` CLI 压缩包及 `SHA256SUMS.txt`，上传至 GitHub Draft Release 待人工核验后公开。
+1. 保留默认值 `dry_run=true`。发布 2.0 时，确认 [semantic-release](https://github.com/semantic-release/semantic-release) 判定为主版本更新，标签为 `app-v2.0.0`。这一步不会创建提交、标签或构建产物。
+2. 在 `main` 的同一提交上再次运行，设置 `dry_run=false`。semantic-release 更新版本号和 `CHANGELOG.md`，打上标签并创建 GitHub 发布草稿。工作流为 macOS (Apple 芯片和 Intel) 和 Linux 构建并上传桌面安装包、独立 `rw` 压缩包及校验文件。
+3. 维护者核对草稿中的更新说明、下载文件、校验值，以及 `latest.json` 中三个目标平台的更新地址和签名，确认无误后再发布草稿。

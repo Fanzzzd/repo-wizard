@@ -28,7 +28,12 @@ import {
   formatTokenCount as fmt,
 } from '#lib/token_estimator';
 import { M, type H, type AppModel } from '../types';
-import { allAgents, getProbe, sumTokens } from '../state/domain';
+import {
+  allAgents,
+  getProbe,
+  sumTokens,
+  updateDisabledReason,
+} from '../state/domain';
 import { resumeBlock } from '../state/threads';
 import { threadActions } from './ThreadSidebar';
 import { ChangeDetails } from './ChangeDetails';
@@ -172,9 +177,56 @@ function providers(h: H, m: AppModel) {
     )
   );
 }
+function updates(h: H, m: AppModel) {
+  const disabled = updateDisabledReason(m);
+  const update = m.appUpdate;
+  const status =
+    disabled ||
+    (update._tag === 'Available'
+      ? `Update v${update.version} is available.`
+      : update._tag === 'Current'
+        ? `You are on the latest version (v${update.version}).`
+        : update._tag === 'Failed'
+          ? update.message
+          : 'Repo Wizard only checks when you ask.');
+  return h.section
+    .class('rw-stack rw-updates')
+    .children(
+      h.div
+        .class('rw-line')
+        .children(
+          h.strong('Updates'),
+          h.div
+            .class('rw-actions')
+            .children(
+              button(
+                h,
+                'Check for updates',
+                M.CheckForUpdates(),
+                RefreshCw,
+                'secondary',
+                !!disabled
+              ).attr('aria-describedby', 'update-status'),
+              !disabled &&
+                update._tag === 'Available' &&
+                button(
+                  h,
+                  'Install and restart',
+                  M.InstallUpdate(),
+                  undefined,
+                  'brand'
+                )
+            )
+        ),
+      h.p.id('update-status').attr('role', 'status').children(status)
+    );
+}
+
 function settings(h: H, m: AppModel) {
   return h.div.class('rw-stack').children(
     PreferencesPanel(h, m),
+    h.hr,
+    updates(h, m),
     h.hr,
     h.section.class('rw-legacy-settings').children(
       h.strong('Legacy'),

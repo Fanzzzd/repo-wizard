@@ -487,6 +487,14 @@ export const AppModel = S.Struct({
   review: S.NullOr(ReviewSession),
   reviewBusy: bool,
   cliStatus: str,
+  appUpdate: UiSchema.TaggedEnum({
+    Idle: {},
+    Checking: {},
+    Current: { version: str },
+    Available: { version: str },
+    Installing: {},
+    Failed: { message: str },
+  }),
   // Trial settings. Absent keys mean defaults: check on, two tries,
   // permission prompts on, the detected check.
   verifyCmd: S.optionalKey(str),
@@ -644,6 +652,9 @@ export const AppMessage = UiSchema.TaggedEnum({
   TerminalAction: {
     action: S.Literals(['clear', 'restart', 'stop', 'evict']),
   },
+  CheckForUpdates: {},
+  UpdateChecked: { available: bool, version: str },
+  InstallUpdate: {},
   CheckCli: {},
   InstallCli: {},
   CliResult: { status: str },

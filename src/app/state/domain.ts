@@ -1,3 +1,5 @@
+import { isTauri } from '@tauri-apps/api/core';
+import { isDemoPath } from '#lib/demo_sentinel';
 import type {
   AcpDiscoveredAgent,
   MetaPromptDefinition,
@@ -185,6 +187,7 @@ export function initialModel(): AppModel {
     review: null,
     reviewBusy: false,
     cliStatus: '',
+    appUpdate: { _tag: 'Idle' },
   };
 }
 export const basename = (path: string) =>
@@ -351,3 +354,13 @@ export function runReadiness(m: AppModel): RunReadiness {
 }
 export const isIdle = (m: AppModel) =>
   !m.runs.length && !m.preparing && !m.reviewBusy;
+
+export function updateDisabledReason(m: AppModel) {
+  if (isDemoPath(m.rootPath) || m.review?.sample)
+    return 'Updates are unavailable in the sample project.';
+  if (!isTauri()) return 'Open the desktop app to check for updates.';
+  if (m.appUpdate._tag === 'Checking') return 'Checking for updates…';
+  if (m.appUpdate._tag === 'Installing')
+    return 'Installing the update. Repo Wizard will restart…';
+  return '';
+}

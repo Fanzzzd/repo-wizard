@@ -41,6 +41,7 @@ import {
   relative,
   toggle,
   unique,
+  updateDisabledReason,
 } from './domain';
 import * as cmd from './commands';
 import * as results from './results';
@@ -576,6 +577,7 @@ function update(t: Transition, msg: AppMessage): void {
           legacyClipboardEnabled: m.legacyClipboardEnabled,
           taskMode: msg.project.composerMode === 'qa' ? 'ask' : 'single',
           terminalTab: m.terminalTab,
+          appUpdate: m.appUpdate,
           shells: m.shells,
           serial,
           log: m.log,
@@ -1236,6 +1238,28 @@ function update(t: Transition, msg: AppMessage): void {
       if (text.trim()) issue(cmd.CopyText.make({ text }));
       break;
     }
+    case 'CheckForUpdates':
+    case 'InstallUpdate':
+      if (m.modal !== 'settings' || updateDisabledReason(m)) break;
+      if (msg._tag === 'CheckForUpdates') {
+        patch({ appUpdate: { _tag: 'Checking' } });
+        issue(cmd.CheckForUpdates.make());
+      } else if (m.appUpdate._tag === 'Available') {
+        if (!isIdle(m) || hasPendingSessions(m) || m.worktreeBusy)
+          return warn('Wait for active work to finish before restarting.');
+        patch({ appUpdate: { _tag: 'Installing' } });
+        issue(cmd.InstallUpdate.make());
+      }
+      break;
+    case 'UpdateChecked':
+      if (m.appUpdate._tag === 'Checking')
+        patch({
+          appUpdate: {
+            _tag: msg.available ? 'Available' : 'Current',
+            version: msg.version,
+          },
+        });
+      break;
     case 'CheckCli':
     case 'InstallCli':
       issue(cmd.Cli.make({ install: msg._tag === 'InstallCli' }));
@@ -1259,6 +1283,22 @@ function update(t: Transition, msg: AppMessage): void {
       break;
     case 'Failed': {
       const { scope, version } = msg;
+      if (scope === 'update') {
+        if (
+          m.appUpdate._tag === 'Checking' ||
+          m.appUpdate._tag === 'Installing'
+        )
+          patch({
+            appUpdate: {
+              _tag: 'Failed',
+              message:
+                m.appUpdate._tag === 'Installing'
+                  ? 'Could not install the update. Check for updates again.'
+                  : 'Could not check for updates. Try again later.',
+            },
+          });
+        break;
+      }
       // The read a refused deletion asked for will not arrive.
       if (scope === 'trial') patch({ revealAside: null });
       if (

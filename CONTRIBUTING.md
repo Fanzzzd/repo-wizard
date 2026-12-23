@@ -12,7 +12,6 @@ Contributions are welcome across the desktop app (`src/` + `src-tauri/`), the st
 - **Platform WebView dependencies** (only needed for the Tauri desktop app; headless `rw` CLI builds with `--no-default-features` and requires no GUI libraries):
   - macOS: Xcode Command Line Tools
   - Linux (Ubuntu/Debian): `libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf`
-  - Windows: WebView2 and Visual Studio C++ Build Tools
 
 ## Local Development
 
@@ -80,7 +79,8 @@ for s in coding_pilot swe_race swe_science terminal_bench; do python3 -B -m unit
 
 ## Release Workflow (Maintainers)
 
-Releases are automated via `.github/workflows/release.yml` and [semantic-release](https://github.com/semantic-release/semantic-release):
+In GitHub Actions, run **Release and Build** (`.github/workflows/release.yml`) manually with `workflow_dispatch` on `main`. A push or merge never starts a release.
 
-1. Merges to `next` create draft pre-releases (`app-vX.Y.Z-next.N`).
-2. Merges from `next` into `main` bump versions (`package.json`, `Cargo.toml`, `tauri.conf.json`), update `CHANGELOG.md`, tag `app-vX.Y.Z`, build Tauri desktop installers + standalone `rw` CLI archives with `SHA256SUMS.txt` across macOS, Linux, and Windows, and attach all artifacts to a draft GitHub Release for maintainer sign-off.
+1. Keep the default `dry_run=true`. For 2.0, verify that [semantic-release](https://github.com/semantic-release/semantic-release) reports a major release with tag `app-v2.0.0`. This run creates no commit, tag, or assets.
+2. Run the workflow again on the same `main` commit with `dry_run=false`. Semantic-release updates the versions and `CHANGELOG.md`, creates the tag, and opens a draft GitHub release. The workflow uploads desktop installers and standalone `rw` archives with checksums for macOS (Apple silicon and Intel) and Linux.
+3. Review the draft notes, downloads, checksums, and signed updater entries in `latest.json` for all three targets. Publish the draft only after verifying them.

@@ -17,7 +17,52 @@ use base64::{engine::general_purpose, Engine as _};
 use std::path::{Path, PathBuf};
 use tauri::ipc::Channel;
 use tauri::Manager;
+use tauri_plugin_updater::UpdaterExt;
 use uuid::Uuid;
+
+#[derive(serde::Serialize)]
+pub struct UpdateStatus {
+    current_version: String,
+    available: bool,
+    version: Option<String>,
+    body: Option<String>,
+}
+
+async fn available_update(app: &tauri::AppHandle) -> Result<Option<tauri_plugin_updater::Update>> {
+    app.updater()
+        .map_err(|_| anyhow::anyhow!("The updater is unavailable."))?
+        .check()
+        .await
+        .map_err(|_| anyhow::anyhow!("Could not check for updates. Try again later.").into())
+}
+
+#[tauri::command]
+pub async fn check_for_updates(app: tauri::AppHandle) -> Result<UpdateStatus> {
+    let update = available_update(&app).await?;
+    Ok(UpdateStatus {
+        current_version: app.package_info().version.to_string(),
+        available: update.is_some(),
+        version: update.as_ref().map(|u| u.version.clone()),
+        body: update.and_then(|u| u.body),
+    })
+}
+
+#[tauri::command]
+pub async fn install_update(app: tauri::AppHandle) -> Result<()> {
+    // All desktop windows share one installation.
+    static INSTALL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let _install = INSTALL
+        .try_lock()
+        .map_err(|_| anyhow::anyhow!("An update is already installing."))?;
+    let update = available_update(&app)
+        .await?
+        .ok_or_else(|| anyhow::anyhow!("No update is available."))?;
+    update
+        .download_and_install(|_, _| {}, || {})
+        .await
+        .map_err(|_| anyhow::anyhow!("Could not install the update. Try again later."))?;
+    app.restart()
+}
 
 #[tauri::command]
 pub async fn open_project_window(app: tauri::AppHandle, root_path: String) -> Result<()> {

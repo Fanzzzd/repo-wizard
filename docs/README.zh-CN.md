@@ -18,7 +18,9 @@
 
 检查通过只说明你的检查通过了，不能当作改动正确的证明，所以 diff 一键可看。试跑副本不是沙箱：agent、setup 命令和检查都以你的系统权限运行，可能影响目录之外的东西，Undo 撤不回这些影响。详见[信任与限制](#信任与限制)。
 
-[下载 macOS、Windows 或 Linux 桌面版](https://github.com/Fanzzzd/repo-wizard/releases)。截图来自当前源码。如果发布版还没有你想用的功能，可以[从源码构建](CONTRIBUTING.zh-CN.md#本地开发)。
+[下载桌面版](https://github.com/Fanzzzd/repo-wizard/releases)。Repo Wizard 2.0 支持 **macOS 和 Linux**。检查命令需要 Unix shell，因此 Windows 版停留在 **1.16.3**。
+
+截图来自当前源码。如果发布版还没有你想用的功能，可以[从源码构建](CONTRIBUTING.zh-CN.md#本地开发)。
 
 ![桌面示例在内存中回放三步。折扣、上限、礼品卡例外依次列出。9 个测试通过，4 个文件待写入，最后一步改了其中 2 个。](assets/workspace.png)
 
@@ -73,7 +75,7 @@
 - **任务列表**　左栏列出一个项目下的任务。点 **+** 在当前目录新建任务。**New task in a worktree** 让任务有自己的分支和目录。一个目录同一时间只跑一次试跑。桌面应用正在某个目录里运行、收下或撤销，`rw run` 正在那里工作，或者那里开着一个 `rw tui` 会话时，同目录的第二次运行会被拒绝，并指出占用者。关闭窗口会停止它发起的运行，退出应用时会等几秒让正在进行的试跑停下，目录随之释放，不会留下仍标为运行中的步骤。可以在任务所在的行收起、置顶、归档、重命名或删除任务，筛选图标可以缩小列表。
 - **命令与设置**　`⌘K` 打开命令面板：任务、文件、目标模板、agent、模型和主题。`⌘P` 找文件，`⌘O` 打开仓库。**More** 菜单里有 **Settings**、**Task history**（步骤、分支和以前写过的目标）和 **Dark mode**。Settings 里有主题、音效、审查用的字母快捷键、桌面启动器和旧版提示词选项。
 
-Windows 和 Linux 上把 `⌘` 换成 Ctrl。在 diff 视图里，`j` / `k` 切换文件，`d` 切换并排和行内视图。字母键不会往你的目录里写东西。可在 Settings 关闭字母快捷键。
+Linux 上把 `⌘` 换成 Ctrl。在 diff 视图里，`j` / `k` 切换文件，`d` 切换并排和行内视图。字母键不会往你的目录里写东西。可在 Settings 关闭字母快捷键。
 ![桌面示例在内存中回放第 3 步。Monaco 对照目录和第 3 步，点 This step 改为对照第 2 步和第 3 步。](assets/diff.png)
 
 桌面示例的内存回放里 **Whole change** 有 4 个文件，**This step** 有 2 个。切换视图不会运行检查。
@@ -155,7 +157,7 @@ Repo Wizard 会在本机查找这些 ACP 启动命令：OpenCode、Claude Agent�
 cargo build --manifest-path src-tauri/Cargo.toml --locked --release --no-default-features --bin rw
 ```
 
-默认生成 `src-tauri/target/release/rw`（Windows 为 `rw.exe`）。直接用该路径，或把所在目录加入 `PATH`。
+默认生成 `src-tauri/target/release/rw`。直接用该路径，或把所在目录加入 `PATH`。
 
 **离线检查**
 

@@ -22,7 +22,12 @@
         "prepareCmd": "node scripts/sync-version.js ${nextRelease.version} && cd src-tauri && cargo update --workspace"
       }
     ],
-    "@semantic-release/npm",
+    [
+      "@semantic-release/npm",
+      {
+        "npmPublish": false
+      }
+    ],
     [
       "@semantic-release/git",
       {
@@ -40,7 +45,10 @@
       "@semantic-release/github",
       {
         "addReleases": "bottom",
-        "draftRelease": true
+        "draftRelease": true,
+        "successCommentCondition": false,
+        "failCommentCondition": false,
+        "releasedLabels": false
       }
     ]
   ]

@@ -261,6 +261,9 @@ textarea.rw-field {
   font-size: 14px;
   flex: 0 1 auto;
 }
+.rw-updates button:disabled {
+  color: var(--muted-foreground);
+}
 .rw-provider {
   display: flex;
   align-items: center;

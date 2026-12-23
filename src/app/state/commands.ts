@@ -648,6 +648,19 @@ export const DetectCheck = Command.make(
     })
 );
 
+export const CheckForUpdates = Command.make('CheckForUpdates', {}, () =>
+  task('update', async () => {
+    const { current_version, available, version } = await api.checkForUpdates();
+    if (available && !version) throw Error('Missing update version.');
+    return M.UpdateChecked({ available, version: version ?? current_version });
+  })
+);
+export const InstallUpdate = Command.make('InstallUpdate', {}, () =>
+  task('update', async () => {
+    await api.installUpdate();
+    return Component.noop;
+  })
+);
 export const Cli = Command.make(
   'Cli',
   { args: { install: S.Boolean } },

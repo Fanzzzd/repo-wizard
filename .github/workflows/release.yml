@@ -1,14 +1,18 @@
-name: 'Auto Release and Build'
+name: Release and Build
 
 on:
-  push:
-    branches:
-      - main
-      - next
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: 'Run semantic-release in dry-run mode (no tag, commit, or asset builds)'
+        type: boolean
+        default: true
 
 jobs:
   release:
-    name: Create Release
+    name: Prepare release from main
+    if: github.ref == 'refs/heads/main'
+    timeout-minutes: 15
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -48,20 +52,24 @@ jobs:
         with:
           workspaces: './src-tauri -> target'
 
-      - name: Create Release
+      - name: Run semantic-release
         id: semantic_release
         run: node scripts/release.mjs
         env:
+          DRY_RUN: ${{ inputs.dry_run }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
   build:
     name: Build & Upload Assets
     needs: release
-    if: needs.release.outputs.released == 'true'
+    if: needs.release.outputs.released == 'true' && inputs.dry_run != true
+    timeout-minutes: 45
     permissions:
       contents: write
     strategy:
       fail-fast: false
+      # Each Tauri build adds its platform to the same latest.json asset.
+      max-parallel: 1
       matrix:
         include:
           - platform: 'macos-latest'
@@ -69,8 +77,6 @@ jobs:
           - platform: 'macos-latest'
             args: '--target x86_64-apple-darwin'
           - platform: 'ubuntu-22.04'
-            args: ''
-          - platform: 'windows-latest'
             args: ''
 
     runs-on: ${{ matrix.platform }}
@@ -123,7 +129,8 @@ jobs:
   build-rw-cli:
     name: Build & Upload rw CLI (${{ matrix.target }})
     needs: release
-    if: needs.release.outputs.released == 'true'
+    if: needs.release.outputs.released == 'true' && inputs.dry_run != true
+    timeout-minutes: 45
     permissions:
       contents: write
     strategy:
@@ -132,23 +139,12 @@ jobs:
         include:
           - platform: 'macos-latest'
             target: 'aarch64-apple-darwin'
-            archive_ext: 'tar.gz'
-            bin_name: 'rw'
             native_smoke: true
           - platform: 'macos-latest'
             target: 'x86_64-apple-darwin'
-            archive_ext: 'tar.gz'
-            bin_name: 'rw'
             native_smoke: false
           - platform: 'ubuntu-22.04'
             target: 'x86_64-unknown-linux-gnu'
-            archive_ext: 'tar.gz'
-            bin_name: 'rw'
-            native_smoke: true
-          - platform: 'windows-latest'
-            target: 'x86_64-pc-windows-msvc'
-            archive_ext: 'zip'
-            bin_name: 'rw.exe'
             native_smoke: true
 
     runs-on: ${{ matrix.platform }}
@@ -173,8 +169,7 @@ jobs:
           REPO_WIZARD_RELEASE_TAG: ${{ needs.release.outputs.tag_name }}
         run: cargo build --manifest-path src-tauri/Cargo.toml --locked --release --no-default-features --bin rw --target ${{ matrix.target }}
 
-      - name: Package rw archive (Unix)
-        if: runner.os != 'Windows'
+      - name: Package rw archive
         shell: bash
         env:
           TAG: ${{ needs.release.outputs.tag_name }}
@@ -197,30 +192,8 @@ jobs:
             (cd dist && shasum -a 256 "${PKG_NAME}.tar.gz" > "${PKG_NAME}.tar.gz.sha256")
           fi
 
-      - name: Package rw archive (Windows)
-        if: runner.os == 'Windows'
-        shell: pwsh
-        env:
-          TAG: ${{ needs.release.outputs.tag_name }}
-          TARGET: ${{ matrix.target }}
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $pkgName = "rw-$($env:TAG)-$($env:TARGET)"
-          $stageDir = "dist/$pkgName"
-          New-Item -ItemType Directory -Force -Path $stageDir | Out-Null
-          Copy-Item "src-tauri/target/$($env:TARGET)/release/rw.exe" "$stageDir/rw.exe"
-          Copy-Item "LICENSE" "$stageDir/LICENSE"
-          $sums = @("rw.exe", "LICENSE") | ForEach-Object {
-            $hash = (Get-FileHash "$stageDir/$_" -Algorithm SHA256).Hash.ToLower()
-            "$hash  $_"
-          }
-          $sums -join "`n" | Set-Content -NoNewline "$stageDir/SHA256SUMS.txt"
-          Compress-Archive -Path $stageDir -DestinationPath "dist/$pkgName.zip" -Force
-          $zipHash = (Get-FileHash "dist/$pkgName.zip" -Algorithm SHA256).Hash.ToLower()
-          "$zipHash  $pkgName.zip`n" | Set-Content -NoNewline "dist/$pkgName.zip.sha256"
-
-      - name: Smoke-test extracted rw archive (Unix)
-        if: matrix.native_smoke && runner.os != 'Windows'
+      - name: Smoke-test extracted rw archive
+        if: matrix.native_smoke
         shell: bash
         env:
           TAG: ${{ needs.release.outputs.tag_name }}
@@ -238,27 +211,6 @@ jobs:
           echo "${DOCTOR_JSON}"
           python3 -c 'import json, os, sys; d = json.loads(sys.argv[1]); assert d["version"] == os.environ["TAG"]; assert isinstance(d["acp_agents"], list)' "${DOCTOR_JSON}"
 
-      - name: Smoke-test extracted rw archive (Windows)
-        if: matrix.native_smoke && runner.os == 'Windows'
-        shell: pwsh
-        env:
-          TAG: ${{ needs.release.outputs.tag_name }}
-          TARGET: ${{ matrix.target }}
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $pkgName = "rw-$($env:TAG)-$($env:TARGET)"
-          $tmpDir = Join-Path $env:RUNNER_TEMP "rw-smoke"
-          Expand-Archive -Path "dist/$pkgName.zip" -DestinationPath $tmpDir -Force
-          $rwBin = Join-Path $tmpDir "$pkgName/rw.exe"
-          $ver = (& $rwBin --version).Trim()
-          Write-Host "rw --version => $ver"
-          if ($ver -ne "rw $($env:TAG)") { throw "Unexpected version: $ver" }
-          $doctorRaw = & $rwBin doctor --json
-          Write-Host $doctorRaw
-          $doctor = $doctorRaw | ConvertFrom-Json
-          if ($doctor.version -ne $env:TAG) { throw "Unexpected doctor version: $($doctor.version)" }
-          if ($null -eq $doctor.acp_agents) { throw "Missing acp_agents" }
-
       - name: Upload rw CLI assets to draft release
         shell: bash
         env:
@@ -266,10 +218,9 @@ jobs:
           RELEASE_ID: ${{ needs.release.outputs.release_id }}
           TAG: ${{ needs.release.outputs.tag_name }}
           TARGET: ${{ matrix.target }}
-          ARCHIVE_EXT: ${{ matrix.archive_ext }}
         run: |
           set -euo pipefail
-          PKG_NAME="rw-${TAG}-${TARGET}.${ARCHIVE_EXT}"
+          PKG_NAME="rw-${TAG}-${TARGET}.tar.gz"
           for ASSET in "${PKG_NAME}" "${PKG_NAME}.sha256"; do
             CONTENT_TYPE="application/octet-stream"
             if [[ "${ASSET}" == *.sha256 ]]; then

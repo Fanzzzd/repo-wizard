@@ -18,7 +18,9 @@ You describe a change in plain words. Repo Wizard copies your folder, starts you
 
 A passed check means your check passed. It is not proof that the change is correct, so the diff is one key away. A trial copy is not a sandbox: the agent, the setup command and the check run with your OS permissions and can affect things outside the folder, and Undo cannot reverse those effects. See [Trust and limits](#trust-and-limits).
 
-[Download Repo Wizard](https://github.com/Fanzzzd/repo-wizard/releases) for macOS, Windows or Linux. These screenshots show this checkout. For features newer than the latest release, [build from source](CONTRIBUTING.md#local-development).
+[Download Repo Wizard](https://github.com/Fanzzzd/repo-wizard/releases). Repo Wizard 2.0 supports **macOS and Linux**. Windows stays on **1.16.3** because checks require a Unix shell.
+
+These screenshots show this checkout. For features newer than the latest release, [build from source](CONTRIBUTING.md#local-development).
 
 ![Desktop in-memory replay. The step ladder shows the discount, its cap and the gift card exception. Nine tests passed, four files await Accept and two changed in the last step.](docs/assets/workspace.png)
 
@@ -73,7 +75,7 @@ Every result is one of these 12 states. The desktop app, `rw tui` and `rw run` u
 - **Tasks.** The left rail lists the tasks of one project. **+** starts a task in the current folder. **New task in a worktree** gives a task its own branch and folder. One folder runs one trial at a time. While the desktop app runs, accepts or undoes a trial in a folder, while `rw run` works there, or while an `rw tui` session is open there, a second run in that folder is refused and names the holder. Closing a window stops the run it started, and quitting waits a few seconds for running trials to stop, so the folder is released and nothing stays recorded as running. Settle, pin, archive, rename or delete a task from its row, and narrow the list with the filter icon.
 - **Commands and settings.** `⌘K` opens the command palette: tasks, files, goal templates, agents, models and themes. `⌘P` finds a file and `⌘O` opens a repository. The **More** menu holds **Settings**, **Task history** (steps, branches and earlier goals) and **Dark mode**. Settings cover the theme, sounds, the review letter shortcuts, the desktop launcher and the legacy prompt options.
 
-On Windows and Linux, use Ctrl for `⌘`. In the diff view, `j` / `k` move between files and `d` toggles split and inline. Letters never write to your folder. You can turn the letter shortcuts off in Settings.
+On Linux, use Ctrl for `⌘`. In the diff view, `j` / `k` move between files and `d` toggles split and inline. Letters never write to your folder. You can turn the letter shortcuts off in Settings.
 ![Desktop in-memory replay of step 3. Monaco compares the folder with step 3. This step switches to step 2 versus step 3.](docs/assets/diff.png)
 
 The in-memory desktop replay shows four files in **Whole change** and two in **This step**. Neither view runs a check.
@@ -155,7 +157,7 @@ Look for `rw-<tag>-<target>` on [Releases](https://github.com/Fanzzzd/repo-wizar
 cargo build --manifest-path src-tauri/Cargo.toml --locked --release --no-default-features --bin rw
 ```
 
-Use `src-tauri/target/release/rw` (`rw.exe` on Windows) or add its directory to `PATH`.
+Use `src-tauri/target/release/rw` or add its directory to `PATH`.
 
 **Offline checks**
 

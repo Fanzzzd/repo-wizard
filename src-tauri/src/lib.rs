@@ -60,6 +60,8 @@ pub fn run() {
             }
         })
         .invoke_handler(tauri::generate_handler![
+            commands::check_for_updates,
+            commands::install_update,
             commands::open_project_window,
             commands::create_new_window,
             commands::close_window,

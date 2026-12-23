@@ -167,6 +167,16 @@ export const runCheck = (
   onEvent: Channel<CheckEvent>
 ): Promise<CheckOutcome> => invoke('run_check', { req, onEvent });
 
+export const checkForUpdates = () =>
+  invoke<{
+    current_version: string;
+    available: boolean;
+    version: string | null;
+    body: string | null;
+  }>('check_for_updates');
+
+export const installUpdate = () => invoke<void>('install_update');
+
 export const getCliStatus = async (): Promise<CliStatusResult> => {
   try {
     return await invoke('get_cli_status');
