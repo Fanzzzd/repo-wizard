@@ -16,6 +16,10 @@ use repo_wizard::services::{trial_check::VerdictId, trial_sanitize::sanitize_pla
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
+fn file_count(n: usize) -> String {
+    format!("{n} {}", if n == 1 { "file" } else { "files" })
+}
+
 struct Canvas<'a> {
     buf: &'a mut Buffer,
     theme: &'a Theme,
@@ -180,15 +184,15 @@ impl Canvas<'_> {
         let detail = if let Some(w) = app.task.last_write() {
             let time = w.at / 60000;
             format!(
-                "{} files · {:02}:{:02} UTC · /undo",
-                line.file_count,
+                "{} · {:02}:{:02} UTC · /undo",
+                file_count(line.file_count),
                 (time / 60) % 24,
                 time % 60
             )
         } else if app.preview.is_some() || app.task.last_attempt.is_some() {
             "folder version".into()
         } else if app.task.pointer.is_some() {
-            format!("{} files pending", app.turn.files.len())
+            format!("{} pending", file_count(app.turn.files.len()))
         } else {
             "0 files pending".into()
         };
@@ -322,7 +326,7 @@ impl Canvas<'_> {
         let cmd = r.check_command.as_deref().unwrap_or("No check");
         let mut evidence = vec![];
         if let Some(n) = r.tests_run {
-            evidence.push(format!("{n} tests"));
+            evidence.push(format!("{n} {}", if n == 1 { "test" } else { "tests" }));
         }
         if let Some(n) = r.exit_code {
             evidence.push(format!("exit {n}"));
@@ -389,7 +393,7 @@ impl Canvas<'_> {
             .delta
             .iter()
             .fold((0, 0), |(a, r), f| (a + f.added, r + f.removed));
-        let total = format!("{} files · +{a} -{d}", t.files.len());
+        let total = format!("{} · +{a} -{d}", file_count(t.files.len()));
         let (summary, scope) = if t.applied() {
             (format!("{total} written · 0 pending"), String::new())
         } else if r.verdict_id == VerdictId::NoChange {
@@ -397,7 +401,7 @@ impl Canvas<'_> {
         } else {
             (
                 total,
-                format!(" · this step {} files · +{da} -{dd}", t.delta.len()),
+                format!(" · this step {} · +{da} -{dd}", file_count(t.delta.len())),
             )
         };
         self.bold(2, y, 9, "Changed", Label);
@@ -486,7 +490,7 @@ impl Canvas<'_> {
                 ("/accept anyway", Amber)
             };
             note_x = self.bold(2, top - 2, self.w - 4, cmd, ink);
-            format!(" writes {} files to {}.", t.files.len(), app.project)
+            format!(" writes {} to {}.", file_count(t.files.len()), app.project)
         } else if t.applied() {
             "Type the next change · /undo restores the last write".into()
         } else if t

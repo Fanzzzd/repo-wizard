@@ -127,7 +127,11 @@ rw tui --repo . --verify "pnpm test:ui"
 | `/shell`、`/help`、`//` | 在实际目录打开 shell、列出命令，或输入以斜杠开头的指令。 |
 | `Ctrl+U`、`Ctrl+C`、`Ctrl+D`、`/quit`、`/exit` | 清草稿。Ctrl+C 停止或清空，连按两次退出。最后三项都能退出。 |
 
-最小尺寸是 60 x 16。小于这个尺寸时，屏幕只显示一行：Resize to at least 60 x 16.。`--color never`、`NO_COLOR` 和 `--ascii` 可以去掉颜色和制表符。在交互式终端里只输入 `rw` 也会打开 `rw tui`。`rw tui` 需要真正的终端，脚本里请用 `rw run`。会话进行中终端消失时，`rw tui` 会停止 agent 和检查、删除试跑副本、记录 `run_stopped`、释放目录，并以 129 退出。
+最小尺寸是 60 x 16。终端更小时，屏幕只显示 `Resize to at least 60 x 16.`。
+
+设置 `NO_COLOR=1` 或传入 `--color never` 可以关闭颜色。`--ascii` 会把框线字符和符号替换为 ASCII 字符。要同时关闭颜色并使用 ASCII，运行 `rw tui --ascii --color never`。
+
+在交互式终端里只输入 `rw` 也会打开 `rw tui`。`rw tui` 需要真正的终端，脚本里请用 `rw run`。会话进行中终端消失时，`rw tui` 会停止 agent 和检查、删除试跑副本、记录 `run_stopped`、释放目录，并以 129 退出。
 
 ## 连接编程 agent
 

@@ -1,5 +1,6 @@
 """Exercise the release binary with python3 -B src-tauri/src/tui/pty_tests.py PATH_TO_RW."""
 
+import codecs
 import fcntl
 import json
 import os
@@ -17,6 +18,7 @@ import time
 RW = str(Path(sys.argv[1]).resolve())
 LIBTEST = "--libtest" in sys.argv
 CSI = re.compile(rb"\033\[[0-9;?<>=]*[ -/]*[@-~]")
+PARTIAL_CSI = re.compile(rb"\033(?:\[[0-9;?<>=]*[ -/]*)?\Z")
 AGENT = r'''#!/usr/bin/env python3
 import json, os, sys, time
 from pathlib import Path
@@ -58,11 +60,12 @@ for line in sys.stdin:
 
 
 class Terminal:
-    def __init__(self, *args, controlling=False, size=(100, 28)):
+    def __init__(self, *args, controlling=False, size=(100, 28), environ=None):
         self.master, self.slave = os.openpty()
         self.original = termios.tcgetattr(self.slave)
         self.size(*size)
-        env = dict(os.environ, SHELL=str(shell), TERM="xterm-256color", NO_COLOR="1",
+        env = dict(os.environ if environ is None else environ,
+                   SHELL=str(shell), TERM="xterm-256color", NO_COLOR="1",
                    OBSERVED=str(observed), RW_STATE_DIR=str(state))
         argv = ["tui", "--repo", str(root), "--agent", str(agent), "--verify",
                 "test -f setup && test ! -f hidden && echo '1 passed'", "--setup",
@@ -76,6 +79,8 @@ class Terminal:
                                      stderr=self.slave, start_new_session=True, env=env,
                                      preexec_fn=claim)
         self.data = b""
+        self.pending = b""
+        self.decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
         self.mark = 0
         self.x=self.y=0
         self.canvas={}
@@ -111,9 +116,15 @@ class Terminal:
                 return False
             previous = len(self.data)
             self.data += chunk
+            # A PTY read can split a cursor command or a UTF-8 character.
+            chunk = self.pending + chunk
+            partial = PARTIAL_CSI.search(chunk)
+            self.pending = partial.group() if partial else b""
+            if partial:
+                chunk = chunk[:partial.start()]
             # Ratatui sends only changed cells. Reassemble absolute cursor writes.
             def draw(text):
-                for ch in text.decode(errors="replace"):
+                for ch in self.decoder.decode(text):
                     if ch=="\r": self.x=0
                     elif ch=="\n": self.y+=1
                     else:
@@ -238,6 +249,9 @@ def lifecycle():
         t.expect(b"Trust this folder?")
         t.send(b"y\r\r")
         t.expect(b"passed in a fresh copy")
+        t.expect(b"1 file pending")
+        t.expect(b"1 test . exit 0")
+        t.expect(b"writes 1 file to")
         assert "dfuqatcey?\n\none\ntwo" in json.loads(observed.read_text().splitlines()[0])[0]
         typed(t)
         t.send(b"\x1b[200~/accept\ny\n\x1b[201~\r")
@@ -565,7 +579,9 @@ with TemporaryDirectory() as temp:
         broken = root
         root = base/"healthy"
         root.mkdir()
-        with Terminal() as t:
+        # An unrelated exported value can redact part of the temporary path.
+        clean = {k: os.environ[k] for k in ("PATH", "HOME", "TMPDIR", "LANG") if k in os.environ}
+        with Terminal(environ=clean) as t:
             t.expect(b"Describe the change")
             assert str(broken).encode() in t.data and b"Invalid trial id." in t.data
             finish(t)

@@ -127,7 +127,11 @@ rw tui --repo . --verify "pnpm test:ui"
 | `/shell`, `/help`, `//` | Open a shell in the real folder, list commands or start an instruction with a slash. |
 | `Ctrl+U`, `Ctrl+C`, `Ctrl+D`, `/quit`, `/exit` | Clear the draft. Ctrl+C stops or clears, twice quits. The last three quit. |
 
-The minimum size is 60 x 16. Below it the screen shows one line: "Resize to at least 60 x 16." `--color never`, `NO_COLOR` and `--ascii` remove colour and box-drawing characters. In an interactive terminal, `rw` alone opens `rw tui`. `rw tui` needs a real terminal. Use `rw run` in scripts. If the terminal goes away during a session, `rw tui` stops the agent and the check, removes the trial copies, records `run_stopped`, releases the folder and exits with 129.
+The minimum size is 60 x 16. Smaller terminals display "Resize to at least 60 x 16."
+
+Set `NO_COLOR=1` or pass `--color never` to turn off colour. Use `--ascii` to replace box-drawing characters and symbols with ASCII. For both, run `rw tui --ascii --color never`.
+
+In an interactive terminal, `rw` alone opens `rw tui`. `rw tui` needs a real terminal. Use `rw run` in scripts. If the terminal goes away during a session, `rw tui` stops the agent and the check, removes the trial copies, records `run_stopped`, releases the folder and exits with 129.
 
 ## Connect a coding agent
 
