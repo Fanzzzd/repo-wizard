@@ -208,6 +208,7 @@ class Offline(unittest.TestCase):
             with self.subTest(attempts=attempts), self.assertRaises(ValueError):
                 audit(*attempts)
 
+    @unittest.skipUnless(HELPER_BIN.is_file(), "external guest helper unavailable")
     def test_guest_helper_elf(self):
         data = HELPER_BIN.read_bytes()
         self.assertEqual(data[:7], b"\x7fELF\x02\x01\x01")
@@ -386,7 +387,11 @@ class Matrix(unittest.TestCase):
 
     def make_kit(self, version, kit):
         # Run the public scorer unchanged with synthetic data and commitment hashes.
-        shutil.copyfile(kit / "score.py", self.public / "score.py")
+        scorer = kit / "score.py"
+        if scorer.is_file():
+            shutil.copyfile(scorer, self.public / "score.py")
+        else:
+            (self.public / "score.py").write_text('raise SystemExit("external scorer unavailable")\n')
         route = dict(r.ROUTE, contract=version)
         ids = sorted([f"synthetic-{i}" for i in range(8)],
                      key=lambda k: broker.digest((f"rw-v{version}-order:" + k).encode()))
@@ -510,6 +515,7 @@ class Matrix(unittest.TestCase):
     def fail_unexpected(self, cmd):
         raise AssertionError(f"unexpected external command {cmd}")
 
+    @unittest.skipUnless((r.PUBLIC / "score.py").is_file(), "external v5 scorer unavailable")
     def test_four_waves_real_scorer(self):
         self.setup_failures = 1
         r.supervise(self.args)
@@ -552,6 +558,7 @@ class Matrix(unittest.TestCase):
             checksum, rel = line.split("  ")
             self.assertEqual(r.sha(self.out / rel), checksum)
 
+    @unittest.skipUnless((V6_PUBLIC / "score.py").is_file(), "external v6 scorer unavailable")
     def test_v6_real_scorer(self):
         self.make_kit("6.0", V6_PUBLIC)
         self.py = None
