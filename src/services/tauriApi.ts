@@ -29,6 +29,7 @@ import type {
   StepFile,
   TrialRequest,
 } from '../types';
+import type { DeleteTaskOutcome } from '../app/types';
 import { AppError } from '../lib/error';
 
 interface IgnoreSettings {
@@ -340,9 +341,14 @@ export const taskClearPending = (target: TaskTarget) =>
 export const taskDelete = (
   target: Omit<TaskTarget, 'expectedGeneration'> & {
     expectedGeneration: number | null;
+    repoPath: string;
+    removeWorktree: boolean;
+    force: boolean;
   }
 ) =>
-  inFolder(target.rootPath, () => invoke<void>('task_delete', { ...target }));
+  inFolder(target.rootPath, () =>
+    invoke<DeleteTaskOutcome>('task_delete', { ...target })
+  );
 export const taskAmendStep = (
   target: TaskTarget,
   stepId: string,

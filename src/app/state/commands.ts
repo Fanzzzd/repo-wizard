@@ -664,22 +664,26 @@ export const DeleteTask = Command.make(
   {
     args: {
       rootPath: str,
+      repoPath: str,
       id: str,
       generation: S.NullOr(S.Number),
       removeWorktree: S.Boolean,
       force: S.Boolean,
     },
   },
-  ({ rootPath, id, generation, removeWorktree, force }) =>
+  ({ rootPath, repoPath, id, generation, removeWorktree, force }) =>
     task('delete-task', async () => {
-      if (!api.hasTauriIpc())
-        return M.TaskDeleted({ id, removeWorktree, force });
-      await api.taskDelete({
-        rootPath,
-        taskId: id,
-        expectedGeneration: generation,
-      });
-      return M.TaskDeleted({ id, removeWorktree, force });
+      const outcome = api.hasTauriIpc()
+        ? await api.taskDelete({
+            rootPath,
+            repoPath,
+            taskId: id,
+            expectedGeneration: generation,
+            removeWorktree,
+            force,
+          })
+        : { status: 'deleted' as const, worktreeRemoved: removeWorktree };
+      return M.TaskDeletionResult({ id, outcome });
     })
 );
 export const TerminalAction = Command.make(

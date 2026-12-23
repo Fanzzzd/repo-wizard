@@ -500,6 +500,7 @@ pub async fn worktree_is_clean(path: &Path) -> Result<bool> {
     let status = run_git_command(
         path,
         &[
+            "--no-optional-locks",
             "status",
             "--porcelain",
             "--untracked-files=normal",
@@ -510,6 +511,14 @@ pub async fn worktree_is_clean(path: &Path) -> Result<bool> {
     )
     .await?;
     Ok(status.is_empty())
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(super) enum WorktreeRefusal {
+    #[error("Worktree has uncommitted changes or ignored files. Commit, stash, or move them, or explicitly confirm force removal to discard them.")]
+    Dirty,
+    #[error("The worktree is locked. Unlock it in Git before removing it.")]
+    Locked,
 }
 
 pub async fn remove_worktree(repo_path: &Path, worktree_path: &Path, force: bool) -> Result<()> {
@@ -545,12 +554,14 @@ async fn remove_worktree_with_root(
         bail!("Refusing to remove a directory that replaced a missing worktree");
     }
 
-    if !force
-        && !entry.prunable
-        && !entry.is_locked
-        && !worktree_is_clean(Path::new(&entry.path)).await?
-    {
-        bail!("Worktree has uncommitted changes or ignored files. Commit, stash, or move them, or explicitly confirm force removal to discard them.");
+    if entry.is_locked {
+        bail!(WorktreeRefusal::Locked);
+    }
+    if !entry.prunable && !entry.is_managed {
+        bail!("Only managed worktrees can be removed.");
+    }
+    if !force && !entry.prunable && !worktree_is_clean(Path::new(&entry.path)).await? {
+        bail!(WorktreeRefusal::Dirty);
     }
 
     let mut args = vec!["worktree", "remove"];
@@ -559,13 +570,6 @@ async fn remove_worktree_with_root(
     }
     args.extend(["--", &entry.path]);
     run_git_command(repo_path, &args, MAX_METADATA_OUTPUT_BYTES).await?;
-    // The calling checkout may itself have just been removed.
-    run_git_command(
-        Path::new(&entries[0].path),
-        &["worktree", "prune"],
-        MAX_METADATA_OUTPUT_BYTES,
-    )
-    .await?;
     Ok(())
 }
 

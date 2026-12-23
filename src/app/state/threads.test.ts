@@ -56,8 +56,8 @@ const instructions = (value: string) =>
   M.SetField({ field: 'instructions', value });
 const select = (id: string) => M.SelectThread({ id });
 /** The engine's answer once a task's saved state is gone. */
-const taskDeleted = (id: string, removeWorktree = false, force = false) =>
-  M.TaskDeleted({ id, removeWorktree, force });
+const taskDeleted = (id: string, worktreeRemoved = false) =>
+  M.TaskDeletionResult({ id, outcome: { status: 'deleted', worktreeRemoved } });
 const round = (m: AppModel) => activeRound(activeThread(m)!);
 const argsOf = (jobs: readonly Job[], name: string) =>
   (jobs.find(job => job.name === name) as { args?: unknown } | undefined)?.args;
@@ -171,29 +171,39 @@ async function complete(t: ReturnType<typeof transition>, name: string) {
 }
 function mockDesktop() {
   const store = new Map<string, string>();
-  const invoke = vi.fn(async (cmd: string, args: Record<string, unknown>) => {
-    switch (cmd) {
-      case 'list_worktrees':
-        return [main, linked];
-      case 'list_directory_recursive':
-        return tree(String(args.path));
-      case 'get_git_status':
-        return { hasStagedChanges: false, hasUnstagedChanges: true };
-      case 'create_worktree':
-        return linked;
-      case 'remove_worktree':
-        if (!args.force) throw Error('Worktree has uncommitted changes.');
-        return null;
-      case 'task_delete':
-        return null;
-      case 'is_binary_file':
-        return false;
-      case 'read_file_content':
-        return 'source';
-      default:
-        throw Error('Unexpected command ' + cmd);
+  const invoke = vi.fn(
+    async (cmd: string, args: Record<string, unknown>): Promise<unknown> => {
+      switch (cmd) {
+        case 'list_worktrees':
+          return [main, linked];
+        case 'list_directory_recursive':
+          return tree(String(args.path));
+        case 'get_git_status':
+          return { hasStagedChanges: false, hasUnstagedChanges: true };
+        case 'create_worktree':
+          return linked;
+        case 'remove_worktree':
+          if (!args.force) throw Error('Worktree has uncommitted changes.');
+          return null;
+        case 'task_delete':
+          return args.removeWorktree && !args.force
+            ? {
+                status: 'refused',
+                kind: 'dirty_worktree',
+                can_force: true,
+                reload_task: false,
+                message: 'Local edits would be lost.',
+              }
+            : { status: 'deleted', worktreeRemoved: !!args.removeWorktree };
+        case 'is_binary_file':
+          return false;
+        case 'read_file_content':
+          return 'source';
+        default:
+          throw Error('Unexpected command ' + cmd);
+      }
     }
-  });
+  );
   vi.stubGlobal('window', {
     __TAURI_INTERNALS__: {
       invoke: (cmd: string, args: Record<string, unknown>) => invoke(cmd, args),
@@ -717,7 +727,6 @@ describe('Thread workbench', () => {
     expect(prompt.forceRequired).toBe(false);
     const force = M.DeleteThread({ id, removeWorktree: true, force: true });
     expect(transition(prompt, force).jobs).toHaveLength(0);
-    // The engine drops the task's state, then Git is asked for the checkout.
     const asked = transition(
       prompt,
       M.DeleteThread({ id, removeWorktree: true })
@@ -727,34 +736,35 @@ describe('Thread workbench', () => {
       'remove_worktree',
       expect.anything()
     );
-    const cleared = await complete(asked, 'DeleteTask');
-    expect(invoke).toHaveBeenLastCalledWith('task_delete', {
+    const dirty = await complete(asked, 'DeleteTask');
+    const args = {
       rootPath: linked.path,
+      repoPath: root,
       taskId: id,
       expectedGeneration: null,
+      removeWorktree: true,
+    };
+    expect(invoke).toHaveBeenLastCalledWith('task_delete', {
+      ...args,
+      force: false,
     });
-    expect(cleared.jobs.map(job => job.name)).toEqual(['RemoveWorktree']);
-    const dirty = await complete(cleared, 'RemoveWorktree');
     expect(dirty.model).toMatchObject({
       forceRequired: true,
       modal: 'deleteThread',
       activeThreadId: id,
       worktreeBusy: false,
     });
-    expect(invoke).toHaveBeenLastCalledWith('remove_worktree', {
-      repoPath: root,
-      worktreePath: linked.path,
-      force: false,
-    });
     const removed = await complete(
-      await complete(transition(dirty.model, force), 'DeleteTask'),
-      'RemoveWorktree'
+      transition(dirty.model, force),
+      'DeleteTask'
     );
-    expect(invoke).toHaveBeenLastCalledWith('remove_worktree', {
-      repoPath: root,
-      worktreePath: linked.path,
+    expect(invoke).toHaveBeenLastCalledWith('task_delete', {
+      ...args,
       force: true,
     });
+    expect(invoke.mock.calls.map(([name]) => name)).not.toContain(
+      'remove_worktree'
+    );
     expect(removed.model.rootPath).toBe(root);
     expect(removed.model.threads).toHaveLength(1);
     expect(removed.model.worktrees).toEqual([main]);
@@ -1260,10 +1270,7 @@ describe('Opening another project', () => {
       id,
       rootPath: root,
     });
-    const deleted = transition(
-      deleting.model,
-      M.TaskDeleted({ id, removeWorktree: false, force: false })
-    );
+    const deleted = transition(deleting.model, taskDeleted(id));
     expectHomeDraft(deleted);
     expect(deleted.model.activeThreadId).not.toBe(id);
     expect(projectData(deleted.model).activeThreadId).toBe(
@@ -2196,7 +2203,7 @@ describe('A worktree removed outside the app', () => {
     expect(taskOf(restored.model, id).task).toBeNull();
     expect(sent(restored.jobs)).not.toContain(linked.path);
     for (const [model, rootPath, generation] of [
-      [gone, task.root, task.generation],
+      [gone, task.root, null],
       [restored.model, linked.path, null],
     ] as const) {
       const deleting = transition(model, remove);
@@ -2204,17 +2211,20 @@ describe('A worktree removed outside the app', () => {
       expect(taskOf(deleting.model, id)).toBeDefined();
       expect(argsOf(deleting.jobs, 'DeleteTask')).toEqual({
         rootPath,
+        repoPath: root,
         id,
         generation,
         removeWorktree: false,
         force: false,
       });
-      invoke.mockResolvedValueOnce(null);
       const deleted = await complete(deleting, 'DeleteTask');
       expect(invoke).toHaveBeenLastCalledWith('task_delete', {
         rootPath,
         taskId: id,
         expectedGeneration: generation,
+        repoPath: root,
+        removeWorktree: false,
+        force: false,
       });
       expect(deleted.model.threads.map(s => s.id)).toEqual([homeId]);
       expect(deleted.model).toMatchObject({
@@ -2371,7 +2381,8 @@ describe('Deleting a task', () => {
             expect(argsOf(asking.jobs, 'DeleteTask')).toEqual({
               rootPath: source === 'read' ? task.root : linked.path,
               id,
-              generation: source === 'read' ? task.generation : null,
+              repoPath: root,
+              generation: present && source === 'read' ? task.generation : null,
               removeWorktree,
               force: false,
             });
@@ -2394,52 +2405,22 @@ describe('Deleting a task', () => {
               taskDeleted(id, removeWorktree)
             );
             expect(answered.toasts).toEqual([]);
-            if (!removeWorktree) {
-              expect(answered.jobs).toEqual([]);
-              expect(ids(answered.model)).toEqual([homeId]);
-              expect(answered.model.worktrees).toEqual(start.worktrees);
-              expect(answered.model).toMatchObject({
-                activeThreadId: homeId,
-                rootPath: root,
-                worktreeBusy: false,
-                modal: null,
-                threadTarget: null,
-              });
-              expect(stored(answered.model).threads?.map(s => s.id)).toEqual([
-                homeId,
-              ]);
-              return;
-            }
-            // The checkout goes next, straight from the engine's answer.
-            expect(names(answered.jobs)).toEqual(['RemoveWorktree']);
-            expect(argsOf(answered.jobs, 'RemoveWorktree')).toEqual({
-              repoPath: root,
-              id,
-              worktreePath: linked.path,
-              force: false,
-            });
-            expect(taskOf(answered.model, id)).toMatchObject({ task: null });
-            expect(answered.model).toMatchObject({
-              worktreeBusy: true,
-              modal: 'deleteThread',
-              threadTarget: id,
-              worktreeError: '',
-            });
-            expect(answered.model.worktrees).toEqual(start.worktrees);
-            const removed = transition(
-              answered.model,
-              M.WorktreeRemoved({ id })
+            expect(answered.jobs).toEqual([]);
+            expect(ids(answered.model)).toEqual([homeId]);
+            expect(answered.model.worktrees).toEqual(
+              removeWorktree ? [main] : start.worktrees
             );
-            expect(removed.jobs).toEqual([]);
-            expect(ids(removed.model)).toEqual([homeId]);
-            expect(removed.model.worktrees).toEqual([main]);
-            expect(removed.model).toMatchObject({
+            expect(answered.model).toMatchObject({
               activeThreadId: homeId,
+              rootPath: root,
               worktreeBusy: false,
               modal: null,
               threadTarget: null,
               forceRequired: false,
             });
+            expect(stored(answered.model).threads?.map(s => s.id)).toEqual([
+              homeId,
+            ]);
           });
 
   it('opens no archived task on load, so only the engine knows what it holds', () => {
@@ -2459,6 +2440,10 @@ describe('Deleting a task', () => {
       const { invoke } = mockDesktop();
       const { id, homeId, start } = arrange('archived', 'restarted', true);
       const prompt = step(start, M.DeleteThread({ id }));
+      invoke.mockResolvedValueOnce({
+        status: 'deleted',
+        worktreeRemoved: removeWorktree,
+      });
       const cleared = await complete(
         transition(prompt, M.DeleteThread({ id, removeWorktree })),
         'DeleteTask'
@@ -2466,35 +2451,26 @@ describe('Deleting a task', () => {
       expect(invoke.mock.calls).toEqual([
         [
           'task_delete',
-          { rootPath: linked.path, taskId: id, expectedGeneration: null },
+          {
+            rootPath: linked.path,
+            repoPath: root,
+            taskId: id,
+            expectedGeneration: null,
+            removeWorktree,
+            force: false,
+          },
         ],
       ]);
-      if (!removeWorktree) {
-        expect(cleared.jobs).toEqual([]);
-        expect(ids(cleared.model)).toEqual([homeId]);
-        expect(cleared.model.worktrees).toEqual([main, linked]);
-        continue;
-      }
-      expect(ids(cleared.model)).toEqual(ids(start));
-      invoke.mockResolvedValueOnce(null);
-      const removed = await complete(cleared, 'RemoveWorktree');
-      expect(invoke.mock.calls.map(([name]) => name)).toEqual([
-        'task_delete',
-        'remove_worktree',
-      ]);
-      expect(invoke).toHaveBeenLastCalledWith('remove_worktree', {
-        repoPath: root,
-        worktreePath: linked.path,
-        force: false,
-      });
-      expect(removed.toasts).toEqual([]);
-      expect(ids(removed.model)).toEqual([homeId]);
-      expect(removed.model.worktrees).toEqual([main]);
-      expect(removed.model).toMatchObject({ worktreeBusy: false, modal: null });
+      expect(cleared.jobs).toEqual([]);
+      expect(ids(cleared.model)).toEqual([homeId]);
+      expect(cleared.model.worktrees).toEqual(
+        removeWorktree ? [main] : [main, linked]
+      );
+      expect(cleared.model).toMatchObject({ worktreeBusy: false, modal: null });
     }
   });
 
-  it('retries a dirty checkout with force: the engine is asked again and has nothing left to delete', async () => {
+  it('offers force only after a typed refusal and lets the user keep the files', async () => {
     const { invoke } = mockDesktop();
     const { id, homeId, start } = arrange('archived', 'restarted', true);
     const remove = M.DeleteThread({ id, removeWorktree: true }),
@@ -2505,12 +2481,9 @@ describe('Deleting a task', () => {
     expect(early.jobs).toEqual([]);
     expect(early.toasts[0]?.title).toBe('Try normal removal first.');
 
-    const dirty = await complete(
-      await complete(transition(prompt, remove), 'DeleteTask'),
-      'RemoveWorktree'
-    );
+    const dirty = await complete(transition(prompt, remove), 'DeleteTask');
     expect(dirty.toasts).toEqual([
-      { title: 'Worktree has uncommitted changes.', type: 'error' },
+      { title: 'Local edits would be lost.', type: 'error' },
     ]);
     expect(dirty.jobs).toEqual([]);
     expect(dirty.model).toMatchObject({
@@ -2518,7 +2491,7 @@ describe('Deleting a task', () => {
       threadTarget: id,
       worktreeBusy: false,
       forceRequired: true,
-      worktreeError: 'Worktree has uncommitted changes.',
+      worktreeError: 'Local edits would be lost.',
     });
     // The task is still listed, in its checkout, with nothing read into it.
     expect(taskOf(dirty.model, id)).toMatchObject({
@@ -2541,6 +2514,7 @@ describe('Deleting a task', () => {
     const retry = transition(dirty.model, force);
     expect(names(retry.jobs)).toEqual(['DeleteTask']);
     expect(argsOf(retry.jobs, 'DeleteTask')).toEqual({
+      repoPath: root,
       rootPath: linked.path,
       id,
       generation: null,
@@ -2553,22 +2527,13 @@ describe('Deleting a task', () => {
       forceRequired: true,
       worktreeError: '',
     });
-    const again = await complete(retry, 'DeleteTask');
-    expect(names(again.jobs)).toEqual(['RemoveWorktree']);
-    expect(argsOf(again.jobs, 'RemoveWorktree')).toMatchObject({ force: true });
-    expect(ids(again.model)).toEqual(ids(start));
-    const removed = await complete(again, 'RemoveWorktree');
-    expect(
-      invoke.mock.calls.map(([name, args]) => [
-        name,
-        name === 'task_delete' ? args.expectedGeneration : args.force,
-      ])
-    ).toEqual([
-      ['task_delete', null],
-      ['remove_worktree', false],
-      ['task_delete', null],
-      ['remove_worktree', true],
-    ]);
+    const removed = await complete(retry, 'DeleteTask');
+    expect(invoke.mock.calls.map(([name, args]) => [name, args.force])).toEqual(
+      [
+        ['task_delete', false],
+        ['task_delete', true],
+      ]
+    );
     expect(removed.toasts).toEqual([]);
     expect(removed.jobs).toEqual([]);
     expect(ids(removed.model)).toEqual([homeId]);
@@ -2590,6 +2555,177 @@ describe('Deleting a task', () => {
     expect(ids(kept.model)).toEqual([homeId]);
     expect(kept.model.worktrees).toEqual([main, linked]);
     expect(kept.model).toMatchObject({ modal: null, forceRequired: false });
+  });
+
+  for (const archived of [false, true])
+    it(`keeps the accepted task through dirty Cancel and relaunch for an ${archived ? 'archived' : 'active'} row`, async () => {
+      const { invoke } = mockDesktop();
+      const home = desktop();
+      const side = step(
+        home,
+        M.NewThreadInWorktree({ worktreePath: linked.path })
+      );
+      const id = side.activeThreadId!;
+      const applied = demo('applied');
+      const task = { ...applied.task!, id, root: linked.path, generation: 12 };
+      const read = M.TaskLoaded({
+        owner: id,
+        task,
+        review: applied.review,
+        viewing: null,
+        marks: { '1': 'Applied' },
+      });
+      const loaded = step({ ...side, loading: false }, read);
+      const start = archived
+        ? step(
+            loaded,
+            select(home.activeThreadId!),
+            M.ArchiveThread({ id, archived: true })
+          )
+        : loaded;
+      const prompt = step({ ...start, loading: false }, M.DeleteThread({ id }));
+      const refused = await complete(
+        transition(prompt, M.DeleteThread({ id, removeWorktree: true })),
+        'DeleteTask'
+      );
+      expect(refused.model.forceRequired).toBe(true);
+      expect(refused.model.threads).toEqual(prompt.threads);
+      const cancel = step(refused.model, M.CloseModal());
+      expect(cancel).toMatchObject({
+        worktreeBusy: false,
+        worktreeError: '',
+        modal: null,
+        forceRequired: false,
+        threadTarget: null,
+      });
+      expect(taskOf(cancel, id)).toMatchObject({
+        archived,
+        task,
+        review: applied.review,
+        marks: { '1': 'Applied' },
+      });
+      const restarted = load(initialModel(), root, stored(cancel), [
+        main,
+        linked,
+      ]).model;
+      for (const state of [cancel, restarted]) {
+        const opened = archived
+          ? step(
+              { ...state, loading: false },
+              M.ArchiveThread({ id, archived: false }),
+              select(id)
+            )
+          : state;
+        const ready = step(
+          { ...opened, loading: false },
+          ...(state === restarted ? [read] : [])
+        );
+        expect(ready.task).toEqual(task);
+        expect(ready.review?.receipt.verdict_id).toBe('applied');
+        expect(
+          argsOf(transition(ready, M.UndoTrial()).jobs, 'UndoTrial')
+        ).toEqual({
+          taskId: id,
+          rootPath: linked.path,
+          expectedGeneration: task.generation,
+        });
+        expect(step(connected(ready), M.RunAcpSingle()).runs[0]).toMatchObject({
+          taskId: id,
+          generation: task.generation,
+          rootPath: linked.path,
+        });
+      }
+      const removed = await complete(
+        transition(
+          refused.model,
+          M.DeleteThread({ id, removeWorktree: true, force: true })
+        ),
+        'DeleteTask'
+      );
+      expect(invoke).toHaveBeenLastCalledWith(
+        'task_delete',
+        expect.objectContaining({
+          taskId: id,
+          expectedGeneration: 12,
+          force: true,
+        })
+      );
+      expect(ids(removed.model)).not.toContain(id);
+      expect(removed.model.worktrees).toEqual([main]);
+    });
+
+  it('reloads unseen work on either deletion choice without losing the archived row', async () => {
+    const { invoke } = mockDesktop();
+    const { id, start, task } = arrange('archived', 'restarted', true);
+    for (const removeWorktree of [false, true]) {
+      const prompt = step(start, M.DeleteThread({ id }));
+      invoke.mockResolvedValueOnce({
+        status: 'refused',
+        kind: 'unseen_pending',
+        message: refusal,
+        can_force: false,
+        reload_task: true,
+      });
+      const refused = await complete(
+        transition(prompt, M.DeleteThread({ id, removeWorktree })),
+        'DeleteTask'
+      );
+      expect(refused.model.threads).toEqual(prompt.threads);
+      expect(refused.model.forceRequired).toBe(false);
+      expect(argsOf(refused.jobs, 'OpenTask')).toEqual({
+        owner: id,
+        rootPath: linked.path,
+      });
+      const refreshed = { ...task, generation: 23 };
+      invoke.mockResolvedValueOnce(refreshed).mockResolvedValueOnce(null);
+      const loaded = await complete(refused, 'OpenTask');
+      expect(taskOf(loaded.model, id)).toMatchObject({
+        archived: true,
+        task: refreshed,
+      });
+      const retry = transition(
+        loaded.model,
+        M.DeleteThread({ id, removeWorktree })
+      );
+      expect(argsOf(retry.jobs, 'DeleteTask')).toMatchObject({
+        generation: 23,
+      });
+    }
+  });
+
+  it('leaves the task intact when a standalone result needs a removal decision', async () => {
+    const { invoke } = mockDesktop();
+    const { id, start } = arrange('archived', 'read', true);
+    const message = 'rw run abc is waiting for review.';
+    invoke.mockResolvedValueOnce({
+      status: 'refused',
+      kind: 'standalone_pending',
+      message,
+      can_force: true,
+      reload_task: false,
+    });
+    const prompt = step(start, M.DeleteThread({ id }));
+    const refused = await complete(
+      transition(prompt, M.DeleteThread({ id, removeWorktree: true })),
+      'DeleteTask'
+    );
+    expect(refused.model).toMatchObject({
+      worktreeError: message,
+      forceRequired: true,
+      modal: 'deleteThread',
+    });
+    expect(step(refused.model, M.CloseModal()).threads).toEqual(start.threads);
+    for (const force of [false, true]) {
+      const result = await complete(
+        transition(
+          refused.model,
+          M.DeleteThread({ id, removeWorktree: force, force })
+        ),
+        'DeleteTask'
+      );
+      expect(ids(result.model)).not.toContain(id);
+      expect(result.model.worktrees).toEqual(force ? [main] : [main, linked]);
+    }
   });
 
   it('keeps the task and frees the list when the engine will not delete it', async () => {
@@ -2618,7 +2754,7 @@ describe('Deleting a task', () => {
         modal: 'deleteThread',
         threadTarget: id,
         forceRequired: false,
-        worktreeError: '',
+        worktreeError: error,
       });
       // The dialog closes, the list answers, and the delete can be asked again.
       expect(step(failed.model, M.CloseModal())).toMatchObject({

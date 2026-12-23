@@ -375,7 +375,7 @@ function update(t: Transition, msg: AppMessage): void {
     case 'DeleteThread':
     case 'CreateWorktreeThread':
     case 'WorktreeCreated':
-    case 'TaskDeleted':
+    case 'TaskDeletionResult':
     case 'WorktreeChecked':
     case 'CleanupWorktree':
     case 'WorktreeRemoved':
@@ -845,6 +845,7 @@ function update(t: Transition, msg: AppMessage): void {
         modal: null,
         menu: null,
         forceRequired: false,
+        worktreeError: '',
         threadTarget: null,
       });
       break;
@@ -1273,15 +1274,15 @@ function update(t: Transition, msg: AppMessage): void {
               : m.loadVersion)
       )
         break;
-      if (scope === 'delete-task') patch({ worktreeBusy: false });
-      if (scope === 'create-worktree' || scope === 'remove-worktree')
+      if (
+        scope === 'delete-task' ||
+        scope === 'create-worktree' ||
+        scope === 'remove-worktree'
+      )
         patch({
           worktreeBusy: false,
           worktreeError: msg.error,
-          forceRequired:
-            m.modal === 'deleteThread' &&
-            scope === 'remove-worktree' &&
-            /uncommitted changes/i.test(msg.error),
+          forceRequired: false,
         });
       if (scope === 'workspace' || scope === 'demo') patch({ loading: false });
       if (scope === 'file') patch({ fileLoading: false, fileError: msg.error });

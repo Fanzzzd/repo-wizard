@@ -871,6 +871,101 @@ describe('Trial run on the desktop', () => {
     again.expect(button('Settled (1)')).toHaveCount(1);
   });
 
+  for (const archived of [false, true])
+    it(`shows the same ladder and Undo after Cancel on an ${archived ? 'archived' : 'active'} task`, () => {
+      const rootPath = '/shop',
+        side = localTree('/shop-side', 'feature', true);
+      const home = step(
+        initialModel(),
+        M.LoadedWorkspace({
+          version: 0,
+          rootPath,
+          project,
+          worktrees: [localTree(rootPath), side],
+          tree: {
+            name: 'shop',
+            path: rootPath,
+            isDirectory: true,
+            children: [],
+          },
+        })
+      );
+      const checkout = step(
+        home,
+        M.NewThreadInWorktree({ worktreePath: side.path })
+      );
+      const id = checkout.activeThreadId!;
+      const applied = sampleModel({ state: 'applied' });
+      const task = { ...applied.task!, root: side.path, id };
+      const written = step(
+        { ...checkout, loading: false },
+        M.TaskLoaded({
+          owner: id,
+          task,
+          review: applied.review,
+          viewing: null,
+          marks: {},
+        })
+      );
+      const before = show(written);
+      const boundary = Locator.inside(
+        Locator.className('rw-ladder-wide'),
+        Locator.className('rw-folder-label')
+      );
+      const label = textOf(before.get(boundary) as Shown);
+      expect(label).toContain('accepted');
+      const start = archived
+        ? step(
+            written,
+            M.SelectThread({ id: home.activeThreadId! }),
+            M.ArchiveThread({ id, archived: true })
+          )
+        : written;
+      for (const kind of ['dirty_worktree', 'standalone_pending'] as const) {
+        const message =
+          kind === 'dirty_worktree'
+            ? 'Changed files would be lost.'
+            : 'rw run abc is waiting for review.';
+        const refused = step(
+          { ...start, loading: false },
+          M.DeleteThread({ id }),
+          M.DeleteThread({ id, removeWorktree: true }),
+          M.TaskDeletionResult({
+            id,
+            outcome: {
+              status: 'refused',
+              kind,
+              message,
+              can_force: true,
+              reload_task: false,
+            },
+          })
+        );
+        const modal = show(refused);
+        modal.expect(Locator.text(message)).toHaveCount(1);
+        for (const name of ['Keep files on disk', 'Force remove', 'Cancel'])
+          modal.expect(button(name)).toHaveCount(1);
+        const cancel = step(refused, M.CloseModal());
+        const ready = archived
+          ? step(
+              cancel,
+              M.ArchiveThread({ id, archived: false }),
+              M.SelectThread({ id })
+            )
+          : cancel;
+        const after = show(ready);
+        after.expect(boundary).toHaveText(label);
+        for (const layout of ['rw-ladder-wide', 'rw-ladder-small'])
+          after
+            .expect(
+              Locator.inside(Locator.className(layout), button('Undo write'))
+            )
+            .toHaveCount(1);
+        expect(ready.task?.steps).toEqual(task.steps);
+        expect(ready.review?.receipt.verdict_id).toBe('applied');
+      }
+    });
+
   it('keeps removed history on main and explains why it cannot be resumed', () => {
     const rootPath = '/shop';
     const side = localTree('/shop-side', 'feature', true);
@@ -900,10 +995,9 @@ describe('Trial run on the desktop', () => {
     const draft = step(
       { ...kept, loading: false },
       M.DeleteThread({ id: home.activeThreadId! }),
-      M.TaskDeleted({
+      M.TaskDeletionResult({
         id: home.activeThreadId!,
-        removeWorktree: false,
-        force: false,
+        outcome: { status: 'deleted', worktreeRemoved: false },
       }),
       M.ToggleSettled()
     );
@@ -1002,7 +1096,10 @@ describe('Trial run on the desktop', () => {
     expect(deleting.model.threads).toContain(kept);
     const deleted = step(
       deleting.model,
-      M.TaskDeleted({ id, removeWorktree: false, force: false })
+      M.TaskDeletionResult({
+        id,
+        outcome: { status: 'deleted', worktreeRemoved: false },
+      })
     );
     expect(deleted.threads.map(s => s.id)).toEqual([home.activeThreadId]);
     // A task whose folder is in place carries no such line.

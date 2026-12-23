@@ -724,33 +724,28 @@ export function updateThreads(t: Transition, msg: AppMessage) {
     activate(t, s);
   }
   if (!active) return;
-  // The engine's answer names its task, so it is heard whatever the dialog
-  // shows by now. Nothing else takes a task off the list or starts on its
-  // checkout.
-  if (msg._tag === 'TaskDeleted') {
+  if (msg._tag === 'TaskDeletionResult') {
     const s = m.threads.find(s => s.id === msg.id);
     if (!s) return patch({ worktreeBusy: false });
-    if (!msg.removeWorktree) return removeSession(t, s, false);
-    // The saved state is gone and the checkout is next. The task stays
-    // listed until Git has removed it, so a refusal can be read and retried.
+    const { outcome } = msg;
+    if (outcome.status === 'deleted') {
+      if (outcome.worktreeRemoved) {
+        for (const shell of m.shells.filter(x => x.cwd === s.worktreePath))
+          issue(cmd.TerminalAction.make({ action: 'evict', target: shell.id }));
+      }
+      return removeSession(t, s, outcome.worktreeRemoved);
+    }
     patch({
-      threads: m.threads.map(item =>
-        item === s ? { ...item, task: null } : item
-      ),
-      ...(m.activeThreadId === s.id ? { task: null } : {}),
-      threadTarget: s.id,
-      modal: 'deleteThread',
-      worktreeBusy: true,
-      worktreeError: '',
+      worktreeBusy: false,
+      forceRequired: outcome.can_force,
+      worktreeError: outcome.message,
+      ...(outcome.can_force
+        ? { modal: 'deleteThread' as const, threadTarget: s.id }
+        : {}),
     });
-    return issue(
-      cmd.RemoveWorktree.make({
-        repoPath: projectPath(m),
-        id: s.id,
-        worktreePath: s.worktreePath,
-        force: msg.force,
-      })
-    );
+    if (outcome.reload_task)
+      issue(OpenTask.make({ owner: s.id, rootPath: s.worktreePath }));
+    return notice(outcome.message, 'error');
   }
   if (msg._tag === 'WorktreeCreated' && m.worktreeBusy) {
     patch({ worktreeBusy: false, worktrees: [...m.worktrees, msg.worktree] });
@@ -764,7 +759,6 @@ export function updateThreads(t: Transition, msg: AppMessage) {
   ) {
     const s = m.threads.find(x => x.id === msg.id);
     if (s && msg.keepTask) keepHistory(t, s);
-    else if (s) removeSession(t, s, true);
     return;
   }
   switch (msg._tag) {
@@ -959,17 +953,15 @@ export function updateThreads(t: Transition, msg: AppMessage) {
         )
       )
         return warn('Try normal removal first.');
-      // Every task is deleted in the engine first, whether or not its state
-      // was read into this window: an archived task is never opened, and the
-      // terminal would resume whatever was left behind. TaskDeleted does the
-      // rest. A task without a generation was not read, and the engine keeps
-      // it if a change still waits in its folder.
       patch({ worktreeBusy: true, threadTarget: s.id, worktreeError: '' });
       issue(
         cmd.DeleteTask.make({
           rootPath: s.task?.root ?? s.worktreePath,
+          repoPath: projectPath(m),
           id: s.id,
-          generation: s.task?.generation ?? null,
+          generation: folderAvailable(m, s)
+            ? (s.task?.generation ?? null)
+            : null,
           removeWorktree: !!msg.removeWorktree,
           force: !!msg.force,
         })

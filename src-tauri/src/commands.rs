@@ -643,15 +643,18 @@ pub async fn task_delete(
     root_path: PathBuf,
     task_id: String,
     expected_generation: Option<u64>,
-) -> Result<()> {
-    let Some(lock) = trial_lock::TrialLock::acquire_saved(&root_path, "Desktop")? else {
-        return Ok(());
-    };
-    Ok(task::task_delete_maybe_missing(
-        &lock,
+    repo_path: PathBuf,
+    remove_worktree: bool,
+    force: bool,
+) -> task::DeleteTaskOutcome {
+    task::delete_task(
+        &root_path,
         &task_id,
         expected_generation,
-    )?)
+        remove_worktree.then_some(repo_path.as_path()),
+        force,
+    )
+    .await
 }
 
 #[tauri::command]

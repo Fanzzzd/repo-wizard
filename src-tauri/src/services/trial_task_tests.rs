@@ -304,6 +304,399 @@ async fn late_superseded_result_cannot_publish_or_move_pointer() -> Result<()> {
 }
 
 #[tokio::test]
+async fn managed_deletion_preserves_history_on_refusal_and_retries_after_git() -> Result<()> {
+    use std::process::Command;
+    use DeleteTaskOutcome::{Deleted, Refused};
+    use RefusalKind::*;
+    // HOME controls the managed checkout namespace. Isolate it from other tests.
+    if std::env::var_os("RW_DELETION_TEST").is_none() {
+        let home = tempfile::tempdir()?;
+        let status = Command::new(std::env::current_exe()?)
+            .args([
+                "--exact",
+                std::thread::current().name().unwrap(),
+                "--nocapture",
+            ])
+            .env("RW_DELETION_TEST", "1")
+            .env("HOME", home.path())
+            .env_remove("RW_STATE_DIR")
+            .status()?;
+        ensure!(status.success());
+        return Ok(());
+    }
+    let temp = tempfile::tempdir()?;
+    let repo = temp.path();
+    let git = |args: &[&str]| -> Result<()> {
+        let mut cmd = Command::new("git");
+        diff::clear_git_env(&mut cmd);
+        let out = cmd
+            .current_dir(repo)
+            .args([
+                "-c",
+                "user.name=Fixture",
+                "-c",
+                "user.email=test@example.org",
+                "-c",
+                "commit.gpgSign=false",
+            ])
+            .args(args)
+            .output()?;
+        ensure!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        Ok(())
+    };
+    git(&["init", "-q"])?;
+    fs::write(repo.join("item"), "original")?;
+    git(&["add", "item"])?;
+    git(&["commit", "-qm", "initial"])?;
+    for case in ["dirty", "standalone", "imported", "retry", "sweep"] {
+        let tree = git_service::create_worktree(repo, case, None).await?;
+        let root = Path::new(&tree.path);
+        if case != "sweep" {
+            engine::acknowledge_folder_trust(root)?;
+        }
+        let lock = TrialLock::acquire(root, "rw tui")?;
+        let mut t = open_locked(&lock, None, false)?;
+        let f = Folder::open(&lock)?;
+        if case == "sweep" {
+            let sibling = open_locked(&lock, None, true)?;
+            assert!(matches!(
+                delete_locked(&lock, &t.id, None, Some(repo), true).await?,
+                Refused {
+                    kind: Error,
+                    can_force: false,
+                    ..
+                }
+            ));
+            assert!(root.is_dir() && load(&f, &t.id).is_ok());
+            task_delete(&lock, &sibling.id, sibling.generation)?;
+            t.closed = true;
+            t.commit(&f)?;
+            drop(lock);
+            assert!(list_tasks(root)?.is_empty());
+            git(&["worktree", "remove", &tree.path])?;
+            engine::recover_interrupted()?;
+            assert!(!path(&f, &t.id)?.exists());
+            continue;
+        }
+        assert!(matches!(
+            delete_task(root, &t.id, None, Some(repo), true).await,
+            Refused { kind: Busy, .. }
+        ));
+        if case == "dirty" || case == "retry" {
+            let first = run(&lock, &t, "append").await?.task;
+            t = accept(&lock, &first)?.task;
+            let journal = applied(&f)?.unwrap();
+            let files = [
+                path(&f, &t.id)?,
+                f.folder.join("active_task.json"),
+                f.folder.join("last.json"),
+                f.folder.join("applied.json"),
+                engine::bundle_path(&f.dir, &journal)?,
+                engine::bundle_path(&f.dir, &first.steps[0].run_id)?,
+            ];
+            let snapshot = || {
+                files
+                    .iter()
+                    .map(fs::read)
+                    .collect::<std::io::Result<Vec<_>>>()
+            };
+            let before = snapshot()?;
+            drop(lock);
+            if case == "retry" {
+                git(&["-C", &tree.path, "commit", "-qam", "save"])?;
+                // Git refuses removal even after a clean status when the
+                // checkout has submodule metadata.
+                let modules = repo.join(".git/worktrees/retry/modules");
+                fs::create_dir(&modules)?;
+                assert!(git_service::worktree_is_clean(root).await?);
+                assert!(matches!(
+                    delete_task(root, &t.id, Some(t.generation), Some(repo), false).await,
+                    Refused {
+                        kind: Error,
+                        can_force: false,
+                        ..
+                    }
+                ));
+                assert!(root.is_dir());
+                assert_eq!(snapshot()?, before);
+                fs::remove_dir(modules)?;
+            } else {
+                assert!(matches!(
+                    delete_task(root, &t.id, Some(t.generation), Some(repo), false).await,
+                    Refused {
+                        kind: DirtyWorktree,
+                        can_force: true,
+                        ..
+                    }
+                ));
+                git(&["worktree", "lock", &tree.path])?;
+                assert!(matches!(
+                    delete_task(root, &t.id, None, Some(repo), true).await,
+                    Refused {
+                        kind: WorktreeLocked,
+                        can_force: false,
+                        ..
+                    }
+                ));
+                git(&["worktree", "unlock", &tree.path])?;
+                assert_eq!(snapshot()?, before);
+                let lock = TrialLock::acquire(root, "rw tui")?;
+                let reopened = open_locked(&lock, None, false)?;
+                assert_eq!(reopened.last_write().unwrap().journal_id, journal);
+                let follow = run(&lock, &reopened, "append").await?.task;
+                assert_eq!(follow.current().unwrap().ordinal, 2);
+                let cleared = task_clear_pending(&lock, &t.id, follow.generation)?;
+                let undone = task_undo_write(&lock, &t.id, cleared.generation)?;
+                assert_eq!(fs::read_to_string(root.join("item"))?, "original");
+                fs::write(root.join("dirty"), "untracked")?;
+                t = undone;
+            }
+        } else {
+            if case == "standalone" || case == "imported" {
+                let r = engine::run_locked(request(&t, "1. append"), &lock, None, Arc::new(|_| {}))
+                    .await?;
+                if case == "imported" {
+                    task_delete_maybe_missing(&lock, &t.id, None)?;
+                    t = open_locked(&lock, None, false)?;
+                    assert_eq!(t.current().unwrap().diff_sha256, r.diff_sha256);
+                } else {
+                    assert!(matches!(
+                        delete_locked(&lock, &t.id, Some(t.generation), Some(repo), false).await?,
+                        Refused {
+                            kind: StandalonePending,
+                            ..
+                        }
+                    ));
+                }
+            }
+            drop(lock);
+        }
+        let file = path(&f, &t.id)?;
+        let expected = Some(t.generation);
+        if case == "retry" {
+            let dir = file.parent().unwrap();
+            fs::set_permissions(dir, fs::Permissions::from_mode(0o500))?;
+            let outcome = delete_task(root, &t.id, expected, Some(repo), false).await;
+            fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
+            // A privileged process can still write to a read-only directory.
+            if matches!(outcome, Deleted { .. })
+                && Command::new("id").arg("-u").output()?.stdout == b"0\n"
+            {
+                continue;
+            }
+            assert!(matches!(outcome, Refused { kind: Error, .. }));
+            assert!(!root.exists() && file.exists() && !load(&f, &t.id)?.closed);
+        }
+        let force = matches!(case, "dirty" | "standalone");
+        let outcome = delete_task(root, &t.id, expected, Some(repo), force).await;
+        assert!(
+            matches!(
+                outcome,
+                Deleted {
+                    worktree_removed: true
+                }
+            ),
+            "{outcome:?}"
+        );
+        assert!(!root.exists() && !file.exists());
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn external_undo_keeps_an_unread_step_visible_across_reconciliation() -> Result<()> {
+    for reload in [false, true] {
+        let (_temp, lock, t) = fixture()?;
+        let first = run(&lock, &t, "append").await?.task;
+        let written = accept(&lock, &first)?.task;
+        let pending = run(&lock, &written, "append").await?.task;
+        let f = Folder::open(&lock)?;
+        engine::undo_locked(&lock, None)?;
+        let file = path(&f, &t.id)?;
+        let check = || async {
+            let saved = fs::read(&file)?;
+            for repo in [None, Some(t.root.as_path())] {
+                assert!(matches!(
+                    delete_locked(&lock, &t.id, None, repo, true).await?,
+                    DeleteTaskOutcome::Refused {
+                        kind: RefusalKind::UnseenPending,
+                        can_force: false,
+                        reload_task: true,
+                        ..
+                    }
+                ));
+                assert_eq!(fs::read(&file)?, saved);
+            }
+            Ok::<_, anyhow::Error>(())
+        };
+        check().await?;
+        let generation = if reload {
+            let reopened = open_locked(&lock, None, false)?;
+            assert_eq!(reopened.displaced, pending.pointer);
+            assert!(reopened.pointer.is_none() && reopened.generation > pending.generation);
+            check().await?;
+            reopened.generation
+        } else {
+            pending.generation
+        };
+        task_delete_maybe_missing(&lock, &t.id, Some(generation))?;
+        assert!(open_locked(&lock, None, false)?.steps.is_empty());
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn missing_checkout_skips_undo_reconciliation_and_file_recovery() -> Result<()> {
+    for phase in [None, Some(Phase::Applying), Some(Phase::Undoing)] {
+        for loaded in [false, true] {
+            let (temp, lock, t) = fixture()?;
+            let first = run(&lock, &t, "append").await?.task;
+            let written = accept(&lock, &first)?.task;
+            let f = Folder::open(&lock)?;
+            let id = engine::undo_locked(&lock, None)?.run_id;
+            let active = f.folder.join("active.json");
+            if let Some(phase) = &phase {
+                let mut b = Bundle::load(&f.dir, &id)?;
+                b.phase = if *phase == Phase::Applying {
+                    Phase::Applying
+                } else {
+                    Phase::Undoing
+                };
+                b.save(&f.dir)?;
+                save(&active, &id)?;
+            }
+            let journal = engine::bundle_path(&f.dir, &id)?;
+            let before = fs::read(&journal)?;
+            temp.close()?;
+            task_delete_maybe_missing(&lock, &t.id, loaded.then_some(written.generation))?;
+            assert!(!lock.root.exists() && !path(&f, &t.id)?.exists());
+            assert!(!engine::bundle_path(&f.dir, &first.steps[0].run_id)?.exists());
+            assert_eq!(fs::read(journal)?, before);
+            if phase.is_some() {
+                assert_eq!(read::<String>(&active)?, id);
+            }
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn keep_preserves_a_standalone_result_until_the_next_task_imports_it() -> Result<()> {
+    let (_temp, lock, t) = fixture()?;
+    let f = Folder::open(&lock)?;
+    let result = engine::run_locked(request(&t, "1. first"), &lock, None, Arc::new(|_| {})).await?;
+    let last = f.folder.join("last.json");
+    let bundle = engine::bundle_path(&f.dir, &result.run_id)?;
+    let bytes = fs::read(&bundle)?;
+    for expected in [Some(t.generation), None] {
+        let outcome = delete_locked(&lock, &t.id, expected, Some(&t.root), false).await?;
+        assert!(matches!(outcome, DeleteTaskOutcome::Refused {
+            kind: RefusalKind::StandalonePending, message, can_force: true, reload_task: false
+        } if message.contains(&result.run_id) && message.contains("Keep files") && message.contains("Force remove")));
+        assert_eq!(load(&f, &t.id)?.generation, t.generation);
+    }
+    task_delete_maybe_missing(&lock, &t.id, None)?;
+    assert_eq!(read::<String>(&last)?, result.run_id);
+    let imported = open_locked(&lock, None, false)?;
+    assert_eq!(read::<String>(&last)?, imported.current().unwrap().run_id);
+    assert!(eligible_last(&f)?.is_none());
+    task_delete(&lock, &imported.id, imported.generation)?;
+    assert!(!last.exists());
+    assert_eq!(fs::read(bundle)?, bytes);
+    Ok(())
+}
+
+#[tokio::test]
+async fn interrupted_undo_cannot_reimport_a_deleted_write() -> Result<()> {
+    let (_temp, lock, t) = fixture()?;
+    let proposal = run(&lock, &t, "append").await?.task;
+    let written = accept(&lock, &proposal)?.task;
+    let f = Folder::open(&lock)?;
+    let id = applied(&f)?.unwrap();
+    let mut b = Bundle::load(&f.dir, &id)?;
+    assert!(b.task_owned);
+    b.task_owned = false;
+    b.save(&f.dir)?;
+    assert!(eligible_last(&f)?.is_none());
+    b.task_owned = true;
+    b.save(&f.dir)?;
+    task_delete_maybe_missing(&lock, &t.id, Some(written.generation))?;
+    b.phase = Phase::Undoing;
+    b.save(&f.dir)?;
+    save(&f.folder.join("active.json"), &id)?;
+    let new = open_locked(&lock, None, false)?;
+    assert_eq!(read::<String>(&f.folder.join("last.json"))?, id);
+    assert!(new.steps.is_empty() && new.writes.is_empty());
+    assert_eq!(engine::undo_locked(&lock, None)?.run_id, id);
+    assert_eq!(fs::read_to_string(t.root.join("item"))?, "original");
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn cleanup_retries_each_unlink_without_losing_undo_or_a_sibling() -> Result<()> {
+    use std::process::Command;
+    for stage in 0..4 {
+        let (_temp, lock, t) = fixture()?;
+        let first = run(&lock, &t, "append").await?.task;
+        let mut written = accept(&lock, &first)?.task;
+        let f = Folder::open(&lock)?;
+        let id = applied(&f)?.unwrap();
+        let undo = engine::bundle_path(&f.dir, &id)?;
+        let bytes = fs::read(&undo)?;
+        let last = f.folder.join("last.json");
+        let ready = engine::bundle_path(&f.dir, &first.steps[0].run_id)?;
+        let active = f.folder.join("active_task.json");
+        let file = path(&f, &t.id)?;
+        // For the final unlink the index must already be closed before it is frozen.
+        if stage == 3 {
+            written.closed = true;
+            written.commit(&f)?;
+        }
+        let blocked = [&last, &ready, &active, &file][stage];
+        let flag = |mode: &str| -> Result<()> {
+            ensure!(Command::new("chflags")
+                .arg(mode)
+                .arg(blocked)
+                .status()?
+                .success());
+            Ok(())
+        };
+        flag("uchg")?;
+        let result = task_delete_maybe_missing(&lock, &t.id, None);
+        flag("nouchg")?;
+        result?;
+        let closed = load_record(&f, &t.id)?;
+        assert!(closed.closed && closed.pointer.is_none() && closed.redo.is_empty());
+        assert!(load(&f, &t.id).is_err());
+        assert_eq!(last.exists(), stage == 0);
+        assert_eq!(ready.exists(), stage <= 1);
+        assert_eq!(active.exists(), stage <= 2);
+        if stage % 2 == 0 {
+            task_delete_maybe_missing(&lock, &t.id, None)?;
+        }
+        let sibling = open_locked(&lock, None, false)?;
+        assert!(sibling.steps.is_empty() && sibling.id != t.id);
+        assert!(!file.exists() && !last.exists() && !ready.exists());
+        let next = run(&lock, &sibling, "append").await?.task;
+        save(&file, &closed)?;
+        task_delete_maybe_missing(&lock, &t.id, None)?;
+        let next_id = &next.current().unwrap().run_id;
+        assert_eq!(read::<String>(&last)?, *next_id);
+        assert_eq!(read::<String>(&active)?, next.id);
+        assert!(engine::bundle_path(&f.dir, next_id)?.exists());
+        assert_eq!(applied(&f)?.as_ref(), Some(&id));
+        assert_eq!(fs::read(&undo)?, bytes);
+        engine::undo_locked(&lock, None)?;
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn replay_starts_clean_after_undo_and_keeps_current_instruction_verbatim() -> Result<()> {
     let (_temp, lock, t) = fixture()?;
     let first = run(&lock, &t, "first").await?.task;
@@ -715,7 +1108,7 @@ async fn deleting_a_removed_worktree_task_survives_fresh_and_exact_restores() ->
 }
 
 #[test]
-fn deletion_checks_the_saved_folder_and_the_generation_after_recovery() -> Result<()> {
+fn deletion_checks_the_saved_folder_and_generation_before_recovery() -> Result<()> {
     let (temp, lock, mut t) = fixture()?;
     let f = Folder::open(&lock)?;
     let step = new_step(&mut t, "append".into(), None, None);
@@ -731,11 +1124,7 @@ fn deletion_checks_the_saved_folder_and_the_generation_after_recovery() -> Resul
     assert!(task_delete_maybe_missing(&lock, &t.id, None).is_err());
     assert!(file.exists());
     save(&file, &t)?;
-    assert!(task_delete_maybe_missing(&lock, &t.id, Some(t.generation)).is_err());
-    let recovered = load(&f, &t.id)?;
-    assert!(recovered.active.is_none());
-    assert_eq!(recovered.last_attempt.unwrap().verdict_id, RunStopped);
-    task_delete_maybe_missing(&lock, &t.id, None)?;
+    task_delete_maybe_missing(&lock, &t.id, Some(t.generation))?;
     assert!(!file.exists());
     Ok(())
 }
@@ -848,7 +1237,7 @@ async fn import_preserves_the_original_receipt_and_does_not_share_ownership() ->
         None
     )
     .is_err());
-    task_delete(&lock, &imported.id, imported.generation)?;
+    task_delete_maybe_missing(&lock, &imported.id, Some(imported.generation))?;
     assert_eq!(
         serde_json::to_vec(&r)?,
         serde_json::to_vec(&Bundle::load(&f.dir, &r.run_id)?.receipt)?

@@ -193,6 +193,8 @@ pub(super) enum Phase {
 }
 #[derive(Serialize, Deserialize)]
 pub(super) struct Bundle {
+    #[serde(default)]
+    pub(super) task_owned: bool,
     pub(super) phase: Phase,
     pub(super) root: PathBuf,
     pub(super) base: Fingerprint,
@@ -401,14 +403,18 @@ pub(super) struct Folder {
     pub(super) root: PathBuf,
 }
 impl Folder {
-    pub(super) fn open(lock: &TrialLock) -> Result<Self> {
+    // Deletion also needs a validated state directory when the checkout is gone.
+    pub(super) fn locked(lock: &TrialLock) -> Result<Self> {
         let root = lock.root.clone();
         let dir = match &lock.temporary_state {
             Some(temp) => private_dir(temp.path())?,
             None => state(Some(&root))?,
         };
         let folder = private_dir(&dir.join(key(&root)))?;
-        let f = Self { dir, folder, root };
+        Ok(Self { dir, folder, root })
+    }
+    pub(super) fn open(lock: &TrialLock) -> Result<Self> {
+        let f = Self::locked(lock)?;
         f.recover()?;
         Ok(f)
     }
@@ -489,8 +495,7 @@ impl Folder {
     }
 }
 
-/// Recover only folders with an unfinished journal. A live owner keeps its
-/// lock and finishes its own session.
+/// Recover unfinished journals and deletions without disturbing a live owner.
 pub fn recover_interrupted() -> Result<()> {
     let location = state_location()?;
     if !location.try_exists()?
@@ -500,6 +505,7 @@ pub fn recover_interrupted() -> Result<()> {
         return Ok(());
     }
     let dir = state(None)?;
+    super::trial_task::sweep_saved_tasks(&dir)?;
     let trust_file = dir.join("trust.json");
     if !trust_file.try_exists()? {
         return Ok(());
@@ -858,6 +864,7 @@ fn new_bundle(
         applied: false,
     };
     Bundle {
+        task_owned: req.run_id.starts_with("task-"),
         phase: Phase::Running,
         root: req.root_path.clone(),
         base,

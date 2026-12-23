@@ -677,7 +677,10 @@ function threadDialog(
   const sample = isDemoPath(m.rootPath);
   const error =
     m.worktreeError &&
-    h.p.class('rw-warning').attr('role', 'alert').children(m.worktreeError);
+    h.p
+      .class('rw-warning break-all')
+      .attr('role', 'alert')
+      .children(m.worktreeError);
   if (kind === 'worktree') {
     const submit = M.CreateWorktreeThread({
       branchName: m.branchName,
@@ -812,7 +815,7 @@ function threadDialog(
           h.p(
             sample
               ? 'Sample: this removes the checkout from the sample list. Nothing on disk changes.'
-              : 'This is the last task in this worktree. Removing it deletes its checkout and keeps the Git branch.'
+              : 'Both choices delete the task. Keep files on disk leaves the checkout in place. Remove worktree keeps the Git branch.'
           ),
           error,
           m.forceRequired &&

@@ -1,6 +1,7 @@
 //! A folder owns one writer. The task index only names immutable proposals.
 //! File transactions use their own journal so a partial write cannot edit history.
 use super::{
+    git_service::{self, WorktreeRefusal},
     trial_check::VerdictId,
     trial_diff::{self as diff, folder_fingerprint, ChangeOp, Operation},
     trial_engine::{
@@ -12,7 +13,7 @@ use super::{
 use anyhow::{ensure, Context, Result};
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     fs,
     path::{Path, PathBuf},
     sync::{Arc, LazyLock, Mutex},
@@ -33,6 +34,8 @@ pub struct Task {
     pub generation: u64,
     pub next_ordinal: u64,
     pub pointer: Option<String>,
+    #[serde(default)]
+    pub displaced: Option<String>,
     pub folder_line: FolderLine,
     pub redo: Vec<String>,
     pub steps: Vec<Step>,
@@ -177,6 +180,11 @@ fn path(f: &Folder, id: &str) -> Result<PathBuf> {
     Ok(f.folder.join("tasks").join(format!("{id}.json")))
 }
 fn load(f: &Folder, id: &str) -> Result<Task> {
+    let t = load_record(f, id)?;
+    ensure!(!t.closed, "Task has been deleted.");
+    Ok(t)
+}
+fn load_record(f: &Folder, id: &str) -> Result<Task> {
     let t: Task = read(&path(f, id)?)?;
     ensure!(
         t.schema == SCHEMA && t.id == id && t.root == f.root,
@@ -188,15 +196,20 @@ pub fn get_task(root: &Path, id: &str) -> Result<Task> {
     load(&location(root)?, id)
 }
 pub fn list_tasks(root: &Path) -> Result<Vec<Task>> {
-    let f = location(root)?;
+    let mut all = task_records(&location(root)?)?;
+    all.retain(|t| !t.closed);
+    all.sort_by_key(|t| std::cmp::Reverse(t.created_at));
+    Ok(all)
+}
+fn task_records(f: &Folder) -> Result<Vec<Task>> {
     let mut all = Vec::new();
     let tasks = f.folder.join("tasks");
     if tasks.try_exists()? {
         for entry in fs::read_dir(tasks)? {
             let p = entry?.path();
             if p.extension().is_some_and(|x| x == "json") {
-                all.push(load(
-                    &f,
+                all.push(load_record(
+                    f,
                     p.file_stem()
                         .unwrap()
                         .to_str()
@@ -205,7 +218,6 @@ pub fn list_tasks(root: &Path) -> Result<Vec<Task>> {
             }
         }
     }
-    all.sort_by_key(|t| std::cmp::Reverse(t.created_at));
     Ok(all)
 }
 impl Task {
@@ -218,6 +230,7 @@ impl Task {
             generation: 0,
             next_ordinal: 1,
             pointer: None,
+            displaced: None,
             folder_line: FolderLine {
                 fingerprint: folder_fingerprint(&f.root)?.digest,
                 ..Default::default()
@@ -464,6 +477,7 @@ pub fn use_step(lock: &TrialLock, id: &str, generation: u64, target: Option<&str
         t.pointer = next;
     }
     t.last_attempt = None;
+    t.displaced = None;
     t.commit(&f)?;
     Ok(t)
 }
@@ -515,9 +529,15 @@ fn reconcile(f: &Folder, t: &mut Task) -> Result<()> {
     if let Some(mut w) = t.transaction.take() {
         let journal = engine::bundle_path(&f.dir, &w.journal_id)?;
         if journal.try_exists()? {
-            let b = Bundle::load(&f.dir, &w.journal_id)?;
+            let mut b = Bundle::load(&f.dir, &w.journal_id)?;
             ensure!(b.root == f.root, "Journal folder mismatch.");
             if b.phase == Phase::Applied || b.phase == Phase::Undone {
+                // A standalone applied trial becomes task-owned only after
+                // the importing task has durably recorded its write intent.
+                if !b.task_owned {
+                    b.task_owned = true;
+                    b.save(&f.dir)?;
+                }
                 w.paths = b.ops.iter().map(|o| o.path.clone()).collect();
                 w.partial = b.receipt.partial;
                 t.folder_line = FolderLine {
@@ -532,9 +552,7 @@ fn reconcile(f: &Folder, t: &mut Task) -> Result<()> {
                     file_count: w.paths.len(),
                 };
                 t.writes.push(w);
-                t.pointer = None;
-                t.last_attempt = None;
-                t.redo.clear();
+                t.reset_selection();
             } else if b.phase == Phase::Ready {
                 let last = f.folder.join("last.json");
                 if last.try_exists()? && read::<String>(&last)? == w.journal_id {
@@ -557,7 +575,9 @@ fn reconcile(f: &Folder, t: &mut Task) -> Result<()> {
                 ..Default::default()
             };
             t.writes.last_mut().unwrap().undone_at = Some(now());
-            t.pointer = None;
+            if t.pointer.is_some() {
+                t.displaced = t.pointer.take();
+            }
             t.redo.clear();
             t.last_attempt = None;
             changed = true;
@@ -577,29 +597,38 @@ fn reconcile(f: &Folder, t: &mut Task) -> Result<()> {
     }
     Ok(())
 }
-fn import_last(f: &Folder, t: &mut Task) -> Result<()> {
+// Both import and worktree removal must agree on what the next task could pick up.
+fn eligible_last(f: &Folder) -> Result<Option<Bundle>> {
     let p = f.folder.join("last.json");
     if !p.try_exists()? {
-        return Ok(());
+        return Ok(None);
     }
     let id: String = read(&p)?;
     if id.starts_with("task-") || !engine::bundle_path(&f.dir, &id)?.try_exists()? {
-        return Ok(());
+        return Ok(None);
     }
-    let mut b = Bundle::load(&f.dir, &id)?;
-    if b.root != t.root || !matches!(b.phase, Phase::Ready | Phase::Applied) {
-        return Ok(());
+    let b = Bundle::load(&f.dir, &id)?;
+    if b.root != f.root || b.task_owned {
+        return Ok(None);
     }
-    let written = b.phase == Phase::Applied;
-    if written {
-        if applied(f)?.as_ref() != Some(&id) {
-            return Ok(());
-        }
-    } else if !b.receipt.can_accept() {
-        return Ok(());
+    match b.phase {
+        Phase::Ready if b.receipt.can_accept() => (),
+        Phase::Applied if applied(f)?.as_ref() == Some(&id) => (),
+        _ => return Ok(None),
     }
+    // Older journals predate the ownership flag. A tombstone still owns its writes.
+    if task_records(f)?.iter().any(|t| t.owns_journal(&id)) {
+        return Ok(None);
+    }
+    Ok(Some(b))
+}
+fn import_last(f: &Folder, t: &mut Task) -> Result<()> {
+    let Some(mut b) = eligible_last(f)? else {
+        return Ok(());
+    };
     let mut s = new_step(t, "Previous trial".into(), None, None);
-    if written {
+    if b.phase == Phase::Applied {
+        let id = b.receipt.run_id.clone();
         let mut receipt = b.receipt.clone();
         receipt.set(receipt.check_verdict(), "");
         receipt.applied = false;
@@ -608,6 +637,7 @@ fn import_last(f: &Folder, t: &mut Task) -> Result<()> {
         b.phase = Phase::Ready;
         t.transaction = Some(write_intent(t, &s, id));
     }
+    b.task_owned = true;
     b.receipt.run_id.clone_from(&s.run_id);
     b.post = None;
     b.save(&f.dir)?;
@@ -628,30 +658,33 @@ pub fn open_locked(lock: &TrialLock, id: Option<&str>, force_new: bool) -> Resul
     // Folder::open recovers the same journal as reclaim_locked, without
     // refreshing (and potentially overwriting) a historical receipt.
     let f = Folder::open(lock)?;
-    let dir = private_dir(&f.folder.join("tasks"))?;
+    private_dir(&f.folder.join("tasks"))?;
+    sweep_closed_tasks(&f);
     let active = f.folder.join("active_task.json");
     let previous = if active.try_exists()? {
-        Some(read::<String>(&active)?)
+        let id = read::<String>(&active)?;
+        (path(&f, &id)?.try_exists()? && !load_record(&f, &id)?.closed).then_some(id)
     } else {
         None
     };
     let requested = id.or_else(|| previous.as_deref().filter(|_| !force_new));
     let key = requested.map(str::to_owned).unwrap_or_else(uuid);
     if let Some(prev) = previous.as_deref().filter(|prev| *prev != key) {
-        if path(&f, prev)?.try_exists()? {
-            let mut last = load(&f, prev)?;
-            reconcile(&f, &mut last)?;
-        }
+        let mut last = load(&f, prev)?;
+        reconcile(&f, &mut last)?;
     }
     let mut t = if path(&f, &key)?.try_exists()? {
         ensure!(!force_new, "Task already exists.");
         load(&f, &key)?
     } else {
         let mut new = Task::new(&f, key)?;
-        if !force_new && previous.is_none() && fs::read_dir(dir)?.next().is_none() {
+        if !force_new && previous.is_none() && task_records(&f)?.iter().all(|t| t.closed) {
             import_last(&f, &mut new)?;
         }
         new.commit(&f)?;
+        if let Some(step) = new.current() {
+            save(&f.folder.join("last.json"), &step.run_id)?;
+        }
         new
     };
     reconcile(&f, &mut t)?;
@@ -697,6 +730,7 @@ pub fn task_accept(
     );
     let journal = uuid();
     b.receipt.run_id.clone_from(&journal);
+    b.task_owned = true;
     t.transaction = Some(write_intent(&t, t.step(step)?, journal.clone()));
     t.commit(&f)?;
     b.save(&f.dir)?;
@@ -763,93 +797,339 @@ pub struct OutcomeView {
     pub receipt: TrialReceipt,
     pub files: Vec<StepFile>,
 }
+impl Task {
+    fn owns_journal(&self, id: &str) -> bool {
+        self.writes
+            .iter()
+            .chain(&self.transaction)
+            .any(|w| w.journal_id == id)
+    }
+
+    fn reset_selection(&mut self) {
+        self.pointer = None;
+        self.redo.clear();
+        self.last_attempt = None;
+        self.displaced = None;
+    }
+}
+
+fn step_runs(s: &Step) -> impl Iterator<Item = &String> {
+    std::iter::once(&s.run_id)
+        .chain(&s.checks)
+        .chain(s.attempts.iter().map(|a| &a.run_id))
+}
+
 pub fn task_clear_pending(lock: &TrialLock, id: &str, generation: u64) -> Result<Task> {
     let f = Folder::open(lock)?;
-    clear(&f, idle(&f, id, generation)?, false)
-}
-pub fn task_delete(lock: &TrialLock, id: &str, generation: u64) -> Result<()> {
-    task_delete_maybe_missing(lock, id, Some(generation))
-}
-pub fn task_delete_maybe_missing(
-    lock: &TrialLock,
-    id: &str,
-    expected_generation: Option<u64>,
-) -> Result<()> {
-    let f = Folder::open(lock)?;
-    if !path(&f, id)?.try_exists()? {
-        return unselect(&f, id);
-    }
-    let mut t = load(&f, id)?;
-    // A live run holds this same lock. Any run still on disk was interrupted.
-    reconcile(&f, &mut t)?;
-    t.ensure_idle(expected_generation)?;
-    // A caller that names no generation has not read this task. A change it
-    // never saw is settled in the folder first, for as long as there is one.
-    ensure!(
-        expected_generation.is_some() || t.current().is_none() || !lock.root.is_dir(),
-        "Finish the run or settle the change before deleting this task."
-    );
-    clear(&f, t, true).map(drop)
-}
-fn unselect(f: &Folder, id: &str) -> Result<()> {
-    let active = f.folder.join("active_task.json");
-    if active.try_exists()? && read::<String>(&active)? == id {
-        fs::remove_file(active)?;
-    }
-    Ok(())
-}
-fn clear(f: &Folder, mut t: Task, delete: bool) -> Result<Task> {
-    let mut remove = vec![];
-    let mut keep = std::collections::BTreeSet::new();
-    if !delete {
-        for w in &t.writes {
-            for s in t.chain(Some(&w.step_id))? {
-                keep.insert(s.id.clone());
-            }
+    let mut t = idle(&f, id, generation)?;
+    let mut keep = BTreeSet::new();
+    for w in &t.writes {
+        for s in t.chain(Some(&w.step_id))? {
+            keep.insert(s.id.clone());
         }
     }
+    let mut remove = BTreeSet::new();
     t.steps.retain(|s| {
         if keep.contains(&s.id) {
             return true;
         }
-        remove.push(s.run_id.clone());
-        remove.extend(s.checks.clone());
-        remove.extend(s.attempts.iter().map(|a| a.run_id.clone()));
+        remove.extend(step_runs(s).cloned());
         false
     });
-    t.pointer = None;
-    t.redo.clear();
-    t.last_attempt = None;
-    if delete {
-        unselect(f, &t.id)?;
-        fs::remove_file(path(f, &t.id)?)?;
-    } else {
+    t.reset_selection();
+    t.commit(&f)?;
+    remove_results(&f, &remove, None)?;
+    Ok(t)
+}
+
+#[derive(Debug, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum RefusalKind {
+    DirtyWorktree,
+    StandalonePending,
+    UnseenPending,
+    Busy,
+    WorktreeLocked,
+    Error,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum DeleteTaskOutcome {
+    Deleted {
+        #[serde(rename = "worktreeRemoved")]
+        worktree_removed: bool,
+    },
+    Refused {
+        kind: RefusalKind,
+        message: String,
+        can_force: bool,
+        reload_task: bool,
+    },
+}
+
+impl DeleteTaskOutcome {
+    fn refused(kind: RefusalKind, message: impl AsRef<str>, reload_task: bool) -> Self {
+        Self::Refused {
+            can_force: matches!(
+                kind,
+                RefusalKind::DirtyWorktree | RefusalKind::StandalonePending
+            ),
+            kind,
+            message: sanitize_error(message.as_ref()),
+            reload_task,
+        }
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+enum TaskConflict {
+    #[error("Task changed. Refresh before continuing.")]
+    Changed,
+    #[error("Finish the run or settle the change before deleting this task.")]
+    Pending,
+    #[error("Reopen the task to recover the interrupted operation.")]
+    Interrupted,
+}
+
+pub async fn delete_task(
+    root: &Path,
+    id: &str,
+    expected: Option<u64>,
+    repo: Option<&Path>,
+    force: bool,
+) -> DeleteTaskOutcome {
+    use DeleteTaskOutcome::*;
+    let lock = match TrialLock::acquire_saved(root, "Desktop") {
+        Ok(Some(lock)) => lock,
+        Ok(None) => {
+            return Deleted {
+                worktree_removed: repo.is_some(),
+            }
+        }
+        Err(e) => return DeleteTaskOutcome::refused(RefusalKind::Busy, e.to_string(), false),
+    };
+    match delete_locked(&lock, id, expected, repo, force).await {
+        Ok(outcome) => outcome,
+        Err(e) => {
+            let kind = match e.downcast_ref::<WorktreeRefusal>() {
+                Some(WorktreeRefusal::Dirty) => RefusalKind::DirtyWorktree,
+                Some(WorktreeRefusal::Locked) => RefusalKind::WorktreeLocked,
+                None => RefusalKind::Error,
+            };
+            DeleteTaskOutcome::refused(kind, e.to_string(), false)
+        }
+    }
+}
+
+async fn delete_locked(
+    lock: &TrialLock,
+    id: &str,
+    expected: Option<u64>,
+    repo: Option<&Path>,
+    force: bool,
+) -> Result<DeleteTaskOutcome> {
+    use DeleteTaskOutcome as Outcome;
+    use RefusalKind::*;
+    let f = Folder::locked(lock)?;
+    let task = match prepare_delete(&f, id, expected) {
+        Ok(t) => t,
+        Err(e) => {
+            let kind = match e.downcast_ref::<TaskConflict>() {
+                Some(TaskConflict::Pending) => UnseenPending,
+                Some(TaskConflict::Interrupted) => Busy,
+                Some(TaskConflict::Changed) => Error,
+                None => return Err(e),
+            };
+            return Ok(Outcome::refused(kind, e.to_string(), f.root.is_dir()));
+        }
+    };
+    if let Some(repo) = repo.filter(|_| f.root.is_dir()) {
+        if task_records(&f)?.iter().any(|t| !t.closed && t.id != id) {
+            return Ok(Outcome::refused(
+                Error,
+                "Another task uses this worktree. Keep files on disk.",
+                false,
+            ));
+        }
+        if !force {
+            if let Some(b) = eligible_last(&f)?.filter(|b| b.phase == Phase::Ready) {
+                return Ok(Outcome::refused(StandalonePending, format!(
+                    "An rw run result ({}) is waiting for review. Choose Keep files on disk to review it later, or Force remove to discard the checkout.",
+                    b.receipt.run_id), false));
+            }
+        }
+        git_service::remove_worktree(repo, &lock.root, force).await?;
+    }
+
+    commit_delete(&f, id, task)?;
+    Ok(Outcome::Deleted {
+        worktree_removed: repo.is_some(),
+    })
+}
+
+pub fn task_delete(lock: &TrialLock, id: &str, generation: u64) -> Result<()> {
+    task_delete_maybe_missing(lock, id, Some(generation))
+}
+
+pub fn task_delete_maybe_missing(lock: &TrialLock, id: &str, expected: Option<u64>) -> Result<()> {
+    let f = Folder::locked(lock)?;
+    commit_delete(&f, id, prepare_delete(&f, id, expected)?)
+}
+
+fn prepare_delete(f: &Folder, id: &str, expected: Option<u64>) -> Result<Option<Task>> {
+    // Recovery can rewrite last.json, advance the generation or install files.
+    // Read the saved index directly. Only a reload should reconcile a refusal.
+    let file = path(f, id)?;
+    sweep_closed_tasks(f);
+    let live = f.root.is_dir();
+    if live && f.folder.join("active.json").try_exists()? {
+        anyhow::bail!(TaskConflict::Interrupted);
+    }
+    if !file.try_exists()? {
+        return Ok(None);
+    }
+    let mut t = load_record(f, id)?;
+    if t.closed {
+        return Ok(Some(t));
+    }
+    if expected.is_some_and(|g| g != t.generation) {
+        anyhow::bail!(TaskConflict::Changed);
+    }
+    if live && t.transaction.is_some() {
+        anyhow::bail!(TaskConflict::Interrupted);
+    }
+    if live && expected.is_none() && (t.current().is_some() || t.displaced.is_some()) {
+        anyhow::bail!(TaskConflict::Pending);
+    }
+    // A live run holds this lock. Record an interrupted check's run id
+    // in memory so cleanup can find it without writing during preflight.
+    if t.active.is_some() {
+        interrupted(&mut t, "The previous session ended unexpectedly.")?;
+    }
+    Ok(Some(t))
+}
+
+fn commit_delete(f: &Folder, id: &str, task: Option<Task>) -> Result<()> {
+    let Some(mut t) = task else {
+        return unselect(f, id);
+    };
+    if !t.closed {
+        t.closed = true;
+        t.reset_selection();
         t.commit(f)?;
+        cleanup_closed(f, &t);
+    }
+    Ok(())
+}
+
+fn unlink(p: &Path) -> Result<()> {
+    match fs::remove_file(p) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        result => Ok(result?),
+    }
+}
+
+fn unselect(f: &Folder, id: &str) -> Result<()> {
+    let active = f.folder.join("active_task.json");
+    if active.try_exists()? && read::<String>(&active)? == id {
+        unlink(&active)?;
+    }
+    Ok(())
+}
+
+fn remove_results(f: &Folder, runs: &BTreeSet<String>, owner: Option<&Task>) -> Result<()> {
+    let last = f.folder.join("last.json");
+    if last.try_exists()? {
+        let id = read::<String>(&last)?;
+        if runs.contains(&id) || owner.is_some_and(|t| t.owns_journal(&id)) {
+            unlink(&last)?;
+        }
     }
     let undo = applied(f)?;
-    let last = f.folder.join("last.json");
-    // The journal of a write stays, so Undo still reaches it. With its task
-    // deleted it is no longer a result for the folder's next task to import.
-    if delete && last.try_exists()? {
-        let id: String = read(&last)?;
-        if t.writes.iter().any(|w| w.journal_id == id) {
-            fs::remove_file(&last)?;
-        }
-    }
-    for id in remove {
-        let p = engine::bundle_path(&f.dir, &id)?;
-        if !id.starts_with("task-") || undo.as_ref() == Some(&id) || !p.try_exists()? {
+    for id in runs {
+        if !id.starts_with("task-") || undo.as_ref() == Some(id) {
             continue;
         }
-        let b = Bundle::load(&f.dir, &id)?;
-        if b.phase == Phase::Ready && b.root == f.root {
-            if last.try_exists()? && read::<String>(&last)? == id {
-                fs::remove_file(&last)?;
+        let p = engine::bundle_path(&f.dir, id)?;
+        if p.try_exists()? {
+            let b = Bundle::load(&f.dir, id)?;
+            if b.phase == Phase::Ready && b.root == f.root {
+                unlink(&p)?;
             }
-            fs::remove_file(p)?;
         }
     }
-    Ok(t)
+    Ok(())
+}
+
+fn cleanup_closed(f: &Folder, t: &Task) {
+    // The index is the retry record. Keep it until every owned reference is gone.
+    let cleanup = || -> Result<()> {
+        let runs = t.steps.iter().flat_map(step_runs).cloned().collect();
+        remove_results(f, &runs, Some(t))?;
+        unselect(f, &t.id)?;
+        unlink(&path(f, &t.id)?)
+    };
+    if let Err(e) = cleanup() {
+        log::warn!("Task cleanup deferred: {}", sanitize_error(&e.to_string()));
+    }
+}
+
+// An empty task can be opened and deleted before trust is granted. Discover
+// closed indices independently of trust.json. Only the locked, validated
+// record authorizes cleanup, never the header read during discovery.
+pub(super) fn sweep_saved_tasks(dir: &Path) -> Result<()> {
+    #[derive(Deserialize)]
+    struct Header {
+        root: PathBuf,
+        closed: bool,
+    }
+    for folder in fs::read_dir(dir)?.flatten() {
+        if !folder.file_type().is_ok_and(|kind| kind.is_dir()) {
+            continue;
+        }
+        let tasks = folder.path().join("tasks");
+        if !tasks.symlink_metadata().is_ok_and(|m| m.is_dir()) {
+            continue;
+        }
+        let Ok(entries) = fs::read_dir(tasks) else {
+            continue;
+        };
+        for file in entries.flatten() {
+            if file.path().extension().is_none_or(|ext| ext != "json") {
+                continue;
+            }
+            let Ok(header) = read::<Header>(&file.path()) else {
+                continue;
+            };
+            if !header.closed || folder.path() != dir.join(key(&header.root)) {
+                continue;
+            }
+            if let Ok(Some(lock)) = TrialLock::acquire_saved(&header.root, "recovery") {
+                if lock.root == header.root {
+                    if let Ok(f) = Folder::locked(&lock) {
+                        sweep_closed_tasks(&f);
+                    }
+                }
+            }
+            break;
+        }
+    }
+    Ok(())
+}
+
+fn sweep_closed_tasks(f: &Folder) {
+    match task_records(f) {
+        Ok(tasks) => {
+            for t in tasks.iter().filter(|t| t.closed) {
+                cleanup_closed(f, t);
+            }
+        }
+        Err(e) => log::warn!(
+            "Could not scan saved tasks: {}",
+            sanitize_error(&e.to_string())
+        ),
+    }
 }
 
 pub struct Brief {
@@ -1275,6 +1555,7 @@ async fn start(
         "Mismatched task folder."
     );
     let mut t = idle(&f, id, generation)?;
+    t.displaced = None;
     let live = folder_fingerprint(&f.root)?;
     let mut parent = t
         .pointer

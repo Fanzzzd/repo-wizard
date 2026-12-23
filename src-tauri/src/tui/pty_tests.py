@@ -441,6 +441,54 @@ def commands():
         finish(t)
 
 
+def deleted_task_recovery():
+    with Terminal("--trust") as t:
+        t.expect(b"Describe the change")
+        t.send(b"change\r")
+        t.expect(b"/accept writes")
+        confirm(t, b"/accept")
+        t.expect(b"Undo is available")
+        finish(t)
+    closed = task()
+    closed.update(closed=True, pointer=None, redo=[], last_attempt=None, displaced=None)
+    active = next(state.glob("*/active_task.json"))
+    folder = active.parent
+    index = folder / "tasks" / (closed["id"] + ".json")
+    last = folder / "last.json"
+    applied = folder / "applied.json"
+    journal = state / ("trial-" + json.loads(applied.read_text()) + ".json")
+    ready = state / ("trial-" + closed["steps"][0]["run_id"] + ".json")
+    original = {p: p.read_bytes() for p in (last, ready, active, journal, applied)}
+    # Resume from each prefix of the cleanup, then recover an interrupted
+    # Undo that republishes the journal after the index has disappeared.
+    for stage in range(5):
+        if stage < 4:
+            index.write_text(json.dumps(closed))
+            for i, path in enumerate((last, ready, active)):
+                if i >= stage:
+                    path.write_bytes(original[path])
+                else:
+                    path.unlink(missing_ok=True)
+        else:
+            interrupted = json.loads(journal.read_bytes())
+            interrupted["phase"] = "undoing"
+            journal.write_text(json.dumps(interrupted))
+            (folder / "active.json").write_bytes(original[applied])
+        with Terminal() as t:
+            t.expect(b"Describe the change")
+            fresh = task()
+            assert fresh["id"] != closed["id"] and not fresh["steps"] and not fresh["writes"]
+            assert not index.exists() and not ready.exists()
+            assert original[applied] == applied.read_bytes()
+            if stage < 4:
+                assert not last.exists() and original[journal] == journal.read_bytes()
+            else:
+                assert last.read_bytes() == applied.read_bytes()
+            finish(t)
+        (folder / "tasks" / (fresh["id"] + ".json")).unlink()
+        active.unlink()
+
+
 with TemporaryDirectory() as temp:
     base = Path(temp).resolve()
     root, state, observed = base/"project", base/"state", base/"log"
@@ -468,4 +516,6 @@ with TemporaryDirectory() as temp:
         with Terminal("--panic-test") as t:
             t.expect(b"panic hook probe")
             t.restored(101)
+    state = base/"deletion-state"
+    deleted_task_recovery()
     print("Terminal sessions passed")

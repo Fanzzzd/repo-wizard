@@ -99,6 +99,24 @@ const dto = <T extends object>(...keys: (keyof T)[]) =>
       typeof v === 'object' &&
       keys.every(k => Object.hasOwn(v, k))
   );
+export const DeleteTaskOutcome = S.Union([
+  S.Struct({ status: S.Literal('deleted'), worktreeRemoved: bool }),
+  S.Struct({
+    status: S.Literal('refused'),
+    kind: S.Literals([
+      'dirty_worktree',
+      'standalone_pending',
+      'unseen_pending',
+      'busy',
+      'worktree_locked',
+      'error',
+    ]),
+    message: str,
+    can_force: bool,
+    reload_task: bool,
+  }),
+]);
+export type DeleteTaskOutcome = typeof DeleteTaskOutcome.Type;
 const Tree = dto<FileNode>('name', 'path', 'isDirectory');
 const Deps = S.Array(dto<SummonedFile>('path', 'relativePath', 'score'));
 export const Agent = dto<AcpAgentConfig>('id', 'name', 'command', 'args');
@@ -705,7 +723,7 @@ export const AppMessage = UiSchema.TaggedEnum({
   UndoTrial: {},
   DiscardTrial: {},
   RecheckTrial: {},
-  TaskDeleted: { ...id, removeWorktree: bool, force: bool },
+  TaskDeletionResult: { ...id, outcome: DeleteTaskOutcome },
   LoadDemoWorkspace: {},
   DemoWorkspaceLoaded: {
     patch: dto<Partial<AppModel>>(),
