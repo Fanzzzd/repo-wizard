@@ -60,6 +60,7 @@ impl LiveEngine {
         } else {
             FolderLock::acquire(&root, "rw tui")?
         };
+        let recovery = trial::recover_locked(&lock)?;
         let task = task::open_locked(&lock, None, args.new || args.goal.is_some())?;
         let trusted = if args.trust {
             eprintln!("{}", trial::TRUST_NOTICE);
@@ -158,6 +159,9 @@ impl LiveEngine {
         };
 
         engine.present(&mut app)?;
+        if let Some(notice) = recovery {
+            app.turn.notice = notice;
+        }
         Ok((engine, app))
     }
     fn present(&self, app: &mut App) -> Result<()> {

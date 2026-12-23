@@ -30,6 +30,16 @@ function checkedStep(task: TrialTask) {
     return current;
 }
 
+export function stoppedFollowUp(task: TrialTask) {
+  const attempt = task.last_attempt;
+  if (!attempt || attempt.retry_of || attempt.replay_of || attempt.check_of)
+    return;
+  // Older tasks record the source only on the step.
+  const failed = failedStep(task);
+  if (!failed?.retry_of && !failed?.replay_of && !checkedStep(task))
+    return attempt.ask;
+}
+
 export function repeatStep(task: TrialTask, receipt?: TrialReceipt) {
   const attempt = task.last_attempt;
   const current = locate(task, task.pointer);

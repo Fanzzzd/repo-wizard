@@ -782,13 +782,23 @@ async fn run_doctor(json_output: bool, repo: Option<&str>) -> Result<String> {
 async fn dispatch_cli(args: impl IntoIterator<Item = String>) -> Result<Option<String>> {
     dispatch(parse_cli(args)?).await
 }
+fn report_recovery(lock: &TrialLock) -> Result<()> {
+    if let Some(notice) = trial_engine::recover_locked(lock)? {
+        eprintln!("{notice}");
+    }
+    Ok(())
+}
 async fn dispatch(command: CliCommand) -> Result<Option<String>> {
     match command {
         CliCommand::Undo(opts) => {
-            let receipt = match (opts.get("--repo"), opts.get("--trial")) {
-                (None, Some(id)) => trial_engine::undo_trial(id)?,
-                (_, id) => trial_engine::undo_latest(&opts.root()?, id)?,
+            let id = opts.get("--trial");
+            let root = match (opts.get("--repo"), id) {
+                (None, Some(id)) => trial_engine::trial_root(id)?,
+                _ => opts.root()?,
             };
+            let lock = TrialLock::acquire(&root, "Undo")?;
+            report_recovery(&lock)?;
+            let receipt = trial_engine::undo_locked(&lock, id)?;
             Ok(Some(format!(
                 "Restored the original files for {}.",
                 receipt.run_id
@@ -974,6 +984,9 @@ async fn run_product(opts: Options, positional: Option<String>) -> Result<(u8, O
         ..Default::default()
     };
     let id = req.run_id.clone();
+    if let Err(e) = report_recovery(&lock) {
+        return Ok(diagnostic(15, e));
+    }
     if let Some(cmd) = &req.setup_command {
         eprintln!("Setup  {}", sanitize_error(cmd));
     }
@@ -1037,17 +1050,6 @@ async fn main() -> Result<std::process::ExitCode> {
     let mut args = env::args().skip(1).peekable();
     let tty = io::stdin().is_terminal() && io::stdout().is_terminal();
     let first = args.peek().map(String::as_str);
-    if tty
-        && (first.is_none() || first == Some("tui"))
-        && !env::args().any(|a| matches!(a.as_str(), "--help" | "-h" | "--version" | "-V"))
-    {
-        if let Err(e) = trial_engine::recover_interrupted() {
-            eprintln!(
-                "Warning: trial recovery failed for {}",
-                sanitize_error(&format!("{e:#}"))
-            );
-        }
-    }
     if opens_tui(first, tty) {
         return tui::entry(std::iter::empty()).await;
     }

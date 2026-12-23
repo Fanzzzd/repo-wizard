@@ -2,6 +2,8 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { Channel } from '@tauri-apps/api/core';
 import { mockIPC } from '@tauri-apps/api/mocks';
 import { Effect, Fiber, Schema, Stream } from 'effect';
+import { HtmlScene } from 'effect/ui/html/testing';
+import { Locator } from 'effect/ui/testing';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { verdictFixture } from '#lib/demo_workspace';
 import type {
@@ -14,6 +16,7 @@ import type {
   VerdictId,
 } from '../../types';
 import { M, type AppModel, type AppMessage } from '../types';
+import { Observatory } from '../App';
 import { paletteItems } from '../components/CommandPalette';
 import { TRUST_NOTICE } from '../components/TaskSheet';
 import { sampleModel, stoppedTask, unchangedAttempt } from '../testing';
@@ -852,36 +855,105 @@ describe('Live run', () => {
     }
   );
 
-  it.each(['retry', 'check', 'follow-up'] as const)(
-    'replays the current step after a stopped %s and an external edit',
-    async kind => {
-      const task = stoppedTask(kind);
-      const model = {
-        ...withVerdict('run_stopped'),
-        activeThreadId: task.id,
-        task,
-      };
-      const refreshed = { ...model, review: withVerdict('stale').review };
-      expect(step(refreshed, M.RunAgain()).runs[0]).toMatchObject({
-        operation: 'replay',
-        source: task.pointer,
-      });
-      // Pressing the button before the file watcher fires uses the same source.
-      vi.stubGlobal('window', { crypto: globalThis.crypto });
-      const calls: unknown[] = [];
-      mockIPC((command, payload) => {
-        calls.push([command, payload]);
-        if (command === 'task_result')
-          return { receipt: receipt('stale'), files: [] };
-        return { task, receipt: receipt('run_stopped', 'stopped-run') };
-      });
-      await collect(step(model, M.RunAgain()).runs[0]);
-      expect(calls).toMatchObject([
-        ['task_result', { expectedGeneration: task.generation }],
-        ['task_replay_step', { sourceStepId: task.pointer, taskId: task.id }],
-      ]);
-    }
-  );
+  for (const when of ['before', 'after'] as const) {
+    it.each(['retry', 'check', 'replay', 'follow-up'] as const)(
+      `Run again ${when} the folder watcher fires replays the prior step after a stopped %s`,
+      async kind => {
+        const task = stoppedTask(kind);
+        if (kind === 'follow-up') task.last_attempt!.ask = 'gamma line';
+        if (kind === 'replay') task.pointer = '4';
+        const draft = kind === 'follow-up' ? 'gamma line' : '';
+        const started = step(
+          {
+            ...withVerdict(when === 'after' ? 'stale' : 'run_stopped'),
+            activeThreadId: task.id,
+            task,
+          },
+          M.RunAgain()
+        );
+        const [run] = started.runs;
+        expect(run).toBeDefined();
+        if (when === 'after') {
+          expect(run).toMatchObject({
+            operation: 'replay',
+            source: task.pointer,
+          });
+          expect(started.instructions).toBe(draft);
+        }
+        const source = task.steps.find(s => s.id === task.pointer)!;
+        const replay = {
+          ...source,
+          id: '6',
+          run_id: 'replayed',
+          parent: null,
+          replay_of: source.id,
+        };
+        const completed = {
+          ...task,
+          steps: [...task.steps, replay],
+          last_attempt: null,
+          generation: task.generation + 2,
+          pointer: replay.id,
+        };
+        const passed = receipt('passed', replay.run_id);
+        vi.stubGlobal('window', { crypto: globalThis.crypto });
+        const calls: unknown[] = [];
+        mockIPC((command, payload) => {
+          calls.push([command, payload]);
+          if (command === 'task_result')
+            return (payload as { expectedGeneration: number })
+              .expectedGeneration === task.generation
+              ? { receipt: receipt('stale'), files: [] }
+              : { receipt: passed, files: files('passed') };
+          if (command === 'step_files') return files('passed');
+          if (command !== 'task_replay_step') throw Error(command);
+          (payload as { onEvent: Channel<TaskEvent> }).onEvent.onmessage({
+            type: 'started',
+            data: {
+              run_id: replay.run_id,
+              step_id: replay.id,
+              generation: task.generation + 1,
+              checking: false,
+            },
+          });
+          return { task: completed, receipt: passed };
+        });
+        const messages = await collect(run);
+        expect(calls).toMatchObject([
+          ...(when === 'before' && kind !== 'replay'
+            ? [['task_result', { expectedGeneration: task.generation }]]
+            : []),
+          ['task_replay_step', { sourceStepId: task.pointer, taskId: task.id }],
+          ['task_result', { expectedGeneration: completed.generation }],
+          ['step_files', { toStep: replay.id }],
+        ]);
+        const active = step(started, ...messages.slice(0, -1));
+        expect(active.activeStep?.step_id).toBe(replay.id);
+        expect(active.instructions).toBe(draft);
+        const done = step(active, messages.at(-1)!);
+        expect(sheetState(done)).toBe('Result');
+        expect(done.review?.receipt.green).toBe(true);
+        expect(done.instructions).toBe(draft);
+        const loaded = step(
+          done,
+          M.TaskLoaded({
+            owner: task.id,
+            task: completed,
+            review: done.review,
+            viewing: null,
+            marks: {},
+          })
+        );
+        expect(loaded.instructions).toBe(draft);
+        const scene = HtmlScene.start(Observatory, {}).given(loaded);
+        scene.expect(Locator.attr('id', 'instructions')).toHaveValue(draft);
+        if (draft)
+          scene
+            .expect(Locator.className('rw-run-hint'))
+            .toHaveText('Send or clear your draft first.');
+      }
+    );
+  }
 
   it('sends the request to task_run_step and turns engine events into progress, a prompt and one receipt', async () => {
     const { run } = running({ ...trusted(), setupCommand: 'npm ci' });

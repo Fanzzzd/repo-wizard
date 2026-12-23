@@ -1025,6 +1025,7 @@ export function updateThreads(t: Transition, msg: AppMessage) {
 export function eventOwner(m: AppModel, msg: AppMessage) {
   switch (msg._tag) {
     case 'TaskStarted':
+    case 'FollowUpDeferred':
     case 'AmendmentSent':
     case 'AcpChunk':
     case 'TrialProgressed':

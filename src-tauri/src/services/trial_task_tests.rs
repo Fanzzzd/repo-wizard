@@ -915,11 +915,17 @@ async fn reopened_task_keeps_the_backup_notice_after_a_rolled_back_write() -> Re
     fs::write(t.root.join("item"), "outside")?;
     let recovered = resume_locked(&lock, &t.id)?;
     let receipt = result_for_task(&f, &recovered)?.unwrap().receipt;
-    assert!(receipt.verdict_sentence.contains("recovery-backups"));
-    assert_eq!(
-        fs::read_to_string(Path::new(&receipt.recovery_backups[0]).join("item"))?,
-        "outside"
-    );
+    let backups = f
+        .folder
+        .join("recovery-backups")
+        .join(journal.receipt.run_id);
+    let path = fs::read_dir(backups)?.next().unwrap()?.path();
+    let saved = sanitize_error(&path.to_string_lossy());
+    assert!(receipt
+        .verdict_sentence
+        .contains(&format!("Saved external edits in {saved}.")));
+    assert_eq!(receipt.recovery_backups, [saved]);
+    assert_eq!(fs::read_to_string(path.join("item"))?, "outside");
     Ok(())
 }
 

@@ -249,7 +249,18 @@ pub async fn entry(args: impl Iterator<Item = String>) -> Result<ExitCode> {
             return Ok(2.into());
         }
     };
-    let (mut engine, mut app) = match LiveEngine::init(&args) {
+    // Recover this session's folder first so the sweep cannot consume its notice.
+    // Other folders still need recovery if this session fails to open.
+    let session = LiveEngine::init(&args);
+    if args.snapshot.is_none() {
+        if let Err(e) = repo_wizard::services::trial_engine::recover_interrupted() {
+            eprintln!(
+                "Warning: trial recovery failed for {}",
+                sanitize_error(&format!("{e:#}"))
+            );
+        }
+    }
+    let (mut engine, mut app) = match session {
         Ok(pair) => pair,
         Err(err) => {
             eprintln!("{}", sanitize_error(&err.to_string()));

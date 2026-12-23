@@ -19,7 +19,7 @@ import * as results from './results';
 import { nextRound, siblingWorktreeContention } from './threads';
 import type { Transition } from './AppStore';
 import { toneOf, trialId, fileStat, fileKind } from './trial';
-import { locate, repeatStep } from './steps';
+import { locate, repeatStep, stoppedFollowUp } from './steps';
 import { holderMessage } from './sheet';
 
 const DEFAULT_MAX_TRIES = 2;
@@ -318,8 +318,14 @@ export function updateTurn(t: Transition, msg: AppMessage) {
           ? m.task.pointer
           : null
       );
+      if (msg.operation === 'replay' && msg.source === m.task.pointer)
+        patch({ instructions: stoppedFollowUp(m.task) ?? '' });
       break;
     }
+    case 'FollowUpDeferred':
+      if (m.task && !m.instructions && runs.some(r => r.id === msg.id))
+        patch({ instructions: stoppedFollowUp(m.task) ?? '' });
+      break;
     case 'TaskStarted':
       if (
         runs.some(r => r.id === msg.id) &&

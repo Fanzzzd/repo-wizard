@@ -673,6 +673,7 @@ export const AppMessage = UiSchema.TaggedEnum({
   RunAcpSingle: {},
   AskQuestion: {},
   RunAgain: {},
+  FollowUpDeferred: id,
   EditGoal: {},
   CancelAcpRun: id,
   CheckDetected: { rootPath: str, check: Detected },

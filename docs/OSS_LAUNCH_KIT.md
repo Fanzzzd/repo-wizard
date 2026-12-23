@@ -89,7 +89,7 @@ The limits. A passed check means your check passed. It is not proof that the cha
 
 The desktop launcher `repowizard` opens a folder. Download the separate `rw` archive for `rw tui` and headless tasks. Check the archive against the adjacent `.sha256` and extracted files against the enclosed `SHA256SUMS.txt`.
 
-Windows desktop builds require WebView2. See [platform prerequisites](../CONTRIBUTING.md#prerequisites). The [historical CLI evaluation](BENCHMARKS.md) covers the frozen v13 solver in terminal mode. The desktop app, `rw tui` and `rw run` with an ACP agent use the trial engine and were not benchmarked. This release has no new benchmark results.
+Repo Wizard 2.0 supports **macOS and Linux**. Windows stays on **1.16.3** because checks require a Unix shell. The [historical CLI evaluation](BENCHMARKS.md) covers the frozen v13 solver in terminal mode. The desktop app, `rw tui` and `rw run` with an ACP agent use the trial engine and were not benchmarked. This release has no new benchmark results.
 
 ## V2EX · 分享创造
 

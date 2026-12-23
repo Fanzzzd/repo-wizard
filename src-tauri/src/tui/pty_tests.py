@@ -358,6 +358,60 @@ def recovery():
         finish(t,clear+b"/quit\r")
 
 
+def external_edit_recovery(phase, command, clean):
+    root.mkdir()
+    data = root / "data"
+    data.write_text("base")
+    env = dict(clean, OBSERVED=str(observed), RW_STATE_DIR=str(state))
+    run = ["run", "change", "--agent", str(agent), "--verify", "echo '1 passed'"]
+
+    def cli(*args):
+        return subprocess.run([RW, *args], cwd=root, env=env, capture_output=True,
+                              text=True, timeout=15)
+
+    # Resume a real trial from the durable state just before a file replacement.
+    undoing = phase == "undoing"
+    initial = cli(*run, "--trust", "--json", *(["--apply"] if undoing else []))
+    assert initial.returncode == 0, initial.stderr
+    trial = json.loads(initial.stdout)["run_id"]
+    folder = next(state.glob("*/last.json")).parent
+    journal = state / f"trial-{trial}.json"
+    journal.write_text(json.dumps(dict(json.loads(journal.read_text()), phase=phase)))
+    (folder / "active.json").write_text(json.dumps(trial))
+    data.write_text("outside")
+
+    def notice():
+        backup, = (folder / "recovery-backups" / trial).iterdir()
+        assert (backup / "data").read_text() == "outside"
+        return f"Saved external edits in {backup}."
+
+    if command == "tui":
+        with Terminal(environ=clean) as t:
+            t.expect(b"Saved external edits in")
+            if not undoing:
+                t.expect(b"Describe the change")
+            expected = notice().replace(" ", "")
+            t.wait(lambda: expected in "".join(
+                t.canvas.get((x, y), "") for y in range(1, 29) for x in range(1, 101)
+            ).replace(" ", ""))
+            finish(t)
+    else:
+        if command == "undo":
+            result = cli("undo")
+            if undoing:
+                assert result.returncode == 0 and f"Restored the original files for {trial}." in result.stdout
+            else:
+                assert result.returncode == 2 and "No applied trial in this folder." in result.stderr
+        else:
+            result = cli(*run, *(["--json"] if command == "json" else []))
+            assert result.returncode == 0, result.stderr
+            if command == "json":
+                assert json.loads(result.stdout)["verdict_id"] == "passed"
+        assert result.stderr.splitlines().count(notice()) == 1, result.stderr
+        assert "Saved external edits" not in result.stdout
+    assert data.read_text() == ("base!" if undoing and command != "undo" else "base")
+
+
 def gone(pid):
     deadline = time.monotonic() + 2
     while True:
@@ -585,4 +639,9 @@ with TemporaryDirectory() as temp:
             t.expect(b"Describe the change")
             assert str(broken).encode() in t.data and b"Invalid trial id." in t.data
             finish(t)
+        for phase in ("applying", "undoing"):
+            for command in ("undo", "run", "json", "tui"):
+                root = base / f"{phase}-{command}"
+                state = base / f"{phase}-{command}-state"
+                external_edit_recovery(phase, command, clean)
     print("Terminal sessions passed")

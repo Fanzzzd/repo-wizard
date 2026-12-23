@@ -520,6 +520,40 @@ async fn recovery_leaves_a_missing_checkout_and_its_journal_alone() -> Result<()
 }
 
 #[tokio::test]
+async fn recovery_ignores_gaps_between_unlink_and_replacement() -> Result<()> {
+    if isolated()? {
+        return Ok(());
+    }
+    let repo = fixture(false)?;
+    let root = repo.path().canonicalize()?;
+    let edit = "for name in ['a', 'b', 'old']: P(name).write_text('new')";
+    let r = run(req(&root, edit, "true")).await?;
+    let lock = TrialLock::acquire(&root, "test")?;
+    let f = Folder::open(&lock)?;
+    let mut b = Bundle::load(&f.dir, &r.run_id)?;
+    assert_eq!(b.ops.len(), 3);
+    b.phase = Phase::Applying;
+    f.begin(&b)?;
+    for op in &b.ops {
+        fs::remove_file(root.join(&op.path))?;
+    }
+    fs::write(root.join("a"), "new")?;
+    assert_eq!(
+        diff::backup_external_edits(&root, &b.ops, &f.folder, &r.run_id)?,
+        None
+    );
+    assert_eq!(recover_locked(&lock)?, None);
+    assert!(!f.folder.join("recovery-backups").exists());
+    let receipt = reclaim_locked(&lock)?.unwrap();
+    assert!(receipt.recovery_backups.is_empty());
+    assert!(!receipt.verdict_sentence.contains("Saved external edits"));
+    for op in b.ops {
+        assert_eq!(fs::read_to_string(root.join(op.path))?, "original");
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn recovery_preserves_external_edits_during_apply_and_undo() -> Result<()> {
     if isolated()? {
         return Ok(());
@@ -561,14 +595,18 @@ async fn recovery_preserves_external_edits_during_apply_and_undo() -> Result<()>
             fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
         }
         fs::write(previous.join("a"), "earlier")?;
-        f.recover()?;
+        let notice = recover_locked(&lock)?.unwrap();
         let recovered = reclaim_locked(&lock)?.unwrap();
         let [saved] = recovered.recovery_backups.as_slice() else {
             bail!("Missing recovery path")
         };
-        assert!(recovered.verdict_sentence.contains(saved));
-        let path = Path::new(saved);
-        assert!(path.starts_with(&previous));
+        let path = fs::read_dir(&previous)?
+            .map(|entry| entry.unwrap().path())
+            .find(|path| path.is_dir())
+            .unwrap();
+        assert_eq!(saved, &sanitize_error(&path.to_string_lossy()));
+        assert_eq!(notice, format!("Saved external edits in {saved}."));
+        assert!(recovered.verdict_sentence.contains(&notice));
         assert_eq!(path.metadata()?.permissions().mode() & 0o777, 0o700);
         assert_eq!(fs::read(previous.join("a"))?, b"earlier");
         assert_eq!(fs::read(path.join("a"))?, b"external\xff");
@@ -590,6 +628,34 @@ async fn recovery_preserves_external_edits_during_apply_and_undo() -> Result<()>
         assert_eq!(root.join("old").exists(), !undo);
         assert!(!f.active().exists());
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn inaccessible_trusted_folder_does_not_block_later_cleanup() -> Result<()> {
+    if isolated()? {
+        return Ok(());
+    }
+    let temp = tempfile::tempdir()?;
+    let base = temp.path().canonicalize()?;
+    let parent = base.join("blocked");
+    let blocked = parent.join("project");
+    let healthy = base.join("healthy");
+    fs::create_dir_all(&blocked)?;
+    fs::create_dir(&healthy)?;
+    acknowledge_folder_trust(&blocked)?;
+    acknowledge_folder_trust(&healthy)?;
+    let lock = TrialLock::acquire(&healthy, "test")?;
+    let copies = Folder::open(&lock)?.copies();
+    fs::create_dir(&copies)?;
+    drop(lock);
+    // A looping parent makes try_exists fail even when the tests run as root.
+    fs::rename(&parent, base.join("moved"))?;
+    std::os::unix::fs::symlink(&parent, &parent)?;
+    let cause = blocked.try_exists().unwrap_err();
+    let error = recover_interrupted().unwrap_err().to_string();
+    assert_eq!(error, format!("{}: {cause}", blocked.display()));
+    assert!(!copies.exists());
     Ok(())
 }
 

@@ -131,6 +131,10 @@ pub struct TrialReceipt {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub recovery_backups: Vec<String>,
 }
+fn backup_notice(path: &str) -> String {
+    format!("Saved external edits in {path}.")
+}
+
 impl TrialReceipt {
     pub(super) fn set(&mut self, id: VerdictId, reason: &str) {
         self.verdict_id = id;
@@ -142,8 +146,8 @@ impl TrialReceipt {
     pub(super) fn refresh_sentence(&mut self) {
         self.verdict_sentence = self.sentence(self.verdict_id);
         for path in &self.recovery_backups {
-            self.verdict_sentence
-                .push_str(&format!(" Saved external edits in {path}."));
+            self.verdict_sentence.push(' ');
+            self.verdict_sentence.push_str(&backup_notice(path));
         }
     }
     pub fn check_verdict(&self) -> VerdictId {
@@ -526,7 +530,8 @@ impl Folder {
             );
         }
     }
-    fn recover(&self) -> Result<()> {
+    fn recover(&self) -> Result<Option<String>> {
+        let mut notice = None;
         if self.active().try_exists()? {
             let id: String = read(&self.active())?;
             let mut b = Bundle::load(&self.dir, &id)?;
@@ -550,9 +555,9 @@ impl Folder {
                     if let Some(path) =
                         diff::backup_external_edits(&b.root, &b.ops, &self.folder, &id)?
                     {
-                        b.receipt
-                            .recovery_backups
-                            .push(sanitize_error(&path.to_string_lossy()));
+                        let path = sanitize_error(&path.to_string_lossy());
+                        notice = Some(backup_notice(&path));
+                        b.receipt.recovery_backups.push(path);
                         // Keep the location even if the restore itself is interrupted.
                         b.save(&self.dir)?;
                     }
@@ -574,7 +579,17 @@ impl Folder {
         } else {
             self.cleanup_copies();
         }
-        Ok(())
+        Ok(notice)
+    }
+}
+
+/// Surface a rollback before the next command can replace the last receipt.
+pub fn recover_locked(lock: &TrialLock) -> Result<Option<String>> {
+    let f = Folder::locked(lock)?;
+    if f.active().try_exists()? {
+        f.recover()
+    } else {
+        Ok(None)
     }
 }
 
@@ -596,10 +611,10 @@ pub fn recover_interrupted() -> Result<()> {
     let folders: std::collections::BTreeMap<PathBuf, String> = read(&trust_file)?;
     let mut failures = Vec::new();
     for root in folders.keys() {
-        if !root.try_exists()? {
-            continue;
-        }
         let recover = || -> Result<()> {
+            if !root.try_exists()? {
+                return Ok(());
+            }
             let folder = dir.join(key(root));
             if !folder.join("active.json").try_exists()? && !folder.join("copies").try_exists()? {
                 return Ok(());
@@ -1357,9 +1372,11 @@ pub struct UndoResult {
     pub restored_files: usize,
 }
 
+pub fn trial_root(id: &str) -> Result<PathBuf> {
+    Ok(Bundle::load(&state(None)?, id)?.root)
+}
 pub fn undo_trial(id: &str) -> Result<UndoResult> {
-    let root = Bundle::load(&state(None)?, id)?.root;
-    undo_latest(&root, Some(id))
+    undo_latest(&trial_root(id)?, Some(id))
 }
 pub fn undo_latest(root: &Path, id: Option<&str>) -> Result<UndoResult> {
     let lock = TrialLock::acquire(root, "Undo")?;

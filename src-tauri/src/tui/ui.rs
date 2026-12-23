@@ -502,7 +502,18 @@ impl Canvas<'_> {
         } else {
             "Enter an instruction · /help for commands".into()
         };
-        self.text(note_x, top - 2, self.w - note_x - 2, &note, tone);
+        let width = self.w - note_x - 2;
+        let mut end = top - 2;
+        if t.notice.is_empty() {
+            self.text(note_x, end, width, &note, tone);
+        } else {
+            let rows = wrap(&note, width);
+            let count = rows.len().min(usize::from(end - 2));
+            end -= count as u16 - 1;
+            for (i, row) in rows.iter().take(count).enumerate() {
+                self.text(note_x, end + i as u16, width, row, tone);
+            }
+        }
         if app.demo
             && t.goal.text.is_empty()
             && !app.busy()
@@ -518,7 +529,7 @@ impl Canvas<'_> {
             }
         }
         self.key_hints(app);
-        top - 2
+        end
     }
     fn key_hints(&mut self, app: &App) {
         let mut x = 2;

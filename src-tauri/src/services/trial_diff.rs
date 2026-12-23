@@ -831,12 +831,16 @@ pub(super) fn backup_external_edits(
     let mut backup = None;
     let mut missing = Vec::new();
     for op in ops {
-        let meta = existing(root, &op.path)?.filter(|m| !m.is_dir());
+        let Some(meta) = existing(root, &op.path)?.filter(|m| !m.is_dir()) else {
+            // A deletion and the gap in an interrupted replacement look alike.
+            // Only record gaps alongside files we actually save.
+            if op.before.is_some() && op.after.is_some() {
+                missing.push(&op.path);
+            }
+            continue;
+        };
         // Avoid reading a potentially large replacement into memory.
-        if meta
-            .as_ref()
-            .is_none_or(|m| m.is_symlink() || m.len() <= MAX_IMPORT_FILE_BYTES)
-        {
+        if meta.is_symlink() || meta.len() <= MAX_IMPORT_FILE_BYTES {
             let current = read_image(root, &op.path, u64::MAX)?;
             if current == op.before || current == op.after {
                 continue;
@@ -848,11 +852,6 @@ pub(super) fn backup_external_edits(
             backup = Some(private_dir(&dir.join(uuid::Uuid::new_v4().to_string()))?);
         }
         let dir = backup.as_ref().unwrap();
-        let Some(meta) = meta else {
-            // A deletion and the gap in an interrupted replacement look alike.
-            missing.push(&op.path);
-            continue;
-        };
         let target = dir.join(&op.path);
         let mut parent = dir.clone();
         for part in Path::new(&op.path).parent().unwrap().components() {
