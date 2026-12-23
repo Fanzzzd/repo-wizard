@@ -128,14 +128,23 @@ pub struct TrialReceipt {
     pub apply_error: Option<String>,
     #[serde(default)]
     pub applied: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub recovery_backups: Vec<String>,
 }
 impl TrialReceipt {
     pub(super) fn set(&mut self, id: VerdictId, reason: &str) {
         self.verdict_id = id;
         self.reason = (!reason.is_empty()).then(|| sanitize_error(reason));
         self.green = !self.partial && trial_check::is_green(self.check_verdict());
-        self.verdict_sentence = self.sentence(id);
+        self.refresh_sentence();
         self.finished_at = now();
+    }
+    pub(super) fn refresh_sentence(&mut self) {
+        self.verdict_sentence = self.sentence(self.verdict_id);
+        for path in &self.recovery_backups {
+            self.verdict_sentence
+                .push_str(&format!(" Saved external edits in {path}."));
+        }
     }
     pub fn check_verdict(&self) -> VerdictId {
         if self.verdict_id == VerdictId::Applied {
@@ -413,15 +422,17 @@ fn repair_trial_tree(path: &Path) {
         {
             use std::{ffi::CString, os::macos::fs::MetadataExt};
             const UF_IMMUTABLE: u32 = 0x2;
+            const UF_APPEND: u32 = 0x4;
+            const BLOCKING_FLAGS: u32 = UF_IMMUTABLE | UF_APPEND;
             unsafe extern "C" {
                 fn lchflags(path: *const std::ffi::c_char, flags: u32) -> i32;
             }
             let flags = meta.st_flags();
-            if flags & UF_IMMUTABLE != 0 {
+            if flags & BLOCKING_FLAGS != 0 {
                 if let Ok(name) = CString::new(path.as_os_str().as_encoded_bytes()) {
                     // SAFETY: name is NUL-terminated and live for the call. lchflags
                     // leaves symlink targets alone. The removal retry checks success.
-                    unsafe { lchflags(name.as_ptr(), flags & !UF_IMMUTABLE) };
+                    unsafe { lchflags(name.as_ptr(), flags & !BLOCKING_FLAGS) };
                 }
             }
         }
@@ -536,6 +547,15 @@ impl Folder {
                 }
                 Phase::Applying | Phase::Undoing => {
                     let restore = b.phase == Phase::Applying;
+                    if let Some(path) =
+                        diff::backup_external_edits(&b.root, &b.ops, &self.folder, &id)?
+                    {
+                        b.receipt
+                            .recovery_backups
+                            .push(sanitize_error(&path.to_string_lossy()));
+                        // Keep the location even if the restore itself is interrupted.
+                        b.save(&self.dir)?;
+                    }
                     diff::install(&b.root, &b.ops, restore, &b.created_dirs)
                         .context("Could not restore the interrupted file transaction")?;
                     if restore {
@@ -545,6 +565,7 @@ impl Folder {
                     } else {
                         b.phase = Phase::Applied;
                         b.post = Some(diff::folder_fingerprint(&b.root)?);
+                        b.receipt.refresh_sentence();
                     }
                 }
                 _ => (),
@@ -575,6 +596,9 @@ pub fn recover_interrupted() -> Result<()> {
     let folders: std::collections::BTreeMap<PathBuf, String> = read(&trust_file)?;
     let mut failures = Vec::new();
     for root in folders.keys() {
+        if !root.try_exists()? {
+            continue;
+        }
         let recover = || -> Result<()> {
             let folder = dir.join(key(root));
             if !folder.join("active.json").try_exists()? && !folder.join("copies").try_exists()? {
@@ -940,6 +964,7 @@ fn new_bundle(
         apply_status: ApplyStatus::NotApplied,
         apply_error: None,
         applied: false,
+        recovery_backups: vec![],
     };
     Bundle {
         task_owned: req.run_id.starts_with("task-"),
@@ -1041,7 +1066,8 @@ async fn attempts(
         };
         diff::install(&fresh, &b.ops, false, &[])?;
         let mut tail = String::new();
-        let verdict = check_copy(req, check, cmd, &fresh, r, emit, &mut tail).await?;
+        let verdict =
+            check_copy(req, check, cmd, &fresh, r, emit, CheckRun::Agent(&mut tail)).await?;
         if verdict.0 != CheckFailed || turn == req.max_tries {
             return Ok(verdict);
         }
@@ -1055,6 +1081,11 @@ async fn attempts(
     unreachable!()
 }
 
+enum CheckRun<'a> {
+    Agent(&'a mut String),
+    Recheck,
+}
+
 async fn check_copy(
     req: &TrialRequest,
     check: &DetectedCheck,
@@ -1062,7 +1093,7 @@ async fn check_copy(
     fresh: &Path,
     r: &mut TrialReceipt,
     emit: &Emit,
-    tail: &mut String,
+    run: CheckRun<'_>,
 ) -> Result<(VerdictId, String)> {
     use VerdictId::*;
 
@@ -1098,7 +1129,11 @@ async fn check_copy(
             return Ok((RunStopped, "Cancelled.".into()));
         }
         if outcome.timed_out {
-            return Ok((CheckNotRun, format!("{name} timed out.")));
+            let verdict = match run {
+                CheckRun::Agent(_) => CheckNotRun,
+                CheckRun::Recheck => RunStopped,
+            };
+            return Ok((verdict, format!("{name} timed out.")));
         }
         if setup {
             if !outcome.passed {
@@ -1107,7 +1142,9 @@ async fn check_copy(
             continue;
         }
         r.exit_code = outcome.exit_code;
-        *tail = outcome.tail;
+        if let CheckRun::Agent(tail) = run {
+            *tail = outcome.tail;
+        }
         let summary = outcome.summary;
         r.tests_run = summary.tests_run;
         let (id, class) = trial_check::classify(
@@ -1201,7 +1238,7 @@ pub async fn recheck_locked(
         if !applied {
             diff::install(&fresh, &b.ops, false, &[])?;
         }
-        check_copy(&req, &check, cmd, &fresh, r, &emit, &mut String::new()).await
+        check_copy(&req, &check, cmd, &fresh, r, &emit, CheckRun::Recheck).await
     };
     let (verdict, reason) = tokio::select! {
         biased;
@@ -1251,6 +1288,8 @@ pub fn apply_run_locked(
     );
     receipt.apply_error = Some(error);
     receipt.apply_status = ApplyStatus::Refused;
+    receipt.recovery_backups = b.receipt.recovery_backups;
+    receipt.refresh_sentence();
     b.receipt = receipt;
     b.save(&f.dir)?;
     Ok(b.receipt)

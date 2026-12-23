@@ -463,6 +463,24 @@ async fn read_only_trial_directories_preserve_the_verdict_and_previous_undo() ->
 }
 
 #[cfg(target_os = "macos")]
+#[test]
+fn append_only_files_are_removed_with_the_copy() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let copies = temp.path().join("copies");
+    fs::create_dir(&copies)?;
+    let file = copies.join("output");
+    fs::write(&file, "output")?;
+    ensure!(Command::new("chflags")
+        .arg("uappnd")
+        .arg(&file)
+        .status()?
+        .success());
+    remove_trial_tree(&copies)?;
+    assert!(!copies.exists());
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
 #[tokio::test]
 async fn finder_locked_check_files_are_removed_with_the_copy() -> Result<()> {
     if isolated()? {
@@ -478,6 +496,100 @@ async fn finder_locked_check_files_are_removed_with_the_copy() -> Result<()> {
     .await?;
     assert_eq!(result.verdict_id, Passed);
     assert!(!state(None)?.join(key(&root)).join("copies").exists());
+    Ok(())
+}
+
+#[tokio::test]
+async fn recovery_leaves_a_missing_checkout_and_its_journal_alone() -> Result<()> {
+    if isolated()? {
+        return Ok(());
+    }
+    let checkout = fixture(false)?;
+    let root = checkout.path().canonicalize()?;
+    acknowledge_folder_trust(&root)?;
+    let lock = TrialLock::acquire(&root, "test")?;
+    let f = Folder::open(&lock)?;
+    fs::create_dir(f.copies())?;
+    save(&f.active(), &"unfinished")?;
+    drop(lock);
+    checkout.close()?;
+    recover_interrupted()?;
+    assert!(!root.exists() && f.copies().is_dir());
+    assert_eq!(read::<String>(&f.active())?, "unfinished");
+    Ok(())
+}
+
+#[tokio::test]
+async fn recovery_preserves_external_edits_during_apply_and_undo() -> Result<()> {
+    if isolated()? {
+        return Ok(());
+    }
+    for undo in [false, true] {
+        let repo = fixture(false)?;
+        let root = repo.path().canonicalize()?;
+        let r = run(req(&root, MANY, "true")).await?;
+        let lock = TrialLock::acquire(&root, "test")?;
+        let f = Folder::open(&lock)?;
+        if undo {
+            accept_locked(&lock, &r.run_id, false, None)?;
+        }
+        let mut b = Bundle::load(&f.dir, &r.run_id)?;
+        let mut legacy = serde_json::to_value(&b)?;
+        legacy["receipt"]
+            .as_object_mut()
+            .unwrap()
+            .remove("recovery_backups");
+        legacy.as_object_mut().unwrap().remove("task_owned");
+        assert!(serde_json::from_value::<Bundle>(legacy)?
+            .receipt
+            .recovery_backups
+            .is_empty());
+        b.phase = if undo {
+            Phase::Undoing
+        } else {
+            Phase::Applying
+        };
+        f.begin(&b)?;
+        let file = root.join("a");
+        fs::write(&file, b"external\xff")?;
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o751))?;
+        fs::remove_file(root.join("b"))?;
+        std::os::unix::fs::symlink("outside", root.join("b"))?;
+        let previous = f.folder.join("recovery-backups").join(&r.run_id);
+        fs::create_dir_all(&previous)?;
+        for dir in [&previous, previous.parent().unwrap()] {
+            fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
+        }
+        fs::write(previous.join("a"), "earlier")?;
+        f.recover()?;
+        let recovered = reclaim_locked(&lock)?.unwrap();
+        let [saved] = recovered.recovery_backups.as_slice() else {
+            bail!("Missing recovery path")
+        };
+        assert!(recovered.verdict_sentence.contains(saved));
+        let path = Path::new(saved);
+        assert!(path.starts_with(&previous));
+        assert_eq!(path.metadata()?.permissions().mode() & 0o777, 0o700);
+        assert_eq!(fs::read(previous.join("a"))?, b"earlier");
+        assert_eq!(fs::read(path.join("a"))?, b"external\xff");
+        assert_eq!(
+            path.join("a").metadata()?.permissions().mode() & 0o777,
+            0o751
+        );
+        assert_eq!(fs::read_link(path.join("b"))?, Path::new("outside"));
+        assert_eq!(fs::read_dir(path)?.count(), 2);
+        assert_eq!(
+            recovered.verdict_id,
+            if undo { Applied } else { RunStopped }
+        );
+        assert_eq!(
+            fs::read_to_string(file)?,
+            if undo { "new" } else { "original" }
+        );
+        assert_eq!(root.join("created").exists(), undo);
+        assert_eq!(root.join("old").exists(), !undo);
+        assert!(!f.active().exists());
+    }
     Ok(())
 }
 

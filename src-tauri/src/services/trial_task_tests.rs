@@ -826,6 +826,185 @@ fn replayed_instructions_are_named_by_ordinal() {
     );
 }
 #[tokio::test]
+async fn unchanged_retries_and_replays_keep_their_source_and_parent() -> Result<()> {
+    for replay in [false, true] {
+        let (_temp, lock, t) = fixture()?;
+        let first = run(&lock, &t, "first").await?.task;
+        let second = run(&lock, &first, "append").await?.task;
+        let source = second.pointer.as_deref().unwrap();
+        let mut unchanged = request(&t, "unused");
+        unchanged.config.args[1] =
+            unchanged.config.args[1].replace("if ask==\"append\"", "if False");
+        let result = start(
+            &lock,
+            &t.id,
+            second.generation,
+            unchanged,
+            Some(source),
+            replay,
+            Arc::new(|_| {}),
+        )
+        .await?;
+        assert_eq!(result.receipt.verdict_id, NoChange);
+        let task = result.task;
+        let attempt = task.last_attempt.as_ref().unwrap();
+        assert!(attempt.check_of.is_none());
+        if replay {
+            assert_eq!(attempt.replay_of, second.pointer);
+            assert!(attempt.parent.is_none() && attempt.retry_of.is_none());
+        } else {
+            assert_eq!(task.steps.len(), 2);
+            assert_eq!(attempt.parent, first.pointer);
+            assert_eq!(attempt.retry_of, second.pointer);
+            assert!(attempt.replay_of.is_none());
+        }
+        let mut legacy = serde_json::to_value(&task)?;
+        for key in [
+            "check_of",
+            "retry_of",
+            "replay_of",
+            "parent",
+            "replayed",
+            "omitted",
+        ] {
+            legacy["last_attempt"].as_object_mut().unwrap().remove(key);
+        }
+        let old = serde_json::from_value::<Task>(legacy)?
+            .last_attempt
+            .unwrap();
+        assert!(old.check_of.is_none() && old.retry_of.is_none() && old.replay_of.is_none());
+        assert_eq!(old.ask, "append");
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn timed_out_recheck_can_run_again_without_replacing_the_proposal() -> Result<()> {
+    let (_temp, lock, t) = fixture()?;
+    let control = tempfile::NamedTempFile::new()?;
+    fs::write(control.path(), "echo '1 passed'")?;
+    let mut req = request(&t, "first");
+    req.verify_cmd = Some(format!(". {:?}", control.path()));
+    req.check_timeout_secs = 1;
+    let first = task_run_step(&lock, &t.id, t.generation, req.clone(), Arc::new(|_| {}))
+        .await?
+        .task;
+    fs::write(control.path(), "sleep 10")?;
+    let s = first.current().unwrap();
+    let stopped =
+        task_recheck_step(&lock, &t.id, first.generation, &s.id, req, Arc::new(|_| {})).await?;
+    assert_eq!(stopped.receipt.verdict_id, RunStopped);
+    assert_eq!(stopped.task.current().unwrap().bundle_id, s.bundle_id);
+    assert_eq!(stopped.task.last_attempt.unwrap().check_of, first.pointer);
+    Ok(())
+}
+
+#[tokio::test]
+async fn reopened_task_keeps_the_backup_notice_after_a_rolled_back_write() -> Result<()> {
+    let (_temp, lock, t) = fixture()?;
+    let mut task = run(&lock, &t, "first").await?.task;
+    let f = Folder::open(&lock)?;
+    let s = task.current().unwrap();
+    let mut journal = task.bundle(&f, s)?;
+    journal.receipt.run_id = uuid();
+    journal.phase = Phase::Applying;
+    task.transaction = Some(write_intent(&task, s, journal.receipt.run_id.clone()));
+    task.commit(&f)?;
+    journal.save(&f.dir)?;
+    save(&f.folder.join("active.json"), &journal.receipt.run_id)?;
+    fs::write(t.root.join("item"), "outside")?;
+    let recovered = resume_locked(&lock, &t.id)?;
+    let receipt = result_for_task(&f, &recovered)?.unwrap().receipt;
+    assert!(receipt.verdict_sentence.contains("recovery-backups"));
+    assert_eq!(
+        fs::read_to_string(Path::new(&receipt.recovery_backups[0]).join("item"))?,
+        "outside"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn interrupted_check_keeps_the_published_step_as_its_source() -> Result<()> {
+    let (_temp, lock, t) = fixture()?;
+    let mut task = run(&lock, &t, "first").await?.task;
+    let s = task.current().unwrap().clone();
+    let f = Folder::open(&lock)?;
+    active(&mut task, &s, true, run_id());
+    task.commit(&f)?;
+    let recovered = resume_locked(&lock, &t.id)?;
+    assert_eq!(recovered.last_attempt.unwrap().check_of, task.pointer);
+    assert_eq!(recovered.pointer, task.pointer);
+    let checked = task_recheck_step(
+        &lock,
+        &t.id,
+        recovered.generation,
+        &s.id,
+        request(&t, "unused"),
+        Arc::new(|_| {}),
+    )
+    .await?;
+    assert_eq!(
+        checked
+            .task
+            .current()
+            .unwrap()
+            .attempts
+            .last()
+            .unwrap()
+            .check_of,
+        task.pointer
+    );
+    assert!(checked.task.last_attempt.is_none());
+    Ok(())
+}
+
+#[tokio::test]
+async fn editing_the_folder_after_a_stopped_run_offers_a_clean_replay() -> Result<()> {
+    for retry in [false, true] {
+        let (_temp, lock, t) = fixture()?;
+        let first = run(&lock, &t, "first").await?.task;
+        let source = first.pointer.as_deref().unwrap();
+        let mut stop = request(&t, "append");
+        stop.config.args[1] = "raise SystemExit(1)".into();
+        let stopped = start(
+            &lock,
+            &t.id,
+            first.generation,
+            stop,
+            retry.then_some(source),
+            false,
+            Arc::new(|_| {}),
+        )
+        .await?
+        .task;
+        let f = Folder::open(&lock)?;
+        assert_eq!(
+            result_for_task(&f, &stopped)?.unwrap().receipt.verdict_id,
+            RunStopped
+        );
+        fs::write(t.root.join("external"), "keep")?;
+        let view = result_for_task(&f, &stopped)?.unwrap();
+        assert_eq!(view.receipt.verdict_id, Stale);
+        assert_eq!(view.receipt.stale_paths, ["external"]);
+        let replay = task_replay_step(
+            &lock,
+            &t.id,
+            stopped.generation,
+            source,
+            request(&t, ""),
+            Arc::new(|_| {}),
+        )
+        .await?
+        .task;
+        assert_eq!(replay.current().unwrap().replay_of, first.pointer);
+        assert!(replay.last_attempt.is_none());
+        accept(&lock, &replay)?;
+        assert_eq!(fs::read_to_string(t.root.join("external"))?, "keep");
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn stopped_retries_and_replays_can_repeat_the_original_source() -> Result<()> {
     for replay in [false, true] {
         let (_temp, lock, t) = fixture()?;

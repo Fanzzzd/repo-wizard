@@ -820,6 +820,70 @@ pub(super) fn missing_parents(root: &Path, ops: &[ChangeOp]) -> Result<Vec<Strin
     Ok(dirs.into_iter().rev().collect())
 }
 
+// An interrupted install can leave either image, or a gap between unlink and
+// create. Preserve anything else before unlinking even the first target.
+pub(super) fn backup_external_edits(
+    root: &Path,
+    ops: &[ChangeOp],
+    folder: &Path,
+    run: &str,
+) -> Result<Option<PathBuf>> {
+    let mut backup = None;
+    let mut missing = Vec::new();
+    for op in ops {
+        let meta = existing(root, &op.path)?.filter(|m| !m.is_dir());
+        // Avoid reading a potentially large replacement into memory.
+        if meta
+            .as_ref()
+            .is_none_or(|m| m.is_symlink() || m.len() <= MAX_IMPORT_FILE_BYTES)
+        {
+            let current = read_image(root, &op.path, u64::MAX)?;
+            if current == op.before || current == op.after {
+                continue;
+            }
+        }
+        if backup.is_none() {
+            let base = private_dir(&folder.join("recovery-backups"))?;
+            let dir = private_dir(&base.join(run))?;
+            backup = Some(private_dir(&dir.join(uuid::Uuid::new_v4().to_string()))?);
+        }
+        let dir = backup.as_ref().unwrap();
+        let Some(meta) = meta else {
+            // A deletion and the gap in an interrupted replacement look alike.
+            missing.push(&op.path);
+            continue;
+        };
+        let target = dir.join(&op.path);
+        let mut parent = dir.clone();
+        for part in Path::new(&op.path).parent().unwrap().components() {
+            parent = private_dir(&parent.join(part))?;
+        }
+        let source = root.join(&op.path);
+        if meta.is_symlink() {
+            link(&fs::read_link(source)?, &target)?;
+        } else {
+            ensure!(meta.is_file(), "Cannot back up a special file.");
+            let mut file = fs::File::create_new(target)?;
+            std::io::copy(&mut fs::File::open(source)?, &mut file)?;
+            file.set_permissions(meta.permissions())?;
+            file.sync_all()?;
+        }
+        #[cfg(unix)]
+        fs::File::open(parent)?.sync_all()?;
+    }
+    if let Some(dir) = &backup {
+        if !missing.is_empty() {
+            let file =
+                fs::File::create_new(dir.join(format!("missing-{}.json", uuid::Uuid::new_v4())))?;
+            serde_json::to_writer(&file, &missing)?;
+            file.sync_all()?;
+        }
+        #[cfg(unix)]
+        fs::File::open(dir)?.sync_all()?;
+    }
+    Ok(backup)
+}
+
 #[cfg(test)]
 thread_local! {
     pub(super) static INJECT_FAILURE:std::cell::Cell<bool>=const{std::cell::Cell::new(false)};

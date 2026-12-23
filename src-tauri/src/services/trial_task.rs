@@ -82,6 +82,8 @@ pub struct Step {
     pub created_at: u64,
     pub omitted: usize,
     pub checks: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    recovery_backups: Vec<String>,
     #[serde(default)]
     pub replayed: Vec<String>,
 }
@@ -107,6 +109,18 @@ pub struct StepAttempt {
     pub at: u64,
     pub superseded_by: Option<String>,
     pub ask: String,
+    #[serde(default)]
+    pub parent: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub check_of: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retry_of: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replay_of: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub replayed: Vec<String>,
+    #[serde(default)]
+    pub omitted: usize,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ActiveRun {
@@ -289,7 +303,7 @@ impl Task {
             .filter(|p| p.epoch == s.epoch)
     }
     fn bundle(&self, f: &Folder, s: &Step) -> Result<Bundle> {
-        let b = Bundle::load(&f.dir, &s.bundle_id)?;
+        let mut b = Bundle::load(&f.dir, &s.bundle_id)?;
         ensure!(
             b.root == self.root
                 && b.phase == Phase::Ready
@@ -298,6 +312,10 @@ impl Task {
                 && (s.bundle_id == s.run_id || s.checks.contains(&s.bundle_id)),
             "The step and its receipt disagree."
         );
+        if !s.recovery_backups.is_empty() {
+            b.receipt.recovery_backups.clone_from(&s.recovery_backups);
+            b.receipt.refresh_sentence();
+        }
         Ok(b)
     }
     fn pending(&self, f: &Folder, id: &str) -> Result<Bundle> {
@@ -482,13 +500,32 @@ pub fn use_step(lock: &TrialLock, id: &str, generation: u64, target: Option<&str
     Ok(t)
 }
 
-fn attempt(step: &Step, verdict_id: VerdictId, reason: Option<String>) -> StepAttempt {
+fn attempt(
+    step: &Step,
+    verdict_id: VerdictId,
+    reason: Option<String>,
+    checking: bool,
+) -> StepAttempt {
     StepAttempt {
         run_id: step.run_id.clone(),
         verdict_id,
         reason,
         at: now(),
         superseded_by: None,
+        parent: step.parent.clone(),
+        check_of: checking.then(|| step.id.clone()),
+        retry_of: if checking {
+            None
+        } else {
+            step.retry_of.clone()
+        },
+        replay_of: if checking {
+            None
+        } else {
+            step.replay_of.clone()
+        },
+        replayed: vec![],
+        omitted: step.omitted,
         ask: std::iter::once(&step.ask)
             .chain(&step.amendments)
             .cloned()
@@ -503,7 +540,12 @@ fn interrupted(t: &mut Task, reason: &str) -> Result<()> {
         .iter_mut()
         .find(|s| s.id == active.step_id)
         .context("Missing active step.")?;
-    let mut a = attempt(step, VerdictId::RunStopped, Some(sanitize_error(reason)));
+    let mut a = attempt(
+        step,
+        VerdictId::RunStopped,
+        Some(sanitize_error(reason)),
+        active.checking,
+    );
     a.run_id = active.run_id;
     step.attempts.push(a.clone());
     if !active.checking {
@@ -554,6 +596,16 @@ fn reconcile(f: &Folder, t: &mut Task) -> Result<()> {
                 t.writes.push(w);
                 t.reset_selection();
             } else if b.phase == Phase::Ready {
+                // The temporary write journal goes away. Keep the notice on
+                // the proposal the user will see when the task reopens.
+                if !b.receipt.recovery_backups.is_empty() {
+                    let step = t
+                        .steps
+                        .iter_mut()
+                        .find(|s| s.id == w.step_id)
+                        .context("Missing write step.")?;
+                    step.recovery_backups = b.receipt.recovery_backups;
+                }
                 let last = f.folder.join("last.json");
                 if last.try_exists()? && read::<String>(&last)? == w.journal_id {
                     fs::remove_file(last)?;
@@ -1277,6 +1329,7 @@ fn new_step(t: &mut Task, ask: String, parent: Option<String>, retry_of: Option<
         created_at: now(),
         omitted: 0,
         checks: vec![],
+        recovery_backups: vec![],
         replayed: vec![],
     }
 }
@@ -1328,7 +1381,7 @@ fn settle(f: &Folder, id: &str, run: &str, result: Result<TrialReceipt>) -> Resu
     let receipt = b.receipt.clone();
     let index = t.steps.iter().position(|s| s.id == a.step_id).unwrap();
     let s = &t.steps[index];
-    let mut record = attempt(s, receipt.verdict_id, receipt.reason.clone());
+    let mut record = attempt(s, receipt.verdict_id, receipt.reason.clone(), a.checking);
     record.run_id.clone_from(&receipt.run_id);
     if a.checking {
         ensure!(
@@ -1360,23 +1413,24 @@ fn settle(f: &Folder, id: &str, run: &str, result: Result<TrialReceipt>) -> Resu
             t.pointer = Some(step.id.clone());
             t.redo.clear();
         } else {
-            t.last_attempt = Some(record.clone());
             if identical && receipt.verdict_id == VerdictId::NoChange {
                 let parent = s.parent.clone();
                 let failed = t.steps.remove(index);
+                record.replayed = failed.replayed;
                 let p = t
                     .steps
                     .iter_mut()
                     .find(|p| Some(&p.id) == parent.as_ref())
                     .context("Missing parent.")?;
                 p.attempts.extend(failed.attempts);
-                p.attempts.push(record);
+                p.attempts.push(record.clone());
                 t.next_ordinal -= 1;
             } else {
                 let s = &mut t.steps[index];
                 s.state = StepState::Failed;
-                s.attempts.push(record);
+                s.attempts.push(record.clone());
             }
+            t.last_attempt = Some(record);
         }
     }
     t.commit(f)?;
@@ -1434,6 +1488,7 @@ fn supersede(f: &Folder, t: &mut Task, msg: &Amendment) -> Result<()> {
         &s,
         VerdictId::RunStopped,
         Some("Superseded by amendment.".into()),
+        false,
     );
     s.run_id = run_id();
     s.bundle_id.clone_from(&s.run_id);
@@ -1687,21 +1742,35 @@ pub fn task_result(root: &Path, id: &str, generation: u64) -> Result<Option<Outc
         t.generation == generation,
         "The task changed during review."
     );
+    result_for_task(&f, &t)
+}
+fn result_for_task(f: &Folder, t: &Task) -> Result<Option<OutcomeView>> {
     if t.last_attempt.is_some() {
-        return Ok(attempt_receipt(&f, &t)?.map(|receipt| OutcomeView {
+        // A stopped run can predate a folder edit, or have no receipt at all.
+        // Check the published proposal that a continuation would actually seed.
+        if let Some(s) = t.current() {
+            let mut current = t.bundle(f, s)?;
+            if current.stale()? {
+                return Ok(Some(OutcomeView {
+                    receipt: current.receipt,
+                    files: vec![],
+                }));
+            }
+        }
+        return Ok(attempt_receipt(f, t)?.map(|receipt| OutcomeView {
             receipt,
             files: vec![],
         }));
     }
     if let Some(s) = t.current() {
-        let mut b = t.bundle(&f, s)?;
+        let mut b = t.bundle(f, s)?;
         b.stale()?;
         return Ok(Some(OutcomeView {
             receipt: b.receipt,
             files: b.ops.into_iter().map(file).collect(),
         }));
     }
-    t.last_write().map(|_| written(&f, &t)).transpose()
+    t.last_write().map(|_| written(f, t)).transpose()
 }
 pub fn attempt_locked(lock: &TrialLock, t: &Task) -> Result<Option<TrialReceipt>> {
     attempt_receipt(&inspect(lock)?, t)

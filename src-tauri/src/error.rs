@@ -9,7 +9,7 @@ pub enum AppError {
     SerdeJson(#[from] serde_json::Error),
     #[error("UTF8 conversion error: {0}")]
     Utf8(#[from] std::string::FromUtf8Error),
-    #[error("An internal error occurred: {0}")]
+    #[error("{0}")]
     Anyhow(#[from] anyhow::Error),
 }
 

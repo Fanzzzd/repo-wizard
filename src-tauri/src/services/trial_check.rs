@@ -229,6 +229,8 @@ pub fn parse_summary(output: &str) -> CheckSummary {
                     "maven",
                 )
             }
+        } else if line.starts_with("Snapshots:") {
+            continue;
         } else if line.starts_with("Tests:") || line.starts_with("Tests ") {
             if before("passed").is_some()
                 || before("skipped").is_some()
@@ -530,6 +532,8 @@ mod tests {
             ("# tests 5\n# pass 0\n# skipped 5", 0),
             ("No tests found, exiting with code 0", 0),
             ("Tests: 5 passed, 5 total", 5),
+            ("Tests: 5 passed, 5 total\nSnapshots: 2 passed, 2 total", 5),
+            ("Tests: 0 passed, 0 total\nSnapshots: 2 passed, 2 total", 0),
             ("No test files found, exiting with code 0", 0),
             ("Tests 12 passed (12)", 12),
             ("0 passing", 0),
