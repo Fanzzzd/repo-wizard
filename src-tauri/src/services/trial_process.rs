@@ -19,7 +19,8 @@ impl ProcessGroup {
             .env_clear()
             .args([
                 "-c",
-                "read done || kill -9 -- -\"$1\"",
+                // Omit `--`: dash's POSIX `kill` builtin rejects `--` after `-9`.
+                "read done || kill -9 -\"$1\"",
                 "rw-watch",
                 &pgid.to_string(),
             ])
