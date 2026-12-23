@@ -29,31 +29,41 @@ export const kindWords = {
   delete: 'Deleted file',
   modify: 'Modified',
 } as const;
+const focusArgs = Schema.Struct({
+  writeId: Schema.optionalKey(Schema.String),
+  trusting: Schema.optionalKey(Schema.Boolean),
+});
+export function focusCurrent(
+  el: Pick<HTMLElement, 'focus' | 'scrollIntoView'>,
+  initial: typeof focusArgs.Type,
+  changes: Stream.Stream<typeof focusArgs.Type>
+) {
+  const focus = Effect.sync(() => {
+    if (
+      typeof document !== 'undefined' &&
+      !document.querySelector('[aria-modal=true]')
+    ) {
+      el.focus({ preventScroll: true });
+      el.scrollIntoView({ block: 'nearest' });
+    }
+  });
+  let last = initial;
+  return focus.pipe(
+    Effect.andThen(
+      Stream.runForEach(changes, next => {
+        const restore =
+          next.writeId !== last.writeId || (last.trusting && !next.trusting);
+        last = next;
+        return restore ? focus : Effect.void;
+      })
+    )
+  );
+}
 export const FocusCurrent = Mount.make(
   'FocusCurrent',
-  { args: { writeId: Schema.optionalKey(Schema.String) } },
-  (el: HTMLElement, initial, changes) => {
-    const focus = Effect.sync(() => {
-      if (
-        typeof document !== 'undefined' &&
-        !document.querySelector('[aria-modal=true]')
-      ) {
-        el.focus({ preventScroll: true });
-        el.scrollIntoView({ block: 'nearest' });
-      }
-    });
-    let last = initial.writeId;
-    return focus.pipe(
-      Effect.andThen(
-        Stream.runForEach(changes, ({ writeId }) => {
-          const accepted = writeId && writeId !== last;
-          last = writeId;
-          return accepted ? focus : Effect.void;
-        })
-      ),
-      Effect.andThen(Effect.never)
-    );
-  }
+  { args: focusArgs },
+  (el: HTMLElement, initial, changes) =>
+    focusCurrent(el, initial, changes).pipe(Effect.andThen(Effect.never))
 );
 
 /** The files of the open result. Picking one shows its diff. */

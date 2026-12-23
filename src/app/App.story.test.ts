@@ -1,6 +1,6 @@
 import { readdirSync, readFileSync } from 'node:fs';
 import { assert, describe, it } from '@effect/vitest';
-import { Effect, Schema } from 'effect';
+import { Effect, Schema, Stream } from 'effect';
 import { HtmlPlay, HtmlLocator, HtmlScene } from 'effect/ui/html/testing';
 import { Locator, TestHost } from 'effect/ui/testing';
 import { afterEach, expect, vi } from 'vitest';
@@ -27,7 +27,8 @@ import { sheetState } from './state/sheet';
 import { verdictIds, verdictSentence } from './state/trial';
 import { paletteChoice, paletteItems } from './components/CommandPalette';
 import { TRUST_NOTICE } from './components/TaskSheet';
-import { sampleModel, stoppedTask } from './testing';
+import { FocusCurrent, focusCurrent } from './components/ChangeNavigator';
+import { sampleModel, stoppedTask, unchangedAttempt } from './testing';
 import type {
   AcpDiscoveredAgent,
   AcpProbeResult,
@@ -675,6 +676,7 @@ describe('Trial run on the desktop', () => {
     scene.expect(primary).toHaveText('Run');
   });
   it.each([
+    ['check', ['alpha line', 'perm beta line']],
     ['retry', ['alpha line', 'perm beta line']],
     ['replay', ['1. alpha line', '2. perm beta line', 'final line']],
     ['follow-up', ['alpha line', 'perm beta line', 'final line']],
@@ -695,6 +697,75 @@ describe('Trial run on the desktop', () => {
       ).toEqual(expected);
     }
   );
+
+  it.each([
+    ['retry', ['alpha line', 'perm beta line']],
+    ['replay', ['1. alpha line', '2. perm beta line', 'final line']],
+  ] as const)(
+    'shows the original request once after an unchanged %s',
+    (kind, expected) => {
+      const task = unchangedAttempt(kind);
+      const scene = show({
+        ...withVerdict('no_change'),
+        instructions: '',
+        activeThreadId: task.id,
+        task,
+      });
+      scene.expect(primary).toHaveText('Run again');
+      const requested = scene.get(Locator.className('rw-requests')) as Shown;
+      expect(
+        requested.children?.filter(n => n.tag === 'p').map(textOf)
+      ).toEqual(expected);
+    }
+  );
+
+  it('shows the checked step once even when the session ended before a receipt was saved', () => {
+    const task = stoppedTask('check');
+    const model = {
+      ...withVerdict('run_stopped'),
+      task,
+      activeThreadId: task.id,
+      review: null,
+    };
+    const scene = show(model);
+    scene.expect(primary).toHaveText('Run again');
+    scene
+      .expect(Locator.className('rw-run-hint'))
+      .toHaveText('Run the check again on step 2.');
+    const requested = scene.get(Locator.className('rw-requests')) as Shown;
+    expect(requested.children?.filter(n => n.tag === 'p').map(textOf)).toEqual([
+      'alpha line',
+      'perm beta line',
+    ]);
+    expect(step(model, M.RunAgain()).runs[0]).toMatchObject({
+      operation: 'check',
+      source: '2',
+    });
+  });
+
+  it('names the pending steps and the starting point of a stopped follow-up', () => {
+    const task = stoppedTask('follow-up');
+    const scene = show({
+      ...withVerdict('run_stopped'),
+      task,
+      activeThreadId: task.id,
+    });
+    expect(screenText(scene)).toContain('2 steps pending');
+    expect(screenText(scene)).not.toContain('0 files pending');
+    scene
+      .expect(Locator.className('rw-run-hint'))
+      .toHaveText('Run again from step 2.');
+  });
+
+  it('hides Retry differently while viewing an earlier step', () => {
+    const task = stoppedTask('missing');
+    task.last_attempt = null;
+    const model = { ...withVerdict('passed'), task, activeThreadId: task.id };
+    expect(screenText(show(model))).toContain('Retry differently');
+    show({ ...model, viewing: task.steps[0].id })
+      .expect(button('Retry differently'))
+      .toHaveCount(0);
+  });
 
   it('keeps accepted history above the folder and out of replayed requests', () => {
     const sample = gallery('steps3');
@@ -865,7 +936,7 @@ describe('Trial run on the desktop', () => {
     // A task settled in a worktree that stays on disk was selected when the
     // project closed. The project reopens on the task the rail lists, and the
     // rail and the terminal name that one.
-    const side = { ...localTree('/m2-side', 'judge-dirty', true) };
+    const side = { ...localTree('/m2-side', 'dirty-worktree', true) };
     const trees = [localTree('/m2'), side];
     const home = second.activeThreadId!;
     const settled = step(
@@ -1619,6 +1690,53 @@ describe('Sample honesty', () => {
     expect(screenText(scene).split(label).length - 1).toBeGreaterThanOrEqual(2);
     expect(screenText(scene)).not.toContain(steered.ask + 'round');
   });
+  it.each(['trust', 'undo'] as const)(
+    'returns focus to the composer after %s',
+    async action => {
+      const before =
+        action === 'undo'
+          ? gallery('applied')
+          : {
+              ...armed(),
+              trustPrompt: '/repo',
+              pendingProbe: native.id,
+              trusted: [],
+            };
+      const after =
+        action === 'undo'
+          ? step(before, M.UndoTrial())
+          : step(
+              before,
+              M.TrustFolder(),
+              M.TrustChecked({
+                rootPath: '/repo',
+                trusted: true,
+                notice: '',
+                run: true,
+              })
+            );
+      const prompt = Locator.attr('id', 'instructions');
+      const initial = {
+        writeId: before.task?.folder_line.write_id ?? '',
+        trusting: action === 'trust',
+      };
+      const settled = { writeId: '', trusting: false };
+      const mount = FocusCurrent(initial);
+      show(before).expectMount(prompt, mount);
+      show(after).expectMount(prompt, FocusCurrent(settled));
+      const focus = vi.fn();
+      const field = {
+        focus,
+        scrollIntoView: vi.fn(),
+      };
+      vi.stubGlobal('document', { querySelector: () => null });
+      await Effect.runPromise(
+        focusCurrent(field, initial, Stream.make(initial, settled, settled))
+      );
+      expect(focus).toHaveBeenCalledTimes(2);
+    }
+  );
+
   it('keeps one focusable prompt through history, draft and diff states', () => {
     for (const state of galleryStates) {
       const scene = show(gallery(state));

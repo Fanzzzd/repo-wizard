@@ -20,7 +20,7 @@ export const sampleModel = (options: SampleOptions = { state: 'draft' }) =>
   ).model;
 
 export function stoppedTask(
-  kind: 'retry' | 'replay' | 'follow-up' | 'missing'
+  kind: 'retry' | 'replay' | 'follow-up' | 'missing' | 'check'
 ): TrialTask {
   const task = sampleModel({ state: 'steps3' }).task!;
   const [a, b, c] = task.steps;
@@ -47,7 +47,7 @@ export function stoppedTask(
   };
   const steps = [first, second];
   if (replay) steps.push(fourth);
-  if (kind !== 'missing') steps.push(failed);
+  if (kind !== 'missing' && kind !== 'check') steps.push(failed);
   return {
     ...task,
     root: '/repo',
@@ -56,10 +56,28 @@ export function stoppedTask(
     pointer: replay ? null : second.id,
     folder_line: { ...task.folder_line, epoch: failed.epoch },
     last_attempt: {
-      ask: failed.ask,
+      ...(kind === 'check' ? { check_of: second.id } : {}),
+      ask: kind === 'check' ? second.ask : failed.ask,
       run_id: 'stopped-run',
       verdict_id: 'run_stopped',
       reason: 'Cancelled.',
+    },
+  };
+}
+
+export function unchangedAttempt(kind: 'retry' | 'replay'): TrialTask {
+  const task = stoppedTask(kind);
+  const failed = task.steps.pop()!;
+  return {
+    ...task,
+    last_attempt: {
+      ...task.last_attempt!,
+      verdict_id: 'no_change',
+      reason: null,
+      parent: failed.parent,
+      retry_of: failed.retry_of ?? null,
+      replay_of: failed.replay_of ?? null,
+      replayed: failed.replayed,
     },
   };
 }

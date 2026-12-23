@@ -19,7 +19,7 @@ import * as results from './results';
 import { nextRound, siblingWorktreeContention } from './threads';
 import type { Transition } from './AppStore';
 import { toneOf, trialId, fileStat, fileKind } from './trial';
-import { failedStep, locate } from './steps';
+import { locate, repeatStep } from './steps';
 import { holderMessage } from './sheet';
 
 const DEFAULT_MAX_TRIES = 2;
@@ -35,7 +35,12 @@ const firstLine = (text: string) =>
     .map(line => line.trim())
     .find(Boolean) ?? '';
 
-function start(t: Transition, operation = 'run', source: string | null = null) {
+function start(
+  t: Transition,
+  operation = 'run',
+  source: string | null = null,
+  replayIfStale?: string | null
+) {
   const m = t.model,
     edit = closedLoop(m) || !!m.task?.pointer;
   const probe = getProbe(m);
@@ -57,6 +62,7 @@ function start(t: Transition, operation = 'run', source: string | null = null) {
     ...(m.task ? { generation: m.task.generation } : {}),
     operation,
     source,
+    ...(replayIfStale ? { replayIfStale } : {}),
     mode: edit ? 'edit' : 'qa',
     // A question changes nothing, so it has nothing to check.
     verifyCmd: edit ? verifyCommand(m) : '',
@@ -83,6 +89,7 @@ function start(t: Transition, operation = 'run', source: string | null = null) {
   t.sound('cast');
   t.patch({
     runs: [run],
+    menu: null,
     recheck: 'idle',
     instructions: '',
     activeStep: null,
@@ -264,17 +271,10 @@ export function updateTurn(t: Transition, msg: AppMessage) {
         );
       const task = m.task;
       if (task && !m.instructions.length) {
-        const failed = failedStep(task);
-        if (failed?.replay_of && locate(task, failed.replay_of))
-          return send(
-            M.RunStep({ operation: 'replay', source: failed.replay_of })
-          );
-        if (failed?.retry_of && locate(task, failed.retry_of))
-          return send(
-            M.RunStep({ operation: 'retry', source: failed.retry_of })
-          );
-        if (task.pointer && m.review?.receipt.verdict_id === 'stale')
-          return send(M.RunStep({ operation: 'replay', source: task.pointer }));
+        const repeat = repeatStep(task, m.review?.receipt);
+        if (repeat) return send(M.RunStep(repeat));
+        if (task.last_attempt?.ask && task.pointer)
+          return send(M.RunStep({ operation: 'run', source: task.pointer }));
       }
       patch({
         instructions:
@@ -308,7 +308,16 @@ export function updateTurn(t: Transition, msg: AppMessage) {
           viewing: null,
           storedReview: null,
         });
-      start(t, msg.operation, msg.source);
+      const resume = msg.operation === 'run';
+      if (resume) patch({ instructions: m.task.last_attempt?.ask ?? '' });
+      start(
+        t,
+        msg.operation,
+        resume ? null : msg.source,
+        m.task.last_attempt && msg.operation !== 'replay'
+          ? m.task.pointer
+          : null
+      );
       break;
     }
     case 'TaskStarted':
@@ -619,7 +628,7 @@ export function updateTurn(t: Transition, msg: AppMessage) {
         const error = msg.error || 'The run failed.';
         patch({
           reviewError: error,
-          instructions: m.instructions || run.prompt,
+          instructions: m.instructions || (run.source ? '' : run.prompt),
         });
         if (run.taskId)
           issue(results.OpenTask.make({ owner: run.taskId, rootPath, error }));
@@ -642,7 +651,12 @@ export function updateTurn(t: Transition, msg: AppMessage) {
           : {}),
         instructions:
           m.instructions ||
-          (['no_change', 'refused'].includes(receipt.verdict_id)
+          (['no_change', 'refused'].includes(receipt.verdict_id) &&
+          !(
+            receipt.verdict_id === 'no_change' &&
+            task &&
+            repeatStep(task, receipt)
+          )
             ? (task?.last_attempt?.ask ?? run.prompt)
             : ''),
         reviewError: '',

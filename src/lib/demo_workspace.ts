@@ -145,6 +145,7 @@ export function sampleReceipt(): TrialReceipt {
     applied: false,
     apply_status: 'not_applied',
     apply_error: null,
+    recovery_backups: [],
   };
 }
 

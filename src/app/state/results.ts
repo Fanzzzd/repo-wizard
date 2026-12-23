@@ -2,6 +2,7 @@ import type { TrialTask, TaskTarget, WriteTarget } from '../../types';
 import {
   baseStep,
   locate,
+  repeatStep,
   sameTask,
   scopeOf,
   targetOf,
@@ -343,6 +344,10 @@ export function updateResult(t: Transition, msg: AppMessage): boolean {
         !msg.viewing &&
         !m.instructions &&
         msg.task.last_attempt &&
+        !(
+          msg.task.last_attempt.verdict_id === 'no_change' &&
+          repeatStep(msg.task, review?.receipt)
+        ) &&
         ['no_change', 'refused'].includes(msg.task.last_attempt.verdict_id)
           ? { instructions: msg.task.last_attempt.ask }
           : {}),

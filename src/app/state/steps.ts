@@ -1,16 +1,91 @@
-import type { TrialTask, TaskStep, TaskTarget, WriteTarget } from '../../types';
+import type {
+  TrialReceipt,
+  TrialTask,
+  TaskStep,
+  TaskTarget,
+  WriteTarget,
+} from '../../types';
 import type { AppModel, ReviewSessionState } from '../types';
 import { canAccept, isApplied } from './trial';
 export const draftBlock = 'Send or clear your draft first.';
 export const locate = (task: TrialTask, id: string | null | undefined) =>
   task.steps.find(s => s.id === id && s.state === 'published');
-export function failedStep(task: TrialTask) {
+function failedStep(task: TrialTask) {
   const run = task.last_attempt?.run_id;
   return run
     ? task.steps.find(
         s => s.state === 'failed' && (s.run_id ?? s.bundle_id) === run
       )
     : undefined;
+}
+function checkedStep(task: TrialTask) {
+  const attempt = task.last_attempt;
+  const current = locate(task, task.pointer);
+  if (
+    attempt &&
+    current &&
+    (attempt.check_of === current.id ||
+      current.checks?.includes(attempt.run_id))
+  )
+    return current;
+}
+
+export function repeatStep(task: TrialTask, receipt?: TrialReceipt) {
+  const attempt = task.last_attempt;
+  const current = locate(task, task.pointer);
+  if (
+    current &&
+    (receipt?.verdict_id === 'stale' ||
+      receipt?.stale_paths.length ||
+      attempt?.verdict_id === 'stale')
+  )
+    return { operation: 'replay', source: current.id };
+  if (!attempt) return;
+  const checked = checkedStep(task);
+  if (checked) return { operation: 'check', source: checked.id };
+  const failed = failedStep(task);
+  const replay = locate(task, attempt.replay_of ?? failed?.replay_of);
+  if (replay) return { operation: 'replay', source: replay.id };
+  const retry = locate(task, attempt.retry_of ?? failed?.retry_of);
+  if (retry) return { operation: 'retry', source: retry.id };
+}
+
+export function requestedInstructions(
+  task: TrialTask,
+  step: TaskStep | undefined,
+  viewing: boolean
+) {
+  const attempt = viewing ? null : task.last_attempt;
+  const failed = attempt && failedStep(task);
+  const checked = attempt && checkedStep(task);
+  const append = attempt && !failed && !checked;
+  // An unchanged attempt may have been folded into its parent's history.
+  let head = failed ?? checked ?? step;
+  if (append && (attempt.retry_of || attempt.replay_of)) {
+    const source = locate(task, attempt.retry_of ?? attempt.replay_of);
+    head = locate(
+      task,
+      attempt.parent === undefined ? source?.parent : attempt.parent
+    );
+  } else if (append && attempt.parent) head = locate(task, attempt.parent);
+  const epoch = append ? task.folder_line.epoch : head?.epoch;
+  const omitted = append ? (attempt.omitted ?? 0) : (head?.omitted ?? 0);
+  const entries = chain(task, head).flatMap(p =>
+    [...p.replayed, [p.ask, ...p.amendments].join('\n')].map(text => ({
+      text,
+      epoch: p.epoch,
+    }))
+  );
+  if (append)
+    for (const text of [...(attempt.replayed ?? []), attempt.ask])
+      entries.push({ text, epoch: task.folder_line.epoch });
+  return {
+    omitted,
+    requests: entries
+      .slice(omitted)
+      .filter(p => p.epoch === epoch)
+      .map(p => p.text),
+  };
 }
 export const currentWrite = (task: TrialTask) =>
   task.writes.find(w => w.id === task.folder_line.write_id);

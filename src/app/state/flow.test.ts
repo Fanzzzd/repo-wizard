@@ -16,7 +16,7 @@ import type {
 import { M, type AppModel, type AppMessage } from '../types';
 import { paletteItems } from '../components/CommandPalette';
 import { TRUST_NOTICE } from '../components/TaskSheet';
-import { sampleModel, stoppedTask } from '../testing';
+import { sampleModel, stoppedTask, unchangedAttempt } from '../testing';
 import * as check from '../terminal/check';
 import { projectData, transition } from './AppStore';
 import { liveTurn, trialRequest } from './acp';
@@ -740,6 +740,7 @@ describe('Live run', () => {
   it.each([
     ['retry', '2', 'perm beta line'],
     ['replay', '4', 'final line'],
+    ['check', '2', 'perm beta line'],
   ] as const)(
     'Run again repeats a stopped %s from its original source',
     async (operation, source, prompt) => {
@@ -765,7 +766,13 @@ describe('Live run', () => {
       });
       await collect(run);
       expect(calls).toMatchObject([
-        [`task_${operation}_step`, { sourceStepId: source, taskId: task.id }],
+        ...(task.pointer ? [['task_result', { taskId: task.id }]] : []),
+        operation === 'check'
+          ? ['task_recheck_step', { stepId: source, taskId: task.id }]
+          : [
+              `task_${operation}_step`,
+              { sourceStepId: source, taskId: task.id },
+            ],
       ]);
       expect(
         step({ ...model, instructions: 'new plan' }, M.RunAgain()).runs[0]
@@ -774,6 +781,105 @@ describe('Live run', () => {
         source: null,
         prompt: 'new plan',
       });
+    }
+  );
+
+  it('closes the run menu so the first Escape can stop the check', () => {
+    const task = stoppedTask('check');
+    task.last_attempt = null;
+    const checking = step(
+      { ...withVerdict('passed'), task, activeThreadId: task.id, menu: 'run' },
+      M.RunStep({ operation: 'check', source: task.pointer })
+    );
+    expect(checking.menu).toBeNull();
+    expect(checking.runs[0].operation).toBe('check');
+    const stop = transition(
+      checking,
+      M.CancelAcpRun({ id: checking.runs[0].id })
+    );
+    expect(names(stop.jobs)).toContain('CancelAcpRun');
+  });
+
+  it('recognizes a stopped check saved before attempts had a check source', () => {
+    const task = stoppedTask('check');
+    delete task.last_attempt!.check_of;
+    task.steps[1].checks = [task.last_attempt!.run_id];
+    const model = {
+      ...withVerdict('run_stopped'),
+      activeThreadId: task.id,
+      task,
+    };
+    expect(step(model, M.RunAgain()).runs[0]).toMatchObject({
+      operation: 'check',
+      source: '2',
+    });
+  });
+
+  it.each(['retry', 'replay'] as const)(
+    'keeps an unchanged %s repeatable after completion and reopening',
+    operation => {
+      const task = unchangedAttempt(operation);
+      const result = receipt('no_change', task.last_attempt!.run_id);
+      const { model, run } = running();
+      const done = step(
+        { ...model, activeThreadId: task.id },
+        M.TrialDone({
+          task,
+          id: run.id,
+          receipt: result,
+          error: null,
+          files: [],
+          frame: frame(),
+        })
+      );
+      const reopened = step(
+        { ...trusted(), instructions: '', activeThreadId: task.id },
+        M.TaskLoaded({
+          owner: task.id,
+          task,
+          review: done.review,
+          viewing: null,
+          marks: {},
+        })
+      );
+      for (const m of [done, reopened]) {
+        expect(m.instructions).toBe('');
+        expect(step(m, M.RunAgain()).runs[0]).toMatchObject({
+          operation,
+          source: operation === 'retry' ? '2' : '4',
+        });
+      }
+    }
+  );
+
+  it.each(['retry', 'check', 'follow-up'] as const)(
+    'replays the current step after a stopped %s and an external edit',
+    async kind => {
+      const task = stoppedTask(kind);
+      const model = {
+        ...withVerdict('run_stopped'),
+        activeThreadId: task.id,
+        task,
+      };
+      const refreshed = { ...model, review: withVerdict('stale').review };
+      expect(step(refreshed, M.RunAgain()).runs[0]).toMatchObject({
+        operation: 'replay',
+        source: task.pointer,
+      });
+      // Pressing the button before the file watcher fires uses the same source.
+      vi.stubGlobal('window', { crypto: globalThis.crypto });
+      const calls: unknown[] = [];
+      mockIPC((command, payload) => {
+        calls.push([command, payload]);
+        if (command === 'task_result')
+          return { receipt: receipt('stale'), files: [] };
+        return { task, receipt: receipt('run_stopped', 'stopped-run') };
+      });
+      await collect(step(model, M.RunAgain()).runs[0]);
+      expect(calls).toMatchObject([
+        ['task_result', { expectedGeneration: task.generation }],
+        ['task_replay_step', { sourceStepId: task.pointer, taskId: task.id }],
+      ]);
     }
   );
 

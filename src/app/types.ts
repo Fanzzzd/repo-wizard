@@ -240,6 +240,7 @@ export const Run = S.Struct({
   generation: S.optionalKey(num),
   source: S.optionalKey(maybe),
   operation: S.optionalKey(str),
+  replayIfStale: S.optionalKey(str),
 });
 export type Run = typeof Run.Type;
 const Frame = S.Struct({

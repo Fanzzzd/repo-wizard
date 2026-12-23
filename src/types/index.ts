@@ -155,6 +155,7 @@ export interface TrialReceipt {
   applied: boolean;
   apply_status: 'not_applied' | 'applied' | 'refused';
   apply_error: string | null;
+  recovery_backups?: string[];
 }
 
 /** `TrialFile` in `trial_engine.rs`. Text arrives sanitized by the engine. */
@@ -316,6 +317,12 @@ export interface TrialTask {
     reason: string | null;
     verdict_id: VerdictId;
     run_id: string;
+    parent?: string | null;
+    check_of?: string | null;
+    retry_of?: string | null;
+    replay_of?: string | null;
+    replayed?: string[];
+    omitted?: number;
   } | null;
   writes: { id: string; step_id: string; partial: boolean }[];
 }

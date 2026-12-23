@@ -292,12 +292,16 @@ export const liveTurn = (run: Run) =>
                   expectedGeneration: run.generation,
                 }
               : targetOf(await api.openOrCreateTask(run.rootPath, taskId));
+          // The user can press Run again before the folder watcher refreshes.
+          const replay =
+            run.replayIfStale &&
+            (await api.taskResult(target))?.receipt.verdict_id === 'stale';
           const { task, receipt } = await api.taskRunStep(
             target,
             trialRequest(run),
             channel,
-            run.operation,
-            run.source
+            replay ? 'replay' : run.operation,
+            replay ? run.replayIfStale : run.source
           );
           if (nativeIds.has(id) && receipt.run_id !== nativeIds.get(id))
             throw Error('The running step changed.');

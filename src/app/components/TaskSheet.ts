@@ -70,7 +70,8 @@ import {
 } from '../state/trial';
 import {
   chain,
-  failedStep,
+  repeatStep,
+  requestedInstructions,
   locate,
   shownStep,
   writeBlock,
@@ -388,7 +389,12 @@ function goalField(h: H, m: AppModel, onRun: AppMessage | undefined) {
     .attr('aria-describedby', 'prompt-status')
     .value(inert(m.instructions))
     .on('input', e => M.SetField({ field: 'instructions', value: e.value }))
-    .onMount(FocusCurrent({ writeId: m.task?.folder_line.write_id ?? '' }))
+    .onMount(
+      FocusCurrent({
+        writeId: m.task?.folder_line.write_id ?? '',
+        trusting: !!m.trustPrompt && !!m.pendingProbe,
+      })
+    )
     .on(
       'keydown',
       e =>
@@ -755,6 +761,7 @@ function stepRow(h: H, m: AppModel, step: TaskStep, history = false) {
                 : 'Current'
           ),
       !history &&
+        !m.viewing &&
         !m.task?.last_attempt &&
         current &&
         isIdle(m) &&
@@ -776,12 +783,20 @@ function ladder(h: H, m: AppModel) {
   const published = task?.steps.filter(s => s.state === 'published') ?? [];
   const count =
     (m.viewing ? m.storedReview : m.review)?.receipt.operations.length ?? 0;
+  const waiting =
+    task?.last_attempt && task.pointer
+      ? chain(task, locate(task, task.pointer)).filter(
+          s => s.epoch === boundary?.epoch
+        ).length
+      : 0;
   const line = boundary?.write_id
     ? 'In your folder · ' +
       plural(boundary.file_count, 'file') +
       ' · accepted ' +
       new Date(boundary.at!).toTimeString().slice(0, 5)
-    : 'In your folder · ' + plural(count, 'file') + ' pending';
+    : 'In your folder · ' +
+      (waiting ? plural(waiting, 'step') : plural(count, 'file')) +
+      ' pending';
   const undo =
     !!boundary?.write_id &&
     !m.viewing &&
@@ -866,6 +881,27 @@ function ladder(h: H, m: AppModel) {
       )
     );
 }
+function requestBlock(h: H, m: AppModel) {
+  if (!m.task) return null;
+  const { requests, omitted } = requestedInstructions(
+    m.task,
+    shownStep(m),
+    !!m.viewing
+  );
+  if (!requests.length) return null;
+  return h.section
+    .class('rw-sheet-block')
+    .children(
+      h.h3.class('rw-section-label').children('Requested'),
+      h.div
+        .class('rw-requests')
+        .children(
+          !!omitted &&
+            h.p(omitted + ' earlier instructions omitted from the brief.'),
+          ...requests.map((ask, i) => h.p.key(String(i)).children(inert(ask)))
+        )
+    );
+}
 function sheetResult(h: H, m: AppModel) {
   const s = m.review!,
     r = s.receipt,
@@ -877,22 +913,6 @@ function sheetResult(h: H, m: AppModel) {
     output = inert(r.check_output).trimEnd();
   const steps = task ? chain(task, step) : [],
     latest = s.delta ?? s.files;
-  // The brief counts omissions across the entire history. Only show
-  // instructions for this change under Requested.
-  const failed = task && !m.viewing ? failedStep(task) : undefined;
-  const requested = failed ?? step;
-  const requests = (task && failed ? chain(task, failed) : steps)
-    .flatMap(p =>
-      [...p.replayed, [p.ask, ...p.amendments].join('\n')].map(text => ({
-        text,
-        epoch: p.epoch,
-      }))
-    )
-    .slice(requested?.omitted ?? 0)
-    .filter(p => p.epoch === requested?.epoch)
-    .map(p => p.text);
-  if (task?.last_attempt && !m.viewing && !failed)
-    requests.push(task.last_attempt.ask);
   const files = [
     ...s.files,
     ...latest.filter(f => !s.files.some(x => x.path === f.path)),
@@ -1045,24 +1065,7 @@ function sheetResult(h: H, m: AppModel) {
               ...files.map(file)
             )
         ),
-    !!requests.length &&
-      h.section
-        .class('rw-sheet-block')
-        .children(
-          h.h3.class('rw-section-label').children('Requested'),
-          h.div
-            .class('rw-requests')
-            .children(
-              !!requested?.omitted &&
-                h.p(
-                  requested.omitted +
-                    ' earlier instructions omitted from the brief.'
-                ),
-              ...requests.map((ask, i) =>
-                h.p.key(String(i)).children(inert(ask))
-              )
-            )
-        ),
+    requestBlock(h, m),
     !m.runs.length && !!answer && agentSays(h, answer, false),
     h.div
       .class('rw-evidence-links')
@@ -1203,6 +1206,7 @@ export function TaskSheet(h: H, m: AppModel) {
                 .children(inertLine(m.reviewError)),
             ...(run ? running(h, m) : []),
             ...(s ? sheetResult(h, m) : []),
+            !s && !run && !!m.task?.last_attempt && requestBlock(h, m),
             taskAttempt(m) &&
               !run &&
               h.div
@@ -1311,6 +1315,7 @@ export function PromptDock(h: H, m: AppModel) {
     secondary: Kid = null;
   const back = M.SetView({ view: 'workspace' });
   const pending = !!r && canAccept(r);
+  const repeat = task && repeatStep(task, r);
   const settings = changeMenu(h, m, 'Settings');
   const more = popover(h, m, 'run', 'More ways to run', Ellipsis, () =>
     h.div(
@@ -1470,10 +1475,21 @@ export function PromptDock(h: H, m: AppModel) {
   } else if (
     (r?.verdict_id === 'stale' ||
       r?.verdict_id === 'run_stopped' ||
+      (r?.verdict_id === 'no_change' && repeat) ||
       (!s && task?.last_attempt)) &&
     !draft
   ) {
-    status = 'Run again from the current folder.';
+    const source = task && repeat && locate(task, repeat.source);
+    status =
+      repeat && source
+        ? repeat.operation === 'check'
+          ? 'Run the check again on step ' + source.ordinal + '.'
+          : repeat.operation === 'retry'
+            ? 'Try step ' + source.ordinal + ' a different way.'
+            : 'Replay step ' + source.ordinal + ' from the current folder.'
+        : task?.pointer && step
+          ? 'Run again from step ' + step.ordinal + '.'
+          : 'Run again from the current folder.';
     action = primary(h, 'Run again', M.RunAgain());
   } else {
     const connect =

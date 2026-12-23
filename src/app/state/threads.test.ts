@@ -1777,8 +1777,7 @@ describe('A worktree removed outside the app', () => {
           throw Error('Unexpected command ' + cmd);
       }
     };
-  const notFound =
-    'An internal error occurred: No such file or directory (os error 2)';
+  const notFound = 'No such file or directory (os error 2)';
   const movedNotice = {
     title: 'This worktree was removed. The task history is kept.',
     type: 'info',
@@ -1799,7 +1798,7 @@ describe('A worktree removed outside the app', () => {
       // Git cannot answer at all. The missing folder speaks for itself.
       [null, notFound],
       // The system's sentence is not one the app knows. Git's list decides.
-      [[main], 'An internal error occurred: Datei nicht gefunden'],
+      [[main], 'Datei nicht gefunden'],
     ];
     for (const [list, error] of outcomes) {
       invoke.mockClear();
@@ -1854,12 +1853,7 @@ describe('A worktree removed outside the app', () => {
   it('reports a folder it cannot read and keeps a checkout Git still lists', async () => {
     const { invoke } = mockDesktop();
     const { away, id } = inCheckout();
-    invoke.mockImplementation(
-      removed(
-        [main, linked],
-        'An internal error occurred: bad pattern'
-      ) as never
-    );
+    invoke.mockImplementation(removed([main, linked], 'bad pattern') as never);
     const failed = await complete(
       transition(away, M.RefreshFiles()),
       'RefreshFiles'
@@ -2266,7 +2260,7 @@ describe('Deleting a task', () => {
   const ids = (m: AppModel) => m.threads.map(s => s.id);
   /** What the engine says about a task nobody read, with a change waiting. */
   const refusal =
-    'An internal error occurred: Finish the run or settle the change before deleting this task.';
+    'Finish the run or settle the change before deleting this task.';
   /** The project as it is written to disk and read back. */
   const stored = (m: AppModel) =>
     Schema.decodeUnknownSync(Project)(
@@ -3221,7 +3215,7 @@ describe('Deleting a task', () => {
   it('keeps the task and frees the list when the engine will not delete it', async () => {
     const { invoke } = mockDesktop();
     const busy =
-      'An internal error occurred: Another Repo Wizard session (rw tui, pid 4242) is running in this folder.';
+      'Another Repo Wizard session (rw tui, pid 4242) is running in this folder.';
     for (const [error, removeWorktree] of [
       [refusal, false],
       [refusal, true],
