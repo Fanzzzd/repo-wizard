@@ -1,7 +1,7 @@
 [package]
 name = "repo-wizard"
 default-run = "repo-wizard"
-version = "1.7.0"
+version = "2.0.0"
 description = "A new kind of coding harness: your agent edits a private copy of your folder, your check runs in a second fresh copy, your folder changes only when you accept, and the verdict comes only from what the check did. Desktop app, terminal UI and CLI."
 authors = ["fanzzzd"]
 license = "Apache-2.0"

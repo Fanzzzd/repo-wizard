@@ -8,7 +8,7 @@
   },
   "homepage": "https://github.com/Fanzzzd/repo-wizard",
   "private": true,
-  "version": "1.7.0",
+  "version": "2.0.0",
   "type": "module",
   "imports": {
     "#ui/*": "./src/ui/*.ts",
