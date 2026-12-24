@@ -22,8 +22,11 @@ dist-ssr
 *.njsproj
 *.sln
 
-# Turbo
-.turbo
+# Python caches
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
 
-# pnpm store
-.pnpm-store
+# Local EvoKit lock
+evo/.lock

@@ -1,0 +1,16 @@
+  shop-app · main · npm test          SAMPLE · step 3 of 3
+  ══ in your folder · 4 files pending ════════════════════
+ ▸  3 ✗  Actually keep the old behavior for gift c… +18 -1
+  Check    The check failed.
+           npm test · 9 tests · exit 1 · try 1 of 2
+           Assertion failed.
+           Expected 1200.
+  Changed  4 files · +34 -1 · this step 2 files · +18 -1
+   ~ src/cart.js          +7 -1      steps 1 3
+           3 more · /files
+  /accept anyway writes 4 files to shop-app.
+
+  › █
+
+
+  Enter send · Up steps · Tab diff · /back · /help

@@ -1,0 +1,24 @@
+  shop-app · main · npm test                    SAMPLE   step 2 of 3 · preview
+
+  ══ in your folder · folder version ═════════════════════════════════════════
+    1 ✓  Give customers 10% off when their order is over $100.           +6 -1
+ ▸  2 ✓  Now also cap discount at $50.                                  +12 -1
+
+  Check    ✓ The check passed in a fresh copy.
+           npm test · 7 tests · exit 0 · try 1 of 2
+
+  Changed  3 files · +17 -1 · this step 2 files · +12 -1
+
+             src/cart.js                +3 -1      step 1
+           ~ src/discounts.js           +3         steps 1 2
+           + test/cap.test.js           +11        step 2
+
+
+
+
+  Preview step 2 · read only · Esc return · /use 2
+
+  › █
+
+
+  Up/Down steps · Tab diff · Esc return · /help

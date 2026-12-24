@@ -1,0 +1,763 @@
+:root {
+  --surface-shadow: 0 1px 2px #14102f10, 0 2px 5px #18133906;
+  --tint: color-mix(in srgb, var(--brand) 5%, var(--card));
+}
+.rw-top,
+.rw-identity,
+.rw-repository,
+.rw-commands,
+.rw-actions,
+.rw-tree-row,
+.rw-side-head,
+.rw-file-toolbar,
+.rw-segments,
+.rw-picked-row,
+.rw-status,
+.rw-total,
+.rw-rules,
+.rw-rules > button {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.rw-top {
+  background: var(--card);
+  border-bottom: 1px solid var(--border);
+  padding-inline: 12px;
+  --control-size: 30px;
+  gap: 6px;
+}
+.rw-top > button,
+.rw-top .rw-identity > button {
+  justify-content: center;
+}
+.rw-top .rw-identity > button[aria-pressed='true'] {
+  color: var(--brand);
+  background: var(--muted);
+}
+.rw-identity {
+  gap: 10px;
+  margin-right: 4px;
+}
+.rw-product {
+  font-size: 16px;
+  letter-spacing: -0.55px;
+  white-space: nowrap;
+}
+.rw-identity img,
+.rw-launch-icon {
+  border-radius: 21%;
+  box-shadow: var(--surface-shadow);
+  flex: none;
+}
+.rw-repository {
+  margin-left: 6px;
+  max-width: 18vw;
+  min-height: 32px;
+  padding: 0 10px;
+  gap: 8px;
+  border-radius: 7px;
+  background: var(--background);
+  font-size: 13px;
+}
+.rw-repository svg,
+.rw-commands svg {
+  flex: none;
+  color: var(--muted-foreground);
+}
+.rw-commands,
+.rw-side-head button,
+.rw-file-mode {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 550;
+  font-size: 13px;
+  min-height: 32px;
+  padding-inline: 10px;
+  border-radius: 7px;
+  justify-content: center;
+  white-space: nowrap;
+}
+.rw-top button:hover,
+.rw-recents button:hover,
+.rw-side-head button:hover,
+.rw-tree-row:hover,
+.rw-picked-row:hover {
+  background: var(--accent);
+}
+.rw-side-head button[aria-pressed='true'] {
+  background: var(--brand-wash);
+  color: var(--brand);
+}
+.rw-commands {
+  color: var(--muted-foreground);
+  font-weight: 450;
+}
+.rw-commands kbd {
+  background: var(--background);
+  font-size: 11px;
+}
+.rw-popup {
+  width: min(300px, 100vw - 24px);
+  overflow-wrap: anywhere;
+}
+.rw-popup h2 {
+  padding: 8px;
+  font-weight: 600;
+  user-select: text;
+}
+.rw-sample {
+  flex: none;
+  font: 500 11px/18px var(--font-sans);
+  color: var(--muted-foreground);
+}
+@media (min-width: 760px) {
+  .rw-sample {
+    padding-inline: 8px;
+    line-height: 22px;
+    border-radius: 6px;
+    background: var(--muted);
+  }
+}
+@media (max-width: 759px) {
+  .rw-top .rw-identity {
+    gap: 2px;
+  }
+}
+.rw-actions,
+.rw-rules {
+  flex-wrap: wrap;
+}
+.rw-start {
+  height: 100%;
+  overflow: auto;
+  padding: clamp(32px, 14vh, 132px) 24px;
+  background: radial-gradient(
+    ellipse at 75% 40%,
+    var(--brand-wash),
+    transparent 60%
+  );
+}
+.rw-start-inner {
+  display: grid;
+  grid-template-columns: minmax(0, 440px) 340px;
+  gap: 60px;
+  max-width: 840px;
+  margin: auto;
+  align-items: center;
+}
+.rw-launch-icon {
+  margin-bottom: 22px;
+  box-shadow: 0 8px 20px color-mix(in srgb, var(--brand) 22%, transparent);
+}
+.rw-start h1 {
+  font: 700 40px/48px var(--font-sans);
+  letter-spacing: -1.7px;
+}
+.rw-start p {
+  margin: 12px 0 24px;
+  font-size: 17px;
+  line-height: 26px;
+  color: var(--text-secondary);
+  overflow-wrap: anywhere;
+}
+.rw-start .rw-actions {
+  --control-size: 40px;
+  margin-bottom: 8px;
+}
+.rw-start .rw-actions button {
+  padding-inline: 16px;
+  font-size: 14px;
+}
+.rw-start .rw-actions button:first-child {
+  flex-direction: row-reverse;
+}
+.rw-start-note {
+  display: block;
+  font-size: 13px;
+  line-height: 19px;
+  color: var(--muted-foreground);
+}
+.rw-recents {
+  margin-top: 32px;
+}
+.rw-recents button {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  min-height: 48px;
+  gap: 16px;
+  border-bottom: 1px solid var(--border);
+  overflow-wrap: anywhere;
+}
+/* The launch card walks the four steps in the order the task shows them. */
+.rw-flow {
+  counter-reset: step;
+  background: var(--card);
+  border-radius: 16px;
+  box-shadow: 0 15px 48px #21174618;
+  overflow: hidden;
+}
+.rw-flow li {
+  counter-increment: step;
+  display: grid;
+  grid-template-columns: 22px minmax(0, 1fr);
+  gap: 2px 12px;
+  padding: 15px 18px;
+  font-size: 13px;
+  line-height: 19px;
+}
+.rw-flow li + li {
+  border-top: 1px solid var(--border);
+}
+.rw-flow li:before {
+  content: counter(step);
+  grid-row: 1 / span 3;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  background: var(--brand-wash);
+  color: var(--brand);
+  font: 600 12px/1 var(--font-mono);
+}
+.rw-flow strong {
+  font-size: 14px;
+  line-height: 22px;
+  font-weight: 600;
+}
+.rw-flow li > span {
+  grid-column: 2;
+  color: var(--text-secondary);
+}
+/* A drag handle straddles each seam and owns the pointer through release. */
+.rw-explorer,
+.rw-file-view,
+.rw-selection {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  min-width: 0;
+  height: 100%;
+}
+.rw-explorer {
+  width: clamp(220px, var(--explorer-size, 268px), 360px);
+  flex: none;
+  border-left: 1px solid var(--border);
+  background: var(--background);
+}
+.rw-file-view {
+  flex: 1;
+  background: var(--card);
+}
+.rw-splitter {
+  position: absolute;
+  z-index: 5;
+  touch-action: none;
+  cursor: col-resize;
+  /* A 24 px lane, half on each side of the edge it moves. */
+  inset: 0 -12px 0 auto;
+  width: 24px;
+}
+.rw-selection > .rw-splitter {
+  inset: -12px 0 auto;
+  width: 100%;
+  height: 24px;
+  cursor: row-resize;
+}
+.rw-splitter:after {
+  content: '';
+  position: absolute;
+  inset: 0 11px;
+}
+.rw-selection > .rw-splitter:after {
+  inset: 11px 0;
+}
+.rw-splitter:is(:focus-visible, :hover, :active):after {
+  background: var(--brand);
+}
+.rw-splitter:focus-visible {
+  outline: none;
+}
+.rw-side-head,
+.rw-file-toolbar {
+  flex: none;
+  font-size: 13px;
+}
+.rw-side-head {
+  height: 50px;
+  padding-inline: 14px 10px;
+  gap: 6px;
+}
+.rw-file-toolbar {
+  padding-inline: 16px 10px;
+}
+.rw-side-head > svg {
+  color: var(--brand);
+}
+.rw-side-head button,
+.rw-file-toolbar button,
+.rw-group .rw-line button,
+.rw-form .rw-menu-trigger,
+.rw-context > button {
+  font-weight: 500;
+  color: var(--text-secondary);
+  font-size: 12px;
+  gap: 5px;
+  padding: 0 6px;
+  --control-size: 28px;
+}
+.rw-side-head button {
+  min-height: 26px;
+  color: var(--muted-foreground);
+}
+.rw-file-toolbar {
+  border-bottom: 1px solid var(--border);
+}
+.rw-file-toolbar button[aria-pressed='true'] {
+  color: var(--brand);
+  background: var(--tint);
+}
+.rw-file-toolbar strong {
+  font-size: 13px;
+  user-select: text;
+}
+.rw-type-icon {
+  flex: none;
+  width: 17px;
+  height: 17px;
+}
+.rw-filter {
+  margin: 0 12px 10px;
+  padding-inline: 8px;
+  min-height: 30px;
+  --control-size: 24px;
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  color: var(--muted-foreground);
+}
+.rw-filter .rw-field {
+  min-height: var(--control-floor);
+  font-size: 13px;
+  outline: none;
+}
+.rw-tree,
+.rw-picked {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding-inline: 8px;
+  scrollbar-width: thin;
+}
+.rw-tree-row {
+  padding-left: min(52px, calc(14px * var(--depth)));
+  padding-right: 4px;
+  gap: 1px;
+  border-radius: 6px;
+  font-size: 13px;
+}
+.rw-tree-row.active {
+  background: var(--brand-wash);
+  color: var(--brand);
+  font-weight: 600;
+}
+.rw-tree-row input {
+  appearance: none;
+  display: grid;
+  place-items: center;
+  width: 25px;
+  height: 28px;
+  flex: none;
+}
+.rw-tree-row input:before {
+  content: '';
+  width: 14px;
+  height: 14px;
+  border: 1px solid var(--input);
+  background: var(--card);
+  border-radius: 4px;
+  display: grid;
+  place-items: center;
+  font: 700 11px/12px var(--font-sans);
+}
+.rw-tree-row input:is(:checked, .partial):before {
+  content: '✓';
+  color: var(--brand-foreground);
+  background: var(--brand);
+  border-color: var(--brand);
+}
+.rw-tree-row input.partial:before {
+  content: '−';
+}
+.rw-tree-row :focus-visible,
+.rw-change-list :focus-visible,
+.rw-picked-row :focus-visible {
+  outline-offset: -2px;
+}
+.rw-file {
+  flex: 1;
+  min-height: 28px;
+  text-align: left;
+  gap: 7px;
+}
+.rw-dir {
+  font-weight: 550;
+  gap: 5px;
+}
+.rw-file-mode {
+  min-height: 22px;
+  padding-inline: 4px;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--muted-foreground);
+}
+.rw-file-mode[aria-pressed='true'],
+.rw-file-mode:hover {
+  background: var(--card);
+  color: var(--brand);
+}
+.rw-empty-tree,
+.rw-picked p {
+  padding: 12px;
+  color: var(--muted-foreground);
+  font-size: 13px;
+}
+.rw-selection {
+  height: clamp(140px, var(--selection-size, 28%), 55%);
+  flex: none;
+  border-top: 1px solid var(--border);
+}
+.rw-selection .rw-side-head {
+  height: 40px;
+}
+.rw-count {
+  border-radius: 6px;
+  background: var(--brand-wash);
+  color: var(--brand);
+  font-size: 11px;
+  line-height: 18px;
+  padding-inline: 6px;
+  font-weight: 600;
+}
+.rw-picked {
+  margin: 0 10px;
+  background: var(--card);
+  border: 1px solid var(--border);
+  padding: 4px;
+  border-radius: 8px;
+}
+.rw-picked-row {
+  padding-left: 4px;
+  border-radius: 5px;
+  gap: 0;
+  --control-size: 22px;
+  font-size: 12px;
+}
+.rw-picked-row .rw-type-icon {
+  width: 15px;
+  height: 15px;
+}
+.rw-picked-row > button:last-child {
+  color: var(--muted-foreground);
+}
+.rw-picked-row > button:last-child svg {
+  width: 12px;
+}
+.rw-picked-row small,
+.rw-total strong {
+  font-family: var(--font-mono);
+  font-size: 11px;
+}
+.rw-total,
+.rw-status {
+  font-size: 12px;
+  color: var(--muted-foreground);
+  justify-content: space-between;
+}
+.rw-status {
+  padding-inline: 16px;
+  height: 38px;
+  flex: none;
+  gap: 14px;
+  border-top: 1px solid var(--border);
+}
+
+.rw-form {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  --control-size: 32px;
+  font-size: 13px;
+}
+.rw-form .rw-field,
+.rw-form select {
+  font-size: 13px;
+  background: var(--card);
+  border-color: var(--border);
+  box-shadow: var(--surface-shadow);
+}
+.rw-form .rw-field:focus {
+  border-color: var(--brand);
+  outline: 3px solid var(--brand-wash);
+  outline-offset: 0;
+}
+.rw-form .rw-group {
+  display: grid;
+  gap: 6px;
+  grid-template-columns: minmax(0, 1fr);
+}
+.rw-segments {
+  background: var(--accent);
+  border-radius: 8px;
+  gap: 2px;
+  padding: 3px;
+}
+.rw-segments button {
+  flex: 1;
+  --control-size: 26px;
+  padding-inline: 4px;
+  font-size: 12px;
+  line-height: 16px;
+  font-weight: 500;
+  color: var(--text-secondary);
+  border-radius: 6px;
+}
+.rw-segments button[aria-pressed='true'] {
+  background: var(--card);
+  box-shadow: 0 1px 3px #16133324;
+  color: var(--foreground);
+  font-weight: 600;
+}
+.rw-form > .rw-line .rw-segments {
+  width: 55%;
+}
+.rw-rules {
+  gap: 6px;
+}
+.rw-rules > button {
+  max-width: 100%;
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 20px;
+  padding: 3px 9px;
+  font-size: 12px;
+  gap: 5px;
+  font-weight: 500;
+}
+.rw-rules svg {
+  flex: none;
+}
+.rw-rules button[aria-pressed='true'] {
+  background: var(--brand-wash);
+  border-color: transparent;
+  color: var(--brand);
+}
+.rw-rules button:hover {
+  border-color: var(--brand);
+}
+.rw-context {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 4px;
+  position: relative;
+}
+.rw-context summary,
+.rw-hint {
+  color: var(--muted-foreground);
+  overflow-wrap: anywhere;
+  font-size: 12px;
+  line-height: 18px;
+}
+.rw-context summary {
+  padding: 5px 0;
+}
+.rw-context details[open] {
+  grid-column: 1/-1;
+}
+.rw-context details[open] + button {
+  justify-self: start;
+}
+.rw-context .rw-stack {
+  padding-block: 8px;
+}
+.rw-context .rw-option {
+  font-size: 12px;
+}
+.rw-app button.bg-brand-soft:enabled {
+  box-shadow:
+    inset 0 1px #ffffff33,
+    0 1px 3px #1d103328;
+  background-image: linear-gradient(#ffffff10, transparent);
+}
+
+.rw-popup summary,
+.rw-details summary,
+.rw-dialog summary {
+  min-height: var(--control-size);
+  padding-block: 8px;
+  font-weight: 500;
+}
+.rw-meta-row {
+  background: var(--background);
+  padding: 8px;
+  border-radius: 8px;
+}
+.rw-meta-row details {
+  padding-inline: 8px;
+  font-size: 13px;
+}
+.rw-details-body button[aria-pressed='true'] {
+  color: var(--brand);
+  background: var(--brand-wash);
+  border-color: var(--brand);
+}
+.rw-history {
+  display: block;
+  text-align: left;
+  width: 100%;
+  padding: 12px;
+  overflow-wrap: anywhere;
+  border-radius: 8px;
+}
+@media (max-width: 959px) {
+  .rw-start-inner {
+    grid-template-columns: minmax(0, 440px);
+    justify-content: center;
+    gap: 32px;
+  }
+
+  .rw-commands span,
+  .rw-commands kbd,
+  .rw-product {
+    display: none;
+  }
+
+  .rw-repository {
+    margin: 0;
+  }
+}
+@media (max-width: 759px) {
+  .rw-top {
+    gap: 2px;
+  }
+
+  .rw-repository svg,
+  .rw-top > .rw-commands + button[aria-label='Terminal'] {
+    display: none;
+  }
+
+  .rw-repository {
+    max-width: 16vw;
+    flex: none;
+    padding-inline: 4px;
+  }
+
+  .rw-sample {
+    font-size: 10px;
+  }
+}
+@media (max-width: 699px) {
+  .rw-status {
+    display: none;
+  }
+
+  .rw-file-toolbar {
+    padding-inline: 6px;
+    gap: 4px;
+    height: 40px;
+  }
+
+  .rw-file-toolbar button {
+    font-size: 11px;
+  }
+}
+@media (max-width: 479px) {
+  .rw-repository strong,
+  .rw-top button[aria-label='Settings'] {
+    display: none;
+  }
+
+  .rw-repository svg:first-child {
+    display: block;
+  }
+
+  /* Icon only: it reads like the other header icons, not like an empty field. */
+  .rw-repository {
+    padding: 5px;
+    background: transparent;
+  }
+}
+@media (max-height: 740px) {
+  .rw-form {
+    gap: 10px;
+  }
+}
+@media (max-height: 500px) {
+  .rw-explorer {
+    overflow: auto;
+  }
+
+  .rw-tree {
+    min-height: 130px;
+  }
+}
+/* Notifications float above the prompt dock and, in the diff, above the
+   review footer on top of it. Both are measured where they are mounted: the
+   dock grows with its toolbar and rises with the terminal panel, and the
+   footer stacks on narrow screens. A draft and Run check stay uncovered. */
+[data-side='bottom'][class*='group/toasts'] {
+  bottom: calc(var(--rw-dock-top, 64px) + var(--rw-review-foot, 0px) + 8px);
+}
+.rw-meta-row > .rw-line {
+  flex-wrap: nowrap;
+}
+.rw-meta-row .rw-option {
+  flex: 1;
+  min-width: 0;
+}
+
+.rw-form .rw-line button:disabled {
+  color: var(--disabled);
+}
+@media (max-width: 959px) {
+  .rw-identity {
+    gap: 3px;
+  }
+}
+.rw-context .rw-line {
+  flex-wrap: wrap;
+}
+.rw-context .rw-line .rw-select {
+  min-width: 86px;
+}
+.rw-insertions,
+.rw-deletions {
+  font: 600 12px/18px var(--font-mono);
+}
+.rw-insertions {
+  color: var(--success);
+}
+.rw-deletions {
+  color: var(--destructive);
+}
+.rw-legacy-settings {
+  padding: 10px 12px;
+  background: var(--background);
+  border-radius: 8px;
+  border: 1px solid var(--border);
+}
+.rw-legacy-settings .rw-option {
+  padding-inline: 0;
+  font-weight: 500;
+}
+.rw-legacy-settings .rw-switch {
+  flex: none;
+}
+.rw-legacy-settings small {
+  display: block;
+}

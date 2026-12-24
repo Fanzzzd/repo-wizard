@@ -1,0 +1,190 @@
+@import 'tailwindcss';
+@import './tokens.css';
+@import './observatory.css';
+@import './task.css';
+@import './changes.css';
+@import './workbench.css';
+@import './sheet.css';
+
+/* `dark:` follows the `dark` class on the root element, not the OS. */
+@custom-variant dark (&:is(.dark *));
+
+@theme inline {
+  --font-sans: var(--font-sans);
+  --font-mono: var(--font-mono);
+
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-popover: var(--popover);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-brand: var(--brand);
+  --color-brand-foreground: var(--brand-foreground);
+  --color-brand-soft: var(--brand-soft);
+  --color-brand-soft-foreground: var(--brand-soft-foreground);
+  --color-brand-hover: var(--brand-hover);
+  --color-brand-pressed: var(--brand-pressed);
+  --color-text-secondary: var(--text-secondary);
+  --color-rule-soft: var(--rule-soft);
+  --color-disabled: var(--disabled);
+  --color-compare-line: var(--compare-line);
+  --color-compare-word: var(--compare-word);
+  --color-add-line: var(--add-line);
+  --color-add-word: var(--add-word);
+  --color-remove-line: var(--remove-line);
+  --color-remove-word: var(--remove-word);
+  --color-syntax-keyword: var(--syntax-keyword);
+  --color-syntax-string: var(--syntax-string);
+  --color-brand-wash: var(--brand-wash);
+  --color-destructive: var(--destructive);
+  --color-destructive-foreground: var(--destructive-foreground);
+  --color-success: var(--success);
+  --color-warning: var(--warning);
+
+  --radius-xs: var(--radius-xs);
+  --radius-sm: var(--radius-sm);
+  --radius-md: var(--radius);
+  --radius-lg: var(--radius-lg);
+
+  --shadow-sm: var(--shadow-sm);
+  --shadow-float: var(--shadow-float);
+}
+
+@layer base {
+  * {
+    border-color: var(--border);
+  }
+
+  html {
+    font-family: var(--font-sans);
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    text-rendering: optimizeLegibility;
+    scrollbar-color: color-mix(in oklab, var(--foreground) 22%, transparent)
+      transparent;
+    scrollbar-width: thin;
+  }
+
+  body {
+    font-size: 14px;
+    line-height: 20px;
+    font-variant-numeric: tabular-nums;
+    background: var(--background);
+    color: var(--foreground);
+    margin: 0;
+    padding: 0;
+    overflow: hidden;
+    user-select: none;
+  }
+
+  html,
+  body,
+  #root {
+    height: 100%;
+    width: 100%;
+    overflow: hidden;
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: 2px;
+  }
+
+  ::selection {
+    background: var(--brand);
+    color: var(--brand-foreground);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation: none !important;
+    transition: none !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+.thin-scrollbar::-webkit-scrollbar {
+  height: 6px;
+  width: 6px;
+}
+.thin-scrollbar::-webkit-scrollbar-track {
+  background: transparent;
+}
+.thin-scrollbar::-webkit-scrollbar-thumb {
+  background-color: color-mix(in oklab, var(--foreground) 18%, transparent);
+  border-radius: 9999px;
+}
+.thin-scrollbar::-webkit-scrollbar-thumb:hover {
+  background-color: color-mix(in oklab, var(--foreground) 32%, transparent);
+}
+
+/* Monaco 0.50 emits compact inline style strings for whole-line decorations. */
+.monaco-editor .cdr.char-insert[style*='width: 100%'],
+.monaco-editor .cdr.char-delete[style*='width: 100%'],
+.monaco-editor .cdr.char-insert[style*='width:100%'],
+.monaco-editor .cdr.char-delete[style*='width:100%'] {
+  background-color: transparent;
+}
+/* Inline diffs use this lane for Monaco’s +/− indicators. */
+.monaco-diff-editor.side-by-side .rw-compare-rule {
+  margin-left: 3px;
+  border-left: 2px solid var(--warning);
+}
+.monaco-diff-editor .insert-sign,
+.monaco-diff-editor .delete-sign {
+  justify-content: center;
+}
+.monaco-editor .view-overlays {
+  isolation: isolate;
+}
+.monaco-editor .view-overlays .selected-text {
+  z-index: 1;
+}
+.monaco-editor .view-line span.rw-selected-ink {
+  background-color: var(--vscode-editor-selectionBackground);
+  color: var(--vscode-editor-selectionForeground) !important;
+}
+@media (forced-colors: active) {
+  .monaco-editor .cdr:is(.char-insert, .char-delete) {
+    border-bottom: 2px solid CanvasText;
+  }
+  .monaco-editor .view-line span.rw-selected-ink {
+    background-color: Highlight;
+    color: HighlightText !important;
+    forced-color-adjust: none;
+  }
+}
+.rw-editor-fallback {
+  height: 100%;
+  overflow: auto;
+  padding: 16px;
+  background: var(--card);
+  user-select: text;
+}
+.rw-editor-fallback pre {
+  font: 14px/22px var(--font-mono);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  margin: 12px 0;
+}
+.rw-editor-fallback button {
+  display: block;
+  margin: 12px 0;
+  min-height: var(--control-size);
+  padding: 0 12px;
+  border: 1px solid var(--input);
+  border-radius: 6px;
+}

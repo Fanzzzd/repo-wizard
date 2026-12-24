@@ -1,0 +1,20 @@
+  shop-app · main · npm test         SAMPLE   step 1 of 1 · not in your folder
+  ══ in your folder · 2 files pending ════════════════════════════════════════
+ ▸  1 ✓  Give customers 10% off when their order is over $100.           +6 -1
+  Check    ✓ The check passed in a fresh copy.
+           npm test · 5 tests · exit 0 · try 1 of 2
+  Changed  2 files · +6 -1 · this step 2 files · +6 -1
+   ~ src/cart.js                +3 -1      step 1
+   ~ src/discounts.js           +3         step 1
+
+
+
+
+
+
+  /accept writes 2 files to shop-app.
+
+  › █
+
+  Next: Now also cap discount at $50.
+  Enter send · Up steps · Tab diff · /back · /help

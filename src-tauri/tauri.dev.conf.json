@@ -1,0 +1,8 @@
+{
+  "build": {
+    "beforeDevCommand": "pnpm run web:dev",
+    "devUrl": "http://localhost:1420"
+  },
+  "productName": "Repo Wizard Dev",
+  "identifier": "io.github.repo-wizard.dev"
+}

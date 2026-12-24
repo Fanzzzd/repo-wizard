@@ -1,0 +1,28 @@
+  shop-app · main · npm test                                              SAMPLE · sample-agent
+
+  ══ in your folder · 0 files pending ════════════════════════════════════════════════════════════
+
+  Describe the change
+  Agent    sample-agent
+  Check    npm test
+
+  Scripted edits in a temporary folder · real npm test
+
+
+
+
+
+
+
+
+
+
+
+
+
+  Enter an instruction · /help for commands
+
+  › Give customers 10% off when their order is over $100.█
+
+
+  Enter send · Ctrl+J newline · Ctrl+U clear · /help

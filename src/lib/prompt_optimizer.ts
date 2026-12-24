@@ -1,0 +1,196 @@
+import { estimateTokens } from './token_estimator';
+import { getLockfileRoast } from './wizard_lore';
+
+interface PromptContextFile {
+  path: string;
+  content: string;
+  isSkeleton?: boolean;
+  tokens?: number;
+}
+
+interface ContextDiagnostic {
+  id: string;
+  severity: 'info' | 'warn' | 'roast';
+  message: string;
+  actionLabel?: string;
+  actionType?: 'remove-lockfiles' | 'optimize-order' | 'skeletonize-heavy';
+  targetPaths?: string[];
+}
+
+interface PromptQualityReport {
+  score: number;
+  diagnostics: ContextDiagnostic[];
+  isOptimalOrder: boolean;
+  lockfilePaths: string[];
+  heavyFilePaths: string[];
+}
+
+const LOCKFILE_RE =
+  /(^|\/)(pnpm-lock\.yaml|package-lock\.json|yarn\.lock|Cargo\.lock|poetry\.lock|uv\.lock|go\.sum)$|\.min\.(js|css)$|\.map$/i;
+
+function isLockfileOrBundle(path: string): boolean {
+  return LOCKFILE_RE.test(path);
+}
+
+/**
+ * Lost-in-the-Middle (Liu et al. 2023) U-shaped context ordering:
+ * Places highest-priority full files at the START and END of the prompt (primacy & recency peaks),
+ * and sandwiches supporting/skeletonized files in the middle.
+ */
+export function orderFilesLostInTheMiddle<T extends PromptContextFile>(
+  files: T[]
+): T[] {
+  if (files.length <= 2) return [...files];
+
+  const ranked = [...files].sort((a, b) => {
+    const aSkel = a.isSkeleton ? 1 : 0;
+    const bSkel = b.isSkeleton ? 1 : 0;
+    if (aSkel !== bSkel) return aSkel - bSkel; // Full focus files first
+    const aTok = a.tokens ?? estimateTokens(a.content);
+    const bTok = b.tokens ?? estimateTokens(b.content);
+    // Moderately sized focus files beat giant files for edge slots
+    return aTok - bTok;
+  });
+
+  const left: T[] = [];
+  const right: T[] = [];
+
+  ranked.forEach((item, idx) => {
+    if (idx % 2 === 0) {
+      left.push(item);
+    } else {
+      right.unshift(item);
+    }
+  });
+
+  return [...left, ...right];
+}
+
+export function analyzePromptContext(params: {
+  files: PromptContextFile[];
+  instructions: string;
+  totalTokens: number;
+  budgetLimit: number;
+  uShapedOrdering: boolean;
+}): PromptQualityReport {
+  const { files, instructions, totalTokens, budgetLimit, uShapedOrdering } =
+    params;
+
+  let score = 100;
+  const diagnostics: ContextDiagnostic[] = [];
+
+  const lockfilePaths = files
+    .filter(f => isLockfileOrBundle(f.path))
+    .map(f => f.path);
+
+  if (lockfilePaths.length > 0) {
+    score -= Math.min(35, lockfilePaths.length * 20);
+    diagnostics.push({
+      id: 'lockfiles',
+      severity: 'roast',
+      message: getLockfileRoast(
+        lockfilePaths[0].split('/').pop() || lockfilePaths[0]
+      ),
+      actionLabel: `Remove ${lockfilePaths.length} files from context`,
+      actionType: 'remove-lockfiles',
+      targetPaths: lockfilePaths,
+    });
+  }
+
+  const heavyFilePaths = files
+    .filter(
+      f =>
+        !f.isSkeleton &&
+        !isLockfileOrBundle(f.path) &&
+        (f.tokens ?? estimateTokens(f.content)) > 4500
+    )
+    .map(f => f.path);
+
+  if (heavyFilePaths.length > 0 && totalTokens > budgetLimit * 0.65) {
+    score -= 12;
+    diagnostics.push({
+      id: 'heavy-files',
+      severity: 'warn',
+      message: `Use outlines for ${heavyFilePaths.length} files over 4.5k tokens to reduce the prompt size.`,
+      actionLabel: 'Use outlines for large files',
+      actionType: 'skeletonize-heavy',
+      targetPaths: heavyFilePaths,
+    });
+  }
+
+  if (files.length >= 4 && !uShapedOrdering) {
+    score -= 10;
+    diagnostics.push({
+      id: 'lost-in-middle',
+      severity: 'info',
+      message: 'Put focus files at prompt edges.',
+      actionLabel: 'Reorder files',
+      actionType: 'optimize-order',
+    });
+  }
+
+  const trimmedInstr = instructions.trim();
+  if (trimmedInstr.length === 0) {
+    score -= 20;
+  } else if (trimmedInstr.length < 24) {
+    score -= 12;
+    diagnostics.push({
+      id: 'short-instructions',
+      severity: 'warn',
+      message: 'Describe the expected behavior and how to check it.',
+    });
+  }
+
+  if (totalTokens > budgetLimit) {
+    score -= 20;
+  }
+
+  return {
+    score: Math.max(0, Math.min(100, score)),
+    diagnostics,
+    isOptimalOrder: uShapedOrdering || files.length < 4,
+    lockfilePaths,
+    heavyFilePaths,
+  };
+}
+
+interface EditFormatAdvice {
+  recommended: 'whole' | 'diff' | 'unified';
+  reason: string;
+  maxLoc: number;
+}
+
+/**
+ * Adaptive Edit-Format Advisor (AdaEdit L-005 + Aider Unified Diff S-001):
+ * Recommends unified/diff when target full files exceed 120 LOC (>30% output token/latency savings,
+ * 3x fewer lazy elisions) and whole-file when editing small files (<60 LOC).
+ */
+export function recommendEditFormat(
+  files: PromptContextFile[]
+): EditFormatAdvice | null {
+  const editableFiles = files.filter(f => !f.isSkeleton);
+  if (editableFiles.length === 0) return null;
+
+  const lineCounts = editableFiles.map(f => f.content.split('\n').length);
+  const maxLoc = Math.max(...lineCounts);
+
+  if (maxLoc >= 120) {
+    return {
+      recommended: 'unified',
+      reason: `The largest file has ${maxLoc} lines. A unified diff limits output to changed sections.`,
+      maxLoc,
+    };
+  }
+  if (maxLoc <= 60 && editableFiles.length <= 3) {
+    return {
+      recommended: 'whole',
+      reason: `These files have at most ${maxLoc} lines. Whole files need no diff headers.`,
+      maxLoc,
+    };
+  }
+  return {
+    recommended: 'diff',
+    reason: `Use search and replace for files up to ${maxLoc} lines.`,
+    maxLoc,
+  };
+}

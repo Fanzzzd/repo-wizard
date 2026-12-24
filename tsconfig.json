@@ -1,4 +1,37 @@
 {
-  "files": [],
-  "references": [{ "path": "./apps/desktop" }, { "path": "./apps/web" }]
+  "compilerOptions": {
+    "target": "ES2022",
+    "useDefineForClassFields": true,
+    "lib": ["ES2022", "DOM", "DOM.Iterable"],
+    "module": "ESNext",
+    "skipLibCheck": true,
+
+    /* Bundler mode */
+    "moduleResolution": "bundler",
+    "allowImportingTsExtensions": true,
+    "resolveJsonModule": true,
+    "isolatedModules": true,
+    "noEmit": true,
+    "exactOptionalPropertyTypes": true,
+    "types": ["node", "vite/client"],
+
+    /* Linting */
+    "strict": true,
+    "noUnusedLocals": true,
+    "noUnusedParameters": true,
+    "noFallthroughCasesInSwitch": true,
+
+    "paths": {
+      "@/*": ["./src/*"]
+    }
+  },
+  "include": [
+    "src/main.ts",
+    "src/app",
+    "src/ui",
+    "src/lib",
+    "src/services",
+    "src/types",
+    "src/vite-env.d.ts"
+  ]
 }

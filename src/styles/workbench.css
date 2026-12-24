@@ -1,0 +1,688 @@
+.rw-top .rw-files-toggle,
+.rw-thread-heading,
+.rw-thread-meta {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  gap: 6px;
+}
+.rw-files-toggle {
+  font-size: 13px;
+  border-radius: 7px;
+  padding: 6px 9px;
+  font-weight: 500;
+  color: var(--text-secondary);
+  flex: none;
+}
+.rw-files-toggle[aria-pressed='true'] {
+  background: var(--brand-wash);
+  color: var(--brand);
+}
+.rw-files-toggle[aria-pressed='true'] .rw-count {
+  background: var(--card);
+}
+.rw-zones,
+.rw-workbench,
+.rw-threads {
+  display: flex;
+  height: 100%;
+  min-height: 0;
+  min-width: 0;
+}
+.rw-center {
+  min-width: 0;
+  flex: 1;
+  container-type: inline-size;
+}
+.rw-threads,
+.rw-workbench {
+  flex-direction: column;
+}
+.rw-threads {
+  width: clamp(196px, var(--threads-size, 228px), 300px);
+  position: relative;
+  flex: none;
+  background: var(--background);
+  border-right: 1px solid var(--border);
+}
+/* Each rail keeps the half of its resize lane that lies inside it free of rows. */
+.rw-threads {
+  padding-right: 6px;
+}
+.rw-explorer {
+  padding-left: 12px;
+}
+.rw-explorer > .rw-splitter {
+  inset: 0 auto 0 -4px;
+}
+.rw-files-drawer :is(.rw-threads, .rw-explorer) {
+  padding-inline: 0;
+}
+.rw-files-drawer :is(.rw-threads, .rw-explorer) {
+  width: 100%;
+  border: 0;
+}
+.rw-side-head > strong {
+  font-size: 14px;
+}
+/* The thread rail: one project row, then the list. Status reads from a dot
+   and plain ink, so a row never needs a box of its own. */
+.rw-threads {
+  --thread-hover: color-mix(in srgb, var(--accent) 55%, transparent);
+}
+.rw-threads .rw-side-head {
+  gap: 2px;
+  padding-inline: 16px 8px;
+}
+.rw-threads .rw-side-head > svg {
+  color: var(--muted-foreground);
+}
+.rw-threads .rw-side-head > strong {
+  margin-inline: 6px 4px;
+  font-size: 13px;
+  letter-spacing: -0.1px;
+}
+/* The filter popup is drawn inside the head, so only the head's own three
+   controls take the icon-button box. */
+.rw-threads .rw-side-head > button,
+.rw-threads .rw-side-head > div > .rw-menu-trigger {
+  width: max(26px, var(--control-floor));
+  min-width: max(26px, var(--control-floor));
+  height: max(26px, var(--control-floor));
+  min-height: max(26px, var(--control-floor));
+  margin: 0;
+  padding: 0;
+  justify-content: center;
+  border-radius: 6px;
+  color: var(--muted-foreground);
+}
+.rw-threads .rw-side-head > button:hover,
+.rw-threads .rw-side-head > div > .rw-menu-trigger:hover {
+  background: var(--accent);
+  color: var(--foreground);
+}
+.rw-threads
+  .rw-side-head
+  > div
+  > .rw-menu-trigger:is([data-active], [aria-expanded='true']) {
+  color: var(--brand);
+}
+.rw-thread-filtered {
+  display: flex;
+  align-items: center;
+  flex: none;
+  align-self: flex-start;
+  max-width: calc(100% - 30px);
+  margin: 0 15px 8px;
+  padding-left: 8px;
+  border-radius: 6px;
+  background: var(--brand-wash);
+  color: var(--brand);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 22px;
+  --control-size: 22px;
+}
+.rw-thread-filtered small {
+  margin-right: 2px;
+  font-size: inherit;
+  font-weight: 400;
+  opacity: 0.72;
+}
+.rw-thread-filtered button {
+  color: inherit;
+  border-radius: 6px;
+}
+.rw-thread-filtered button svg {
+  width: 12px;
+  height: 12px;
+}
+.rw-thread-filter-menu {
+  width: 212px;
+}
+.rw-thread-filter-menu .rw-filter {
+  margin: -2px -6px 4px;
+  padding-inline: 12px 6px;
+  border: 0;
+  border-bottom: 1px solid var(--border);
+  border-radius: 0;
+  background: transparent;
+}
+.rw-thread-filter-menu .rw-filter:focus-within {
+  outline: none;
+  border-color: var(--border);
+}
+.rw-thread-filter-menu .rw-option {
+  min-height: 28px;
+  padding: 4px 6px 4px 8px;
+  gap: 6px;
+  justify-content: flex-start;
+  font-size: 13px;
+  font-weight: 400;
+  color: var(--text-secondary);
+}
+.rw-thread-filter-menu .rw-option[aria-pressed='true'] {
+  background: transparent;
+  color: var(--foreground);
+  font-weight: 500;
+}
+.rw-thread-filter-menu .rw-option[aria-pressed='true']:hover {
+  background: var(--accent);
+}
+.rw-thread-filter-menu .rw-option small {
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted-foreground);
+}
+.rw-option-check {
+  display: flex;
+  flex: none;
+  width: 14px;
+  color: var(--brand);
+}
+.rw-thread-list {
+  flex: 1;
+  overflow: auto;
+  padding: 0 6px 12px;
+}
+.rw-thread-list > p {
+  padding: 6px 9px;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--muted-foreground);
+}
+.rw-thread-list .rw-thread-label {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 14px 9px 4px;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 16px;
+  color: var(--muted-foreground);
+}
+.rw-thread-list > div:first-child > .rw-thread-label {
+  padding-top: 2px;
+}
+.rw-thread-list button.rw-thread-label {
+  width: 100%;
+  margin-top: 8px;
+  padding: 6px 9px 6px 6px;
+  border-radius: 6px;
+  text-align: left;
+}
+.rw-thread-list button.rw-thread-label:hover {
+  background: var(--thread-hover);
+  color: var(--foreground);
+}
+.rw-thread-row {
+  position: relative;
+  --status-color: var(--muted-foreground);
+}
+.rw-thread-row + .rw-thread-row {
+  margin-top: 4px;
+}
+.rw-thread {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 4px;
+  width: 100%;
+  text-align: left;
+  padding: 8px 9px;
+  border-radius: 8px;
+  font-size: 13px;
+}
+.rw-thread-row:is(:hover, :focus-within) .rw-thread {
+  background: var(--thread-hover);
+}
+.rw-thread-row .rw-thread[aria-current] {
+  background: color-mix(in srgb, var(--brand) 9%, var(--card));
+}
+.rw-thread-heading {
+  gap: 7px;
+  line-height: 18px;
+}
+.rw-thread-heading strong {
+  flex: 1;
+  font-weight: 500;
+  letter-spacing: -0.15px;
+}
+.rw-thread[aria-current] strong,
+.rw-thread-row[data-unread] strong {
+  font-weight: 600;
+}
+.rw-thread-row[data-settled] strong {
+  color: var(--text-secondary);
+}
+.rw-thread-heading small {
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  color: var(--muted-foreground);
+}
+.rw-thread-dot {
+  width: 6px;
+  height: 6px;
+  flex: none;
+  border-radius: 50%;
+  background: var(--status-color);
+}
+.rw-thread-row[data-state='idle'] .rw-thread-dot {
+  background: transparent;
+  box-shadow: inset 0 0 0 1px
+    color-mix(in srgb, var(--muted-foreground) 72%, transparent);
+}
+.rw-thread-row[data-state='working'] {
+  --status-color: var(--brand);
+}
+.rw-thread-row[data-state='review'] {
+  --status-color: var(--warning);
+}
+.rw-thread-row[data-state='done'] {
+  --status-color: var(--success);
+}
+.rw-thread-row[data-state='failed'] {
+  --status-color: var(--destructive);
+}
+.rw-thread-row[data-unread] .rw-thread-dot {
+  background: var(--brand);
+  box-shadow: none;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .rw-thread-row[data-state='working'] .rw-thread-dot {
+    animation: thread-pulse 1.25s ease-in-out infinite alternate;
+  }
+}
+@keyframes thread-pulse {
+  to {
+    opacity: 0.35;
+  }
+}
+.rw-thread-actions {
+  display: flex;
+  position: absolute;
+  right: 5px;
+  top: 4px;
+  --control-size: 24px;
+  opacity: 0;
+  pointer-events: none;
+}
+.rw-thread-actions button {
+  color: var(--muted-foreground);
+}
+.rw-thread-row:is(:hover, :focus-within) .rw-thread-actions {
+  opacity: 1;
+  pointer-events: auto;
+}
+.rw-thread-row:is(:hover, :focus-within) small {
+  display: none;
+}
+.rw-thread-row:is(:hover, :focus-within) .rw-thread-heading {
+  padding-right: 44px;
+}
+.rw-thread-meta {
+  justify-content: space-between;
+  gap: 8px;
+  padding-left: 13px;
+  font-size: 11px;
+  line-height: 16px;
+  color: var(--muted-foreground);
+}
+.rw-thread-branch {
+  font-family: var(--font-mono);
+  letter-spacing: -0.1px;
+}
+/* Only work that waits on a decision, or failed, takes semantic ink. */
+.rw-thread-status {
+  flex: none;
+  white-space: nowrap;
+  font-weight: 500;
+  padding-inline: 5px;
+  line-height: 18px;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--foreground) 5%, var(--card));
+}
+.rw-thread-row:is([data-state='review'], [data-state='failed'])
+  .rw-thread-status {
+  color: var(--status-color);
+  background: color-mix(in srgb, var(--status-color) 10%, var(--card));
+}
+.rw-thread-options {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(154px, 1fr));
+  gap: 4px;
+}
+.rw-thread-options button {
+  justify-content: start;
+}
+
+.rw-round {
+  flex: none;
+  border-radius: 5px;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 16px;
+  white-space: nowrap;
+  background: var(--muted);
+  color: var(--text-secondary);
+  padding: 2px 5px;
+}
+.rw-thread-foot {
+  color: var(--muted-foreground);
+  font-size: 11px;
+  padding: 0 18px;
+  line-height: 32px;
+  border-top: 1px solid var(--border);
+}
+.rw-total {
+  gap: 4px;
+  padding-inline: 12px;
+  height: 40px;
+  flex: none;
+}
+.rw-total button {
+  font-size: 12px;
+  --control-size: 26px;
+  padding-inline: 3px;
+  gap: 3px;
+  color: var(--brand);
+}
+.rw-total button:first-child {
+  color: var(--text-secondary);
+}
+.rw-total button:first-child:hover {
+  text-decoration: underline;
+}
+.rw-disclosure {
+  font-size: 11px;
+  line-height: 15px;
+  color: var(--text-secondary);
+  padding-bottom: 8px;
+}
+.rw-workbench .rw-file-toolbar {
+  height: 42px;
+  background: var(--background);
+}
+.rw-changes > .rw-change-nav {
+  height: auto;
+  flex: none;
+  padding: 0;
+  border: 0;
+  border-bottom: 1px solid var(--border);
+  background: var(--background);
+  max-height: 34%;
+}
+.rw-changes .rw-change-nav h2 {
+  height: auto;
+  padding: 10px 16px 0;
+  border: 0;
+  color: var(--text-secondary);
+  font-size: 13px;
+}
+
+.rw-changes .rw-change-list {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px 10px;
+  scrollbar-width: thin;
+}
+.rw-changes .rw-change-row {
+  flex: 0 0 auto;
+  width: auto;
+  gap: 8px;
+  height: 50px;
+  border-radius: 8px;
+  padding-inline: 10px;
+  border: 1px solid transparent;
+  flex-direction: row;
+  align-items: center;
+}
+.rw-changes .rw-change-row[aria-current] {
+  background: var(--card);
+  border-color: var(--brand);
+}
+.rw-changes .rw-change-row .rw-filename {
+  max-width: 210px;
+}
+.rw-changes .rw-filename small {
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--muted-foreground);
+}
+.rw-changes .rw-sheet {
+  flex: 1;
+}
+.rw-changes .rw-change-footer .rw-rail-actions {
+  padding-inline: 12px 8px;
+}
+.rw-changes .rw-change-footer .rw-decision {
+  flex: 1;
+}
+.rw-changes .rw-change-footer .rw-decision:only-child {
+  grid-column: 1/-1;
+}
+.rw-changes .rw-path {
+  background: var(--card);
+  height: 44px;
+  font-size: 13px;
+}
+.rw-changes .rw-source {
+  height: 36px;
+  color: var(--text-secondary);
+}
+@container (max-width:690px) {
+  .rw-changes .rw-path {
+    padding-inline: 8px;
+    gap: 5px;
+  }
+
+  .rw-changes .rw-decision {
+    gap: 5px;
+    padding-inline: 8px;
+  }
+}
+@container (max-width:560px) {
+  .rw-workbench .rw-file-toolbar {
+    height: 46px;
+    padding-inline: 6px;
+    gap: 3px;
+  }
+
+  .rw-workbench .rw-file-toolbar button {
+    font-size: 11px;
+    gap: 3px;
+    padding-inline: 4px;
+  }
+
+  .rw-changes .rw-path {
+    height: auto;
+  }
+
+  .rw-changes .rw-source {
+    height: 48px;
+  }
+
+  .rw-changes.rw-review .rw-change-footer {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+@media (max-width: 1119px) {
+  .rw-top {
+    gap: 3px;
+  }
+}
+@media (max-width: 800px) {
+  .rw-top .rw-files-toggle {
+    padding: 4px;
+    gap: 2px;
+  }
+
+  .rw-top .rw-files-toggle > span:first-of-type,
+  .rw-commands span,
+  .rw-commands kbd {
+    display: none;
+  }
+
+  .rw-top {
+    padding-inline: 6px;
+  }
+}
+@media (max-width: 479px) {
+  .rw-identity {
+    margin-right: 0;
+  }
+
+  .rw-top .rw-identity img {
+    width: 25px;
+    height: 25px;
+  }
+
+  .rw-top .rw-commands {
+    padding-inline: 4px;
+  }
+
+  .rw-top {
+    gap: 2px;
+  }
+}
+@media (hover: none) {
+  .rw-thread-actions {
+    opacity: 1;
+    pointer-events: auto;
+  }
+
+  .rw-thread-heading {
+    padding-right: 44px;
+  }
+
+  .rw-thread-heading small {
+    display: none;
+  }
+}
+.rw-files-drawer .rw-side-head {
+  height: 42px;
+}
+/* Keep the dialog's save and destructive actions clear of stacked notifications. */
+body:has(.rw-dialog) [data-side='bottom'][class*='group/toasts'] {
+  bottom: 6px;
+  pointer-events: none;
+}
+.rw-run-hint {
+  min-height: 15px;
+  font-size: 11px;
+  line-height: 15px;
+  color: var(--muted-foreground);
+}
+.rw-run-hint:not([data-state='ready']) {
+  color: var(--text-secondary);
+}
+.rw-run-hint[data-state='failed'] {
+  color: var(--destructive);
+}
+.rw-worktree-start {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  min-height: 28px;
+  padding: 0 9px 0 6px;
+  border-radius: 6px;
+  font: 400 11px/18px var(--font-mono);
+  color: var(--muted-foreground);
+  text-align: left;
+}
+.rw-worktree-start:hover {
+  background: var(--thread-hover);
+  color: var(--foreground);
+}
+.rw-worktree-start svg {
+  flex: none;
+}
+/* Selected files: name first, folder dimmed, then what the file costs. */
+.rw-picked-row .rw-file {
+  gap: 6px;
+}
+.rw-picked-name {
+  flex: 0 1 auto;
+}
+.rw-picked-dir {
+  flex: 1 10 0;
+  min-width: 0;
+  font-size: 11px;
+  color: var(--muted-foreground);
+}
+.rw-mode-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: none;
+  min-height: 20px;
+  margin-right: 2px;
+  padding: 0 6px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: var(--background);
+  font-size: 10.5px;
+  font-weight: 500;
+  line-height: 16px;
+  color: var(--text-secondary);
+}
+.rw-mode-chip:hover {
+  border-color: color-mix(in srgb, var(--brand) 50%, var(--border));
+  color: var(--foreground);
+}
+.rw-mode-chip[aria-pressed='true'] {
+  border-color: transparent;
+  background: var(--brand-wash);
+  color: var(--brand);
+}
+.rw-total button:first-child {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 5px;
+}
+.rw-total button:first-child span {
+  font-size: 11px;
+  color: var(--muted-foreground);
+}
+.rw-total button[data-over] :is(strong, span) {
+  color: var(--destructive);
+}
+.rw-mode {
+  flex: none;
+  padding: 2px;
+}
+.rw-mode button {
+  flex: none;
+  min-height: 22px;
+  padding: 0 9px;
+}
+.rw-sent[data-outline] {
+  color: var(--brand);
+}
+.rw-delta {
+  display: inline-flex;
+  flex: none;
+  gap: 5px;
+}
+.rw-source .rw-delta {
+  margin-right: 2px;
+}
+
+.rw-meta-kind {
+  flex: none;
+  font-size: 11px;
+  white-space: nowrap;
+  color: var(--muted-foreground);
+}
+.rw-provider[data-state='connected'] .grow small {
+  color: var(--success);
+}
+.rw-provider[data-state='failed'] .grow small {
+  color: var(--destructive);
+}
+.rw-provider > small {
+  flex: none;
+  color: var(--muted-foreground);
+}

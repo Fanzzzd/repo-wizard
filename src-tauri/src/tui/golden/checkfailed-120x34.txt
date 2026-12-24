@@ -1,0 +1,34 @@
+  shop-app · main · npm test                                  SAMPLE · sample-agent   step 3 of 3 · not in your folder
+
+  ══ in your folder · 4 files pending ════════════════════════════════════════════════════════════════════════════════
+    1 ✓  Give customers 10% off when their order is over $100.                                                   +6 -1
+    2 ✓  Now also cap discount at $50.                                                                          +12 -1
+ ▸  3 ✗  Actually keep the old behavior for gift cards.                                                         +18 -1
+
+  Check    The check failed.
+           npm test · 9 tests · exit 1 · try 1 of 2
+           Assertion failed.
+           Expected 1200.
+
+  Changed  4 files · +34 -1 · this step 2 files · +18 -1
+
+           ~ src/cart.js                              +7 -1      steps 1 3
+             src/discounts.js                         +3         steps 1 2
+             test/cap.test.js                         +11        step 2
+           + test/gift.test.js                        +13        step 3
+
+
+
+
+
+
+
+
+
+
+  /accept anyway writes 4 files to shop-app.
+
+  › █
+
+
+  Enter send · Up steps · Tab diff · /back · /help

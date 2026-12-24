@@ -1,0 +1,5 @@
+{
+  "name": "config-merger-trap",
+  "private": true,
+  "type": "module"
+}

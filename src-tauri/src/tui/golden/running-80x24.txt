@@ -1,0 +1,24 @@
+  shop-app · main · npm test         SAMPLE   step 3 of 3 · not in your folder
+
+  ══ in your folder · 4 files pending ════════════════════════════════════════
+    1 ✓  Give customers 10% off when their order is over $100.           +6 -1
+    2 ✓  Now also cap discount at $50.                                  +12 -1
+ ▸  3 ✓  Actually keep the old behavior for gift cards.                 +18 -1
+
+  Working 14s · step 3 · still current · Agent attempt 1.
+  Requested  Update the cart
+
+  Check    ✓ The check passed in a fresh copy.
+           npm test · 9 tests · exit 0 · try 1 of 2
+
+  Changed  4 files · +34 -1 · this step 2 files · +18 -1
+
+           ~ src/cart.js                +7 -1      steps 1 3
+             src/discounts.js           +3         steps 1 2
+           2 more · /files
+  Sending restarts from the parent and may cost more.
+
+  › █
+
+
+  Enter stop & retry · Esc stop · Ctrl+J newline · /help

@@ -1,0 +1,28 @@
+  shop-app · main · npm test                                              SAMPLE · sample-agent
+
+  ══ in your folder · 0 files pending ════════════════════════════════════════════════════════════
+
+  Describe the change
+  Agent    sample-agent
+  Check    npm test
+
+  Scripted edits in a temporary folder · real npm test
+
+
+
+
+
+
+
+
+
+
+
+
+
+  Tab complete · Enter command · Esc cancel
+
+  › /█
+
+
+  Enter send · Ctrl+J newline · Ctrl+U clear · /help

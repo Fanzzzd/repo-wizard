@@ -1,0 +1,3 @@
+store = "evo"
+default_resource = "local"
+packs = ["idea_inbox", "doe", "paper_miner", "sota_radar", "verifier", "simplifier"]
