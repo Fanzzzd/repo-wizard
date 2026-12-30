@@ -7,6 +7,19 @@ on:
         description: 'Run semantic-release in dry-run mode (no tag, commit, or asset builds)'
         type: boolean
         default: true
+      backfill_tag:
+        description: 'Optional existing draft tag (e.g. app-v2.0.0) to rebuild missing assets without cutting a new release'
+        type: string
+        default: ''
+      target_filter:
+        description: 'Desktop target filter for draft backfill'
+        type: choice
+        default: 'all'
+        options:
+          - 'all'
+          - 'x86_64-apple-darwin'
+          - 'aarch64-apple-darwin'
+          - 'linux'
 
 jobs:
   release:
@@ -19,45 +32,141 @@ jobs:
       issues: write
       pull-requests: write
     outputs:
-      released: ${{ steps.semantic_release.outputs.released }}
-      tag_name: ${{ steps.semantic_release.outputs.tag_name }}
-      release_id: ${{ steps.semantic_release.outputs.release_id }}
+      released: ${{ steps.release_meta.outputs.released }}
+      tag_name: ${{ steps.release_meta.outputs.tag_name }}
+      release_id: ${{ steps.release_meta.outputs.release_id }}
+      build_cli: ${{ steps.release_meta.outputs.build_cli }}
+      desktop_matrix: ${{ steps.release_meta.outputs.desktop_matrix }}
 
     steps:
+      - name: Validate dispatch inputs
+        shell: bash
+        env:
+          BACKFILL_TAG: ${{ inputs.backfill_tag }}
+          TARGET_FILTER: ${{ inputs.target_filter }}
+        run: |
+          set -euo pipefail
+          if [ -z "${BACKFILL_TAG}" ] && [ "${TARGET_FILTER}" != "all" ]; then
+            echo "target_filter='${TARGET_FILTER}' is only allowed when backfill_tag is set." >&2
+            exit 1
+          fi
+
       - name: Checkout
+        if: inputs.backfill_tag == ''
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
           persist-credentials: false
 
       - name: Setup pnpm
+        if: inputs.backfill_tag == ''
         uses: pnpm/action-setup@v4
         with:
           version: 10
 
       - name: Setup Node.js
+        if: inputs.backfill_tag == ''
         uses: actions/setup-node@v4
         with:
           node-version: 'lts/*'
           cache: 'pnpm'
 
       - name: Install Node.js dependencies
+        if: inputs.backfill_tag == ''
         run: pnpm install --frozen-lockfile
 
       - name: Install Rust stable
+        if: inputs.backfill_tag == ''
         uses: dtolnay/rust-toolchain@stable
 
       - name: Rust cache
+        if: inputs.backfill_tag == ''
         uses: swatinem/rust-cache@v2
         with:
           workspaces: './src-tauri -> target'
 
       - name: Run semantic-release
+        if: inputs.backfill_tag == ''
         id: semantic_release
         run: node scripts/release.mjs
         env:
           DRY_RUN: ${{ inputs.dry_run }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Resolve existing draft release for backfill
+        if: inputs.backfill_tag != ''
+        id: backfill
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          BACKFILL_TAG: ${{ inputs.backfill_tag }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          set -euo pipefail
+          gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/${BACKFILL_TAG}" >/dev/null
+          RELEASE_ID="$(gh api --paginate "repos/${GITHUB_REPOSITORY}/releases" \
+            | jq -r --arg tag "${BACKFILL_TAG}" '.[] | select(.tag_name == $tag and .draft == true) | .id' | head -n 1)"
+          if [ -z "${RELEASE_ID}" ]; then
+            echo "No draft release found for tag ${BACKFILL_TAG}. Refusing to mutate published or missing releases." >&2
+            exit 1
+          fi
+          echo "Resolved draft release id=${RELEASE_ID} for tag=${BACKFILL_TAG}"
+          echo "tag_name=${BACKFILL_TAG}" >> "${GITHUB_OUTPUT}"
+          echo "release_id=${RELEASE_ID}" >> "${GITHUB_OUTPUT}"
+          if [ "${DRY_RUN}" = "true" ]; then
+            echo "released=false" >> "${GITHUB_OUTPUT}"
+          else
+            echo "released=true" >> "${GITHUB_OUTPUT}"
+          fi
+
+      - name: Finalize release outputs and target matrix
+        id: release_meta
+        shell: bash
+        env:
+          BACKFILL_TAG: ${{ inputs.backfill_tag }}
+          TARGET_FILTER: ${{ inputs.target_filter }}
+          SR_RELEASED: ${{ steps.semantic_release.outputs.released }}
+          SR_TAG: ${{ steps.semantic_release.outputs.tag_name }}
+          SR_ID: ${{ steps.semantic_release.outputs.release_id }}
+          BF_RELEASED: ${{ steps.backfill.outputs.released }}
+          BF_TAG: ${{ steps.backfill.outputs.tag_name }}
+          BF_ID: ${{ steps.backfill.outputs.release_id }}
+        run: |
+          set -euo pipefail
+          if [ -n "${BACKFILL_TAG}" ]; then
+            RELEASED="${BF_RELEASED}"
+            TAG_NAME="${BF_TAG}"
+            RELEASE_ID="${BF_ID}"
+            BUILD_CLI="false"
+            EFFECTIVE_FILTER="${TARGET_FILTER}"
+          else
+            RELEASED="${SR_RELEASED}"
+            TAG_NAME="${SR_TAG}"
+            RELEASE_ID="${SR_ID}"
+            BUILD_CLI="true"
+            EFFECTIVE_FILTER="all"
+          fi
+          case "${EFFECTIVE_FILTER}" in
+            x86_64-apple-darwin)
+              MATRIX='[{"platform":"macos-15-intel","args":"--target x86_64-apple-darwin"}]'
+              ;;
+            aarch64-apple-darwin)
+              MATRIX='[{"platform":"macos-15-intel","args":"--target aarch64-apple-darwin"}]'
+              ;;
+            linux)
+              MATRIX='[{"platform":"ubuntu-22.04","args":""}]'
+              ;;
+            *)
+              MATRIX='[{"platform":"macos-15-intel","args":"--target aarch64-apple-darwin"},{"platform":"macos-15-intel","args":"--target x86_64-apple-darwin"},{"platform":"ubuntu-22.04","args":""}]'
+              ;;
+          esac
+          {
+            echo "released=${RELEASED}"
+            echo "tag_name=${TAG_NAME}"
+            echo "release_id=${RELEASE_ID}"
+            echo "build_cli=${BUILD_CLI}"
+            echo "desktop_matrix=${MATRIX}"
+          } >> "${GITHUB_OUTPUT}"
 
   build:
     name: Build & Upload Assets
@@ -71,13 +180,7 @@ jobs:
       # Each Tauri build adds its platform to the same latest.json asset.
       max-parallel: 1
       matrix:
-        include:
-          - platform: 'macos-15-intel'
-            args: '--target aarch64-apple-darwin'
-          - platform: 'macos-15-intel'
-            args: '--target x86_64-apple-darwin'
-          - platform: 'ubuntu-22.04'
-            args: ''
+        include: ${{ fromJSON(needs.release.outputs.desktop_matrix) }}
 
     runs-on: ${{ matrix.platform }}
     steps:
@@ -116,12 +219,29 @@ jobs:
         with:
           workspaces: './src-tauri -> target'
 
+      - name: Re-verify target release is still a draft
+        if: inputs.backfill_tag != ''
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_ID: ${{ needs.release.outputs.release_id }}
+        run: |
+          set -euo pipefail
+          IS_DRAFT="$(gh api "repos/${GITHUB_REPOSITORY}/releases/${RELEASE_ID}" --jq '.draft')"
+          if [ "${IS_DRAFT}" != "true" ]; then
+            echo "Release ${RELEASE_ID} is no longer a draft (draft=${IS_DRAFT}). Aborting backfill upload." >&2
+            exit 1
+          fi
+
       - name: Build and Upload Assets
         uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          # ld64 ad-hoc signs arm64 by default but not x86_64; Tauri codesigns
+          # repo-wizard before sibling bin rw inside Contents/MacOS/.
+          CARGO_TARGET_X86_64_APPLE_DARWIN_RUSTFLAGS: '-C link-arg=-Wl,-adhoc_codesign'
         with:
           releaseId: ${{ needs.release.outputs.release_id }}
           args: ${{ matrix.args }}
@@ -129,7 +249,7 @@ jobs:
   build-rw-cli:
     name: Build & Upload rw CLI (${{ matrix.target }})
     needs: release
-    if: needs.release.outputs.released == 'true' && inputs.dry_run != true
+    if: needs.release.outputs.released == 'true' && needs.release.outputs.build_cli == 'true' && inputs.dry_run != true
     timeout-minutes: 45
     permissions:
       contents: write
