@@ -126,13 +126,19 @@ jobs:
             TAG_NAME="${BF_TAG}"
             RELEASE_ID="${BF_ID}"
             BUILD_CLI="false"
+            EFFECTIVE_FILTER="${TARGET_FILTER}"
           else
+            if [ "${TARGET_FILTER}" != "all" ]; then
+              echo "target_filter='${TARGET_FILTER}' is only allowed when backfill_tag is set." >&2
+              exit 1
+            fi
             RELEASED="${SR_RELEASED}"
             TAG_NAME="${SR_TAG}"
             RELEASE_ID="${SR_ID}"
             BUILD_CLI="true"
+            EFFECTIVE_FILTER="all"
           fi
-          case "${TARGET_FILTER}" in
+          case "${EFFECTIVE_FILTER}" in
             x86_64-apple-darwin)
               MATRIX='[{"platform":"macos-15-intel","args":"--target x86_64-apple-darwin"}]'
               ;;
@@ -204,6 +210,20 @@ jobs:
         uses: swatinem/rust-cache@v2
         with:
           workspaces: './src-tauri -> target'
+
+      - name: Re-verify target release is still a draft
+        if: inputs.backfill_tag != ''
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_ID: ${{ needs.release.outputs.release_id }}
+        run: |
+          set -euo pipefail
+          IS_DRAFT="$(gh api "repos/${GITHUB_REPOSITORY}/releases/${RELEASE_ID}" --jq '.draft')"
+          if [ "${IS_DRAFT}" != "true" ]; then
+            echo "Release ${RELEASE_ID} is no longer a draft (draft=${IS_DRAFT}). Aborting backfill upload." >&2
+            exit 1
+          fi
 
       - name: Build and Upload Assets
         uses: tauri-apps/tauri-action@v0
