@@ -39,6 +39,18 @@ jobs:
       desktop_matrix: ${{ steps.release_meta.outputs.desktop_matrix }}
 
     steps:
+      - name: Validate dispatch inputs
+        shell: bash
+        env:
+          BACKFILL_TAG: ${{ inputs.backfill_tag }}
+          TARGET_FILTER: ${{ inputs.target_filter }}
+        run: |
+          set -euo pipefail
+          if [ -z "${BACKFILL_TAG}" ] && [ "${TARGET_FILTER}" != "all" ]; then
+            echo "target_filter='${TARGET_FILTER}' is only allowed when backfill_tag is set." >&2
+            exit 1
+          fi
+
       - name: Checkout
         if: inputs.backfill_tag == ''
         uses: actions/checkout@v4
@@ -128,10 +140,6 @@ jobs:
             BUILD_CLI="false"
             EFFECTIVE_FILTER="${TARGET_FILTER}"
           else
-            if [ "${TARGET_FILTER}" != "all" ]; then
-              echo "target_filter='${TARGET_FILTER}' is only allowed when backfill_tag is set." >&2
-              exit 1
-            fi
             RELEASED="${SR_RELEASED}"
             TAG_NAME="${SR_TAG}"
             RELEASE_ID="${SR_ID}"
@@ -176,6 +184,18 @@ jobs:
 
     runs-on: ${{ matrix.platform }}
     steps:
+      - name: Validate dispatch inputs
+        shell: bash
+        env:
+          BACKFILL_TAG: ${{ inputs.backfill_tag }}
+          TARGET_FILTER: ${{ inputs.target_filter }}
+        run: |
+          set -euo pipefail
+          if [ -z "${BACKFILL_TAG}" ] && [ "${TARGET_FILTER}" != "all" ]; then
+            echo "target_filter='${TARGET_FILTER}' is only allowed when backfill_tag is set." >&2
+            exit 1
+          fi
+
       - name: Checkout code for the specific release tag
         uses: actions/checkout@v4
         with:
@@ -261,6 +281,18 @@ jobs:
 
     runs-on: ${{ matrix.platform }}
     steps:
+      - name: Validate dispatch inputs
+        shell: bash
+        env:
+          BACKFILL_TAG: ${{ inputs.backfill_tag }}
+          TARGET_FILTER: ${{ inputs.target_filter }}
+        run: |
+          set -euo pipefail
+          if [ -z "${BACKFILL_TAG}" ] && [ "${TARGET_FILTER}" != "all" ]; then
+            echo "target_filter='${TARGET_FILTER}' is only allowed when backfill_tag is set." >&2
+            exit 1
+          fi
+
       - name: Checkout code for the specific release tag
         uses: actions/checkout@v4
         with:
