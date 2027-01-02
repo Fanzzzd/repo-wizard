@@ -7,12 +7,13 @@ use super::{
 };
 use anyhow::{bail, ensure, Context, Result};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
-    io::{ErrorKind, Write},
+    io::{BufReader, ErrorKind, Write},
     path::{Component, Path, PathBuf},
     process::{Command, Stdio},
     time::UNIX_EPOCH,
@@ -215,19 +216,24 @@ impl Fingerprint {
             .collect()
     }
 }
-pub fn folder_fingerprint(root: &Path) -> Result<Fingerprint> {
-    let mut entries = BTreeMap::new();
-    let files = if root.join(".git").try_exists()? {
-        for (args, _) in GIT_STATE {
-            entries.insert(git_state_key(args), sha256_hex(&output(root, args)?));
-        }
-        git_files(root)?
-    } else {
-        walk(root)?
-    };
-    let redactor = Redactor::inherited();
+/// The digest of what `contents` returns, without holding a whole file in memory.
+fn content_digest(path: &Path, meta: &fs::Metadata) -> Result<String> {
+    if !meta.is_file() {
+        return Ok(sha256_hex(&contents(path, meta)?));
+    }
+    let mut hasher = Sha256::new();
+    let mut file = BufReader::with_capacity(64 * 1024, fs::File::open(path)?);
+    std::io::copy(&mut file, &mut hasher)?;
+    Ok(format!("{:x}", hasher.finalize()))
+}
+fn fingerprint_files(
+    root: &Path,
+    redactor: &Redactor,
+    files: &[String],
+) -> Result<Vec<(String, String)>> {
+    let mut entries = Vec::with_capacity(files.len());
     for file in files {
-        let digest = match existing(root, &file)? {
+        let digest = match existing(root, file)? {
             None => "absent".into(),
             Some(m) => {
                 let kind = if m.is_symlink() {
@@ -240,7 +246,7 @@ pub fn folder_fingerprint(root: &Path) -> Result<Fingerprint> {
                 let hash = if m.is_dir() {
                     String::new()
                 } else {
-                    sha256_hex(&contents(&root.join(&file), &m)?)
+                    content_digest(&root.join(file), &m)?
                 };
                 let modified = m
                     .modified()?
@@ -253,13 +259,45 @@ pub fn folder_fingerprint(root: &Path) -> Result<Fingerprint> {
         // A fingerprint is persisted even for an untouched base file.
         // NUL cannot occur in a real path. Keep distinct private names
         // comparable without turning their display labels into file paths.
-        let key = if redactor.sensitive_name(&file) {
+        let key = if redactor.sensitive_name(file) {
             format!("\0{}", sha256_hex(file.as_bytes()))
         } else {
-            file
+            file.clone()
         };
-        entries.insert(key, digest);
+        entries.push((key, digest));
     }
+    Ok(entries)
+}
+pub fn folder_fingerprint(root: &Path) -> Result<Fingerprint> {
+    let mut entries = BTreeMap::new();
+    let files = if root.join(".git").try_exists()? {
+        for (args, _) in GIT_STATE {
+            entries.insert(git_state_key(args), sha256_hex(&output(root, args)?));
+        }
+        git_files(root)?
+    } else {
+        walk(root)?
+    };
+    let redactor = Redactor::inherited();
+    // Reading and hashing is most of the work, and no file depends on another.
+    let files: Vec<String> = files.into_iter().collect();
+    let workers = std::thread::available_parallelism()
+        .map_or(1, |n| n.get())
+        .min(8);
+    let chunk = files.len().div_ceil(workers).max(64);
+    std::thread::scope(|scope| -> Result<()> {
+        let parts: Vec<_> = files
+            .chunks(chunk)
+            .map(|part| {
+                std::thread::Builder::new()
+                    .spawn_scoped(scope, || fingerprint_files(root, &redactor, part))
+            })
+            .collect::<std::io::Result<_>>()?;
+        for part in parts {
+            entries.extend(part.join().expect("Hashing does not panic.")?);
+        }
+        Ok(())
+    })?;
     Ok(Fingerprint {
         digest: sha256_hex(&serde_json::to_vec(&entries)?),
         entries,
@@ -983,6 +1021,27 @@ mod tests {
         let path = root.join(name);
         fs::create_dir_all(path.parent().unwrap())?;
         fs::write(path, data)?;
+        Ok(())
+    }
+    #[test]
+    fn a_fingerprint_does_not_depend_on_how_the_files_are_split() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        for n in 0..300 {
+            fs::write(root.path().join(format!("{n}.txt")), format!("{n}"))?;
+        }
+        let all: Vec<String> = walk(root.path())?.into_iter().collect();
+        let one: BTreeMap<_, _> = fingerprint_files(root.path(), &Redactor::inherited(), &all)?
+            .into_iter()
+            .collect();
+        let base = folder_fingerprint(root.path())?;
+        assert_eq!(base.entries, one);
+        // Results stored by earlier versions compare against the same digests.
+        assert!(base.entries["7.txt"].ends_with(&sha256_hex(b"7")));
+        fs::write(root.path().join("299.txt"), "changed")?;
+        assert_eq!(
+            base.changed_paths(&folder_fingerprint(root.path())?),
+            ["299.txt"]
+        );
         Ok(())
     }
     #[test]

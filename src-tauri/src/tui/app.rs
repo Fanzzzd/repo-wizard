@@ -35,7 +35,6 @@ pub enum Effect {
     Trust,
     Allow,
     Deny,
-    Refresh,
 }
 
 pub const TRUST: &str = "Trial copy is not a sandbox. Agent, setup and check run with your OS permissions and can affect things outside this folder. Trust this folder?";

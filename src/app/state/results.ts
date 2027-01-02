@@ -74,15 +74,18 @@ async function readTask(
       }
     : null;
   const marks: Record<string, string> = {};
-  for (const step of task.steps) {
-    if (step.state !== 'published') continue;
-    if (step.id === (viewing ?? task.pointer) && result && !task.last_attempt)
-      marks[step.id] = result.receipt.verdict_sentence;
-    else if (step.verdict_at_publish !== 'passed' || step.checks?.length)
-      marks[step.id] = (
-        await api.viewStep(root, id, step.id)
-      ).receipt.verdict_sentence;
-  }
+  // Each view reads the whole folder, so ask for all of them at once.
+  await Promise.all(
+    task.steps.map(async step => {
+      if (step.state !== 'published') return;
+      if (step.id === (viewing ?? task.pointer) && result && !task.last_attempt)
+        marks[step.id] = result.receipt.verdict_sentence;
+      else if (step.verdict_at_publish !== 'passed' || step.checks?.length)
+        marks[step.id] = (
+          await api.viewStep(root, id, step.id)
+        ).receipt.verdict_sentence;
+    })
+  );
   return M.TaskLoaded({
     owner: id,
     task,

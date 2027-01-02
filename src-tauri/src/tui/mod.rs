@@ -583,8 +583,10 @@ async fn interactive(app: &mut App, engine: &mut LiveEngine, theme: &Theme) -> R
                         Some(Ok(Event::Key(key))) if key.kind!=KeyEventKind::Release=>app.key(key),
                         Some(Ok(Event::Paste(text)))=>{app.paste(&text);None},
                         Some(Ok(Event::Resize(width,height)))=>{
+                            // Only the layout depends on the size. Reading the folder
+                            // again would hash every file once per step of a drag.
                             terminal.backend_mut().size=Size{width,height};
-                            (!app.busy()).then_some(Effect::Refresh)
+                            None
                         },
                         Some(Ok(_))=>continue
                     };

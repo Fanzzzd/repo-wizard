@@ -1361,6 +1361,34 @@ describe('Engine calls', () => {
       args(transition(viewed, M.UseStep({ target: '2' })).jobs, 'MoveStep')
     ).toMatchObject({ target: '2', expectedGeneration: 3 });
   });
+  it('asks for the results of the other steps at the same time', async () => {
+    const m = live();
+    const task = {
+      ...m.task!,
+      steps: m.task!.steps.map(s => ({
+        ...s,
+        verdict_at_publish: 'check_failed' as const,
+      })),
+    };
+    const others = m.task!.steps.length - 1;
+    expect(others).toBeGreaterThan(1);
+    const waiting: (() => void)[] = [];
+    stub((name, input) => {
+      if (name !== 'view_step') return [];
+      const view = { ...m.recordings![1], usable: true };
+      if ((input as { stepId: string }).stepId === '2') return view;
+      // No answer comes before every question was asked.
+      return new Promise(resolve => {
+        waiting.push(() => resolve(view));
+        if (waiting.length === others) waiting.forEach(answer => answer());
+      });
+    });
+    const shown = transition({ ...m, task }, M.ShowStep({ id: '2' }));
+    const answer = await settle(shown.jobs[0]);
+    expect(Object.keys((answer as { marks: object }).marks).sort()).toEqual(
+      task.steps.map(s => s.id)
+    );
+  });
   it('reloads the active result and reports a refused write without changing the proposal', async () => {
     const m = live();
     const calls = stub(name => {
