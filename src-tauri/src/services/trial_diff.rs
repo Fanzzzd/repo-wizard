@@ -13,7 +13,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
-    io::{ErrorKind, Write},
+    io::{BufReader, ErrorKind, Write},
     path::{Component, Path, PathBuf},
     process::{Command, Stdio},
     time::UNIX_EPOCH,
@@ -216,6 +216,16 @@ impl Fingerprint {
             .collect()
     }
 }
+/// The digest of what `contents` returns, without holding a whole file in memory.
+fn content_digest(path: &Path, meta: &fs::Metadata) -> Result<String> {
+    if !meta.is_file() {
+        return Ok(sha256_hex(&contents(path, meta)?));
+    }
+    let mut hasher = Sha256::new();
+    let mut file = BufReader::with_capacity(64 * 1024, fs::File::open(path)?);
+    std::io::copy(&mut file, &mut hasher)?;
+    Ok(format!("{:x}", hasher.finalize()))
+}
 fn fingerprint_files(
     root: &Path,
     redactor: &Redactor,
@@ -236,7 +246,7 @@ fn fingerprint_files(
                 let hash = if m.is_dir() {
                     String::new()
                 } else {
-                    format!("{:x}", Sha256::digest(contents(&root.join(file), &m)?))
+                    content_digest(&root.join(file), &m)?
                 };
                 let modified = m
                     .modified()?
@@ -278,8 +288,11 @@ pub fn folder_fingerprint(root: &Path) -> Result<Fingerprint> {
     std::thread::scope(|scope| -> Result<()> {
         let parts: Vec<_> = files
             .chunks(chunk)
-            .map(|part| scope.spawn(|| fingerprint_files(root, &redactor, part)))
-            .collect();
+            .map(|part| {
+                std::thread::Builder::new()
+                    .spawn_scoped(scope, || fingerprint_files(root, &redactor, part))
+            })
+            .collect::<std::io::Result<_>>()?;
         for part in parts {
             entries.extend(part.join().expect("Hashing does not panic.")?);
         }
