@@ -451,24 +451,31 @@ impl Reader {
         let stop = Arc::new(AtomicBool::new(false));
         let paused = stop.clone();
         let handle = thread::spawn(move || {
+            // One read can hold several keys. crossterm queues the rest, where
+            // the terminal no longer reports them, so waiting on the terminal
+            // would delay each queued key by a full poll.
+            let mut queued = false;
             while !paused.load(Ordering::Acquire) {
+                let pause = if queued { Duration::ZERO } else { Self::POLL };
                 // crossterm retries a zero-byte read without end, so it must
                 // never read a terminal that hung up. Look first, and let
                 // that wait be the only one.
-                let wait = match tty::wait_input(Self::POLL) {
+                let wait = match tty::wait_input(pause) {
                     Some(true) => {
                         let _ = tx.send(Err(io::ErrorKind::BrokenPipe.into()));
                         break;
                     }
                     Some(false) => Duration::ZERO,
-                    None => Self::POLL,
+                    None => pause,
                 };
+                queued = false;
                 let result = match event::poll(wait) {
                     Ok(false) => continue,
                     Ok(true) => event::read(),
                     Err(err) => Err(err),
                 };
                 let failed = result.is_err();
+                queued = !failed;
                 if tx.send(result).is_err() || failed {
                     break;
                 }
