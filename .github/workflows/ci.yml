@@ -84,15 +84,16 @@ jobs:
         uses: swatinem/rust-cache@v2
         with:
           workspaces: './src-tauri -> target'
+          # Pull requests read the caches of main. Saving their own fills the
+          # 10 GB limit with copies and pushes those out.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Clippy headless rw binary
-        run: cargo clippy --release --locked --manifest-path src-tauri/Cargo.toml --no-default-features --bin rw -- -D warnings
+        run: cargo clippy --profile ci --locked --manifest-path src-tauri/Cargo.toml --no-default-features --bin rw -- -D warnings
 
-      - name: Test headless rw binary
-        run: cargo test --release --locked --manifest-path src-tauri/Cargo.toml --no-default-features --bin rw
-
-      - name: Test headless library
-        run: cargo test --release --locked --manifest-path src-tauri/Cargo.toml --no-default-features --lib
+      # One command, so both test binaries compile side by side.
+      - name: Test headless rw binary and library
+        run: cargo test --profile ci --locked --manifest-path src-tauri/Cargo.toml --no-default-features --lib --bin rw
 
       - name: Confirm a clean tree
         run: test -z "$(git status --short)"
@@ -137,20 +138,23 @@ jobs:
         uses: swatinem/rust-cache@v2
         with:
           workspaces: './src-tauri -> target'
+          # Pull requests read the caches of main. Saving their own fills the
+          # 10 GB limit with copies and pushes those out.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Clippy desktop feature
-        run: cargo clippy --release --locked --manifest-path src-tauri/Cargo.toml -- -D warnings
+        run: cargo clippy --profile ci --locked --manifest-path src-tauri/Cargo.toml -- -D warnings
 
       - name: Compile desktop binary
-        run: cargo build --release --locked --manifest-path src-tauri/Cargo.toml --bin repo-wizard
+        run: cargo build --profile ci --locked --manifest-path src-tauri/Cargo.toml --bin repo-wizard
 
       - name: Verify the desktop binary embeds the built frontend
         run: |
           for asset in dist/assets/index-*.js; do
             test -f "$asset"
-            LC_ALL=C grep -aFq "$(basename "$asset")" src-tauri/target/release/repo-wizard
+            LC_ALL=C grep -aFq "$(basename "$asset")" src-tauri/target/ci/repo-wizard
           done
-          if LC_ALL=C grep -aFq 'localhost:1420' src-tauri/target/release/repo-wizard; then
+          if LC_ALL=C grep -aFq 'localhost:1420' src-tauri/target/ci/repo-wizard; then
             echo "Release binary contains the development server URL" >&2
             exit 1
           fi
@@ -160,7 +164,9 @@ jobs:
 
   macos-intel:
     name: macOS Intel (rw + desktop)
-    runs-on: macos-15-intel
+    # This job only compiles and links, so it cross-compiles on Apple silicon,
+    # which is faster than the Intel runners and queues less.
+    runs-on: macos-15
     timeout-minutes: 30
     steps:
       - name: Checkout
@@ -192,12 +198,15 @@ jobs:
         uses: swatinem/rust-cache@v2
         with:
           workspaces: './src-tauri -> target'
+          # Pull requests read the caches of main. Saving their own fills the
+          # 10 GB limit with copies and pushes those out.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Compile standalone rw binary
-        run: cargo build --release --locked --target x86_64-apple-darwin --manifest-path src-tauri/Cargo.toml --no-default-features --bin rw
+        run: cargo build --profile ci --locked --target x86_64-apple-darwin --manifest-path src-tauri/Cargo.toml --no-default-features --bin rw
 
       - name: Compile desktop binary
-        run: cargo build --release --locked --target x86_64-apple-darwin --manifest-path src-tauri/Cargo.toml --bin repo-wizard
+        run: cargo build --profile ci --locked --target x86_64-apple-darwin --manifest-path src-tauri/Cargo.toml --bin repo-wizard
 
   python-bench:
     name: Python Benchmark Tests
