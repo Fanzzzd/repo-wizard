@@ -731,16 +731,16 @@ mod tests {
         Ok(())
     }
 
+    /// Runs one scenario of pty_tests.py against this test binary.
     #[cfg(unix)]
-    #[test]
-    fn terminal_sessions_restore_modes_and_recover_after_kill() -> Result<()> {
+    fn terminal_scenario(name: &str) -> Result<()> {
         let out = std::process::Command::new("python3")
             .args([
                 "-B",
                 concat!(env!("CARGO_MANIFEST_DIR"), "/src/tui/pty_tests.py"),
             ])
             .arg(env::current_exe()?)
-            .arg("--libtest")
+            .args(["--libtest", name])
             .output()?;
         assert!(
             out.status.success(),
@@ -748,5 +748,31 @@ mod tests {
             String::from_utf8_lossy(&out.stderr)
         );
         Ok(())
+    }
+    // One test per scenario: they share nothing, so they run side by side.
+    #[cfg(unix)]
+    #[test]
+    fn terminal_sessions_restore_modes_and_recover_after_kill() -> Result<()> {
+        terminal_scenario("sessions")
+    }
+    #[cfg(unix)]
+    #[test]
+    fn terminal_commands_retry_replay_and_undo() -> Result<()> {
+        terminal_scenario("commands")
+    }
+    #[cfg(unix)]
+    #[test]
+    fn terminal_endings_restore_modes_and_stop_the_run() -> Result<()> {
+        terminal_scenario("endings")
+    }
+    #[cfg(unix)]
+    #[test]
+    fn terminal_recovers_an_interrupted_deletion() -> Result<()> {
+        terminal_scenario("deletion")
+    }
+    #[cfg(unix)]
+    #[test]
+    fn terminal_shows_protected_edits_on_small_screens() -> Result<()> {
+        terminal_scenario("protected")
     }
 }

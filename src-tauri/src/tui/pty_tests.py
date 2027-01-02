@@ -1,4 +1,8 @@
-"""Exercise the release binary with python3 -B src-tauri/src/tui/pty_tests.py PATH_TO_RW."""
+"""Exercise the release binary with python3 -B src-tauri/src/tui/pty_tests.py PATH_TO_RW [SCENARIO...].
+
+Without a scenario name it runs all of them. Each one starts from its own empty
+folder and state, so cargo runs them side by side, one test per scenario.
+"""
 
 import codecs
 import fcntl
@@ -428,7 +432,7 @@ def hangup():
     for controlling in [False, True]:
         for busy in [True, False]:
             pid = None
-            with Terminal("--new", controlling=controlling) as t:
+            with Terminal("--new", "--trust", controlling=controlling) as t:
                 t.expect(b"Describe the change")
                 if busy:
                     n = len(sent())
@@ -460,7 +464,7 @@ def hangup():
 
 def commands():
     data = root / "data"
-    with Terminal("--new") as t:
+    with Terminal("--new", "--trust") as t:
         t.expect(b"Describe the change")
         t.send(b"fail-check\r")
         t.expect(b"The check failed")
@@ -597,20 +601,8 @@ def deleted_task_recovery():
         active.unlink()
 
 
-with TemporaryDirectory() as temp:
-    base = Path(temp).resolve()
-    root, state, observed = base/"project", base/"state", base/"log"
-    root.mkdir()
-    (root/"data").write_text("base")
-    (root/"data").chmod(0o640)
-    agent, shell = base/"agent", base/"shell"
-    agent.write_text(AGENT)
-    shell.write_text("#!/bin/sh\nstty -a | grep -q ' -icanon' || echo cooked shell\n")
-    agent.chmod(0o755)
-    shell.chmod(0o755)
-    lifecycle()
-    recovery()
-    commands()
+def endings():
+    """Every way to leave a session restores the terminal."""
     hangup()
     for action in [b"/quit\r", b"\x04", b"\x03\x03", signal.SIGINT, signal.SIGHUP, signal.SIGTERM]:
         with Terminal() as t:
@@ -624,24 +616,49 @@ with TemporaryDirectory() as temp:
         with Terminal("--panic-test") as t:
             t.expect(b"panic hook probe")
             t.restored(101)
-    state = base/"deletion-state"
-    deleted_task_recovery()
-    state = base/"protected-state"
+
+
+def sessions():
+    lifecycle()
+    recovery()
+
+
+def protected():
+    """Protected edits, then recovery of a folder whose saved state is damaged."""
+    global root, state
     protected_paths()
-    if not LIBTEST:
-        next(state.glob("*/active_task.json")).with_name("active.json").write_text(json.dumps("invalid/id"))
-        broken = root
-        root = base/"healthy"
+    if LIBTEST:
+        return
+    next(state.glob("*/active_task.json")).with_name("active.json").write_text(json.dumps("invalid/id"))
+    broken = root
+    root = base/"healthy"
+    root.mkdir()
+    # An unrelated exported value can redact part of the temporary path.
+    clean = {k: os.environ[k] for k in ("PATH", "HOME", "TMPDIR", "LANG") if k in os.environ}
+    with Terminal(environ=clean) as t:
+        t.expect(b"Describe the change")
+        assert str(broken).encode() in t.data and b"Invalid trial id." in t.data
+        finish(t)
+    for phase in ("applying", "undoing"):
+        for command in ("undo", "run", "json", "tui"):
+            root = base / f"{phase}-{command}"
+            state = base / f"{phase}-{command}-state"
+            external_edit_recovery(phase, command, clean)
+
+
+SCENARIOS = dict(sessions=sessions, commands=commands, endings=endings,
+                 deletion=deleted_task_recovery, protected=protected)
+for name in [a for a in sys.argv[2:] if a != "--libtest"] or SCENARIOS:
+    with TemporaryDirectory() as temp:
+        base = Path(temp).resolve()
+        root, state, observed = base/"project", base/"state", base/"log"
         root.mkdir()
-        # An unrelated exported value can redact part of the temporary path.
-        clean = {k: os.environ[k] for k in ("PATH", "HOME", "TMPDIR", "LANG") if k in os.environ}
-        with Terminal(environ=clean) as t:
-            t.expect(b"Describe the change")
-            assert str(broken).encode() in t.data and b"Invalid trial id." in t.data
-            finish(t)
-        for phase in ("applying", "undoing"):
-            for command in ("undo", "run", "json", "tui"):
-                root = base / f"{phase}-{command}"
-                state = base / f"{phase}-{command}-state"
-                external_edit_recovery(phase, command, clean)
-    print("Terminal sessions passed")
+        (root/"data").write_text("base")
+        (root/"data").chmod(0o640)
+        agent, shell = base/"agent", base/"shell"
+        agent.write_text(AGENT)
+        shell.write_text("#!/bin/sh\nstty -a | grep -q ' -icanon' || echo cooked shell\n")
+        agent.chmod(0o755)
+        shell.chmod(0o755)
+        SCENARIOS[name]()
+        print(f"Terminal {name} passed", flush=True)
