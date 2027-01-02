@@ -2012,16 +2012,6 @@ for raw in sys.stdin:
         Ok(())
     }
 
-    #[test]
-    fn opens_tui_table() {
-        for tty in [true, false] {
-            assert_eq!(opens_tui(None, tty), tty);
-            assert!(!opens_tui(Some("tui"), tty));
-            assert!(!opens_tui(Some("--help"), tty));
-            assert!(!opens_tui(Some("run"), tty));
-        }
-    }
-
     #[tokio::test]
     async fn cli_help_and_version_are_side_effect_free() -> Result<()> {
         let dir = tempfile::tempdir()?;

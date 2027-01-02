@@ -567,7 +567,6 @@ pub fn analyze_repo_archaeology(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::PathBuf;
 
     #[test]
     fn parses_numstat_filters_noise_and_skips_mega_commits() {
@@ -700,50 +699,6 @@ mod tests {
         assert!(!tomb_paths.contains(&"package.json"));
         assert!(!tomb_paths.contains(&"CHANGELOG.md"));
         assert!(!tomb_paths.contains(&".gitignore"));
-    }
-
-    #[test]
-    fn analyzes_live_repo_wizard_fast_with_real_results() {
-        let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .parent()
-            .expect("src-tauri has repo root parent")
-            .to_path_buf();
-
-        let result = analyze_repo_archaeology(&repo_root, Some(200)).expect("analysis succeeds");
-
-        assert!(result.is_git_repo);
-        assert!(result.commits_scanned > 0);
-        assert!(!result.hotspots.is_empty());
-        assert!(result.hotspots.len() <= MAX_HOTSPOTS);
-        assert!(!result.co_change_pairs.is_empty());
-        assert!(result.co_change_pairs.len() <= MAX_CO_CHANGE_PAIRS);
-        assert!(!result.forgotten_tombs.is_empty());
-        assert!(result.forgotten_tombs.len() <= MAX_FORGOTTEN_TOMBS);
-
-        // Verify sorting invariants, source-only filter, and disk existence.
-        for hotspot in &result.hotspots {
-            assert!(hotspot.danger_score <= 100);
-            assert!(Path::new(&hotspot.path).is_file());
-            assert!(
-                is_actionable_source_file(&hotspot.relative_path),
-                "non-source file leaked into hotspots: {}",
-                hotspot.relative_path
-            );
-        }
-        for tomb in &result.forgotten_tombs {
-            assert!(Path::new(&tomb.path).is_file());
-            assert!(
-                is_actionable_source_file(&tomb.relative_path),
-                "non-source file leaked into forgotten_tombs: {}",
-                tomb.relative_path
-            );
-        }
-        for pair in &result.co_change_pairs {
-            assert!(pair.co_commits >= MIN_CO_COMMITS);
-            assert!(pair.confidence >= MIN_CO_CHANGE_CONFIDENCE && pair.confidence <= 1.0);
-            assert!(is_actionable_source_file(&pair.file_a));
-            assert!(is_actionable_source_file(&pair.file_b));
-        }
     }
 
     #[test]

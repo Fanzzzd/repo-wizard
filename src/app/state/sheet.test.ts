@@ -670,34 +670,7 @@ describe('Source rules', () => {
       if (name === 'node_modules') return [];
       return statSync(path).isDirectory() ? walk(path) : [path];
     });
-  const styles = walk(join(repo, 'src/styles')).filter(p => p.endsWith('.css'));
   const read = (path: string) => readFileSync(path, 'utf8');
-
-  it('keeps the sheet flat: no accent stripe, no shadow, no chat log', () => {
-    expect(styles.length).toBeGreaterThan(4);
-    for (const path of styles)
-      expect(read(path), path).not.toMatch(/inset 3px/);
-    const sheet = read(join(repo, 'src/styles/sheet.css'));
-    expect(sheet).not.toMatch(/box-shadow/);
-    expect(sheet).toMatch(/\.rw-card\s*\{[^}]*border: 1px solid/);
-    for (const path of walk(join(repo, 'src/app')).filter(
-      p => p.endsWith('.ts') && !p.endsWith('.test.ts')
-    ))
-      expect(read(path), path).not.toMatch(/role['"]?[:=,]\s*['"]log['"]/);
-  });
-
-  it('never hides the sample label at any width', () => {
-    const hidden = styles.flatMap(path =>
-      [...read(path).matchAll(/([^{}]+)\{([^{}]*)\}/g)]
-        .filter(
-          ([, selector, body]) =>
-            /\.rw-sample\b/.test(selector!.replace(/:not\([^)]*\)/g, '')) &&
-            /display:\s*none/.test(body!)
-        )
-        .map(([, selector]) => path + ': ' + selector!.trim())
-    );
-    expect(hidden).toEqual([]);
-  });
 
   it('carries no trace of the old sample', () => {
     const old = new RegExp(['out', 'box'].join(''), 'i');

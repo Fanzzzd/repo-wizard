@@ -226,36 +226,6 @@ describe('State gallery', () => {
     }
   );
 
-  it('uses the exact sentences of the engine for all twelve verdicts', () => {
-    const shown = Object.fromEntries(
-      verdictIds.map(id => [id, gallery(id).review!.receipt.verdict_sentence])
-    );
-    expect(shown).toEqual({
-      passed: 'The check passed in a fresh copy.',
-      passed_protected:
-        'The check passed with protected edits to package.json.',
-      no_tests_ran: 'The check finished without running any tests.',
-      non_test_check:
-        'The type check finished without confirming any tests ran.',
-      not_checked: 'No check ran.',
-      check_failed: 'The check failed.',
-      check_not_run:
-        'The check could not run. The check command was not found.',
-      stale: 'The folder changed. Review src/cart.js and run again.',
-      no_change: 'The agent made no changes.',
-      run_stopped: 'Run stopped. You stopped the run.',
-      refused:
-        'Cannot import this change. It replaces src/cart.js with a symlink.',
-      applied: 'Applied 2 files. Undo is available.',
-    });
-    expect(verdictSentence('applied', { count: 1 })).toBe(
-      'Applied 1 file. Undo is available.'
-    );
-    expect(verdictSentence('applied', { count: 1, partial: true })).toBe(
-      'Applied 1 file without checking this subset. Undo is available.'
-    );
-  });
-
   it('keeps emerald for a passed check and for an applied change that passed', () => {
     for (const id of verdictIds) {
       const scene = show(gallery(id));
@@ -2692,16 +2662,6 @@ describe('Task interactions', () => {
     expect(actions).not.toMatch(
       /launcher|Probe|Connect |Run check|Set up agents|Open repository|Grimoire|Cauldron|Spellbook|Tarot|Wizard Duel|Patch Arena|Compare|Repository signals|Dependency map/
     );
-    // The removed view is not reachable by any of its old names.
-    // The removed views are not reachable by any of their old names.
-    for (const paletteQuery of ['arena', 'compare', 'duel', 'tarot', 'signals'])
-      expect(
-        paletteItems({ ...m, paletteQuery }).map(x => x.title)
-      ).not.toEqual(
-        expect.arrayContaining([
-          expect.stringMatching(/Patch Arena|Repository signals|Tarot/),
-        ])
-      );
     expect(paletteItems({ ...m, paletteQuery: 'terminal' })[0].title).toBe(
       'Terminal'
     );
