@@ -113,6 +113,9 @@ pub async fn run_check<F: Fn(CheckEvent) + Send + Sync + 'static>(
         .process_group(0)
         .kill_on_drop(true)
         .spawn()?;
+    // The command keeps its copies of the pipe's write end. While it lives the
+    // reader never sees the end, and every check waits out the drain timeout.
+    drop(cmd);
 
     let _group = super::trial_process::ProcessGroup::watch(&child)?;
     // Only the parser sees raw bytes. Bound its input independently of the
@@ -266,6 +269,19 @@ mod tests {
         .await??;
         assert!(result.passed);
         assert_eq!(result.tail, "ok\n");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_finished_check_returns_without_the_drain_wait() -> Result<()> {
+        let mut fastest = u64::MAX;
+        for _ in 0..5 {
+            let result = run_check(request("echo ok"), |_| {}).await?;
+            assert!(result.passed);
+            fastest = fastest.min(result.elapsed_ms);
+        }
+        // The drain wait is 200 ms, so a check that hits it can never be faster.
+        assert!(fastest < 200, "{fastest} ms");
         Ok(())
     }
 
