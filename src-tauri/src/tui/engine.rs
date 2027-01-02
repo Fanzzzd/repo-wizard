@@ -449,7 +449,6 @@ impl LiveEngine {
             Cancel => cancel(&mut app.turn),
             Quit => app.quitting = true,
             Shell => (),
-            Refresh => self.refresh(app)?,
         }
         Ok(())
     }

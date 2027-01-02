@@ -510,6 +510,21 @@ def commands():
         assert data.read_text()=="elsewhere"
         confirm(t,b"/clear")
         t.expect(b"Session cleared")
+        # A resize keeps the place in a long view.
+        t.mark = len(t.data)
+        t.size(100, 20)
+        t.proc.send_signal(signal.SIGWINCH)
+        t.expect(b"Describe the change")
+        t.send(b"/help\r")
+        t.expect(b"Up/Down scroll")
+        t.send(b"\x1b[6~"*3)
+        t.expect(b"does not prove the change")
+        t.mark = len(t.data)
+        t.size(99, 20)
+        t.proc.send_signal(signal.SIGWINCH)
+        t.expect(b"does not prove the change")
+        t.send(esc)
+        t.expect(b"Describe the change")
         finish(t)
 
 
