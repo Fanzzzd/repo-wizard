@@ -27,10 +27,15 @@ below the 320 px reflow floor), and the desktop terminal, which the browser
 sample never loads.
 """
 
+import argparse
 import importlib.util
 import json
+import os
 import sys
 import tempfile
+import threading
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -726,90 +731,148 @@ def draft_review(page, base, width, height):
     return tag + ": both scopes locked, focus restored"
 
 
-def main():
+def viewport_state(page, base, state, width, height):
+    """One gallery state at one window size: measurements, then a full Tab walk."""
+    tag = f"{width}x{height} {state}"
+    load(page, base, state, width, height)
+    m = screen(page, state, width, height, tag)
+    stops = walk(page, tag)
+    if state == "diff":
+        panes = [s["label"] for s in stops if s["editor"]]
+        check(len(panes) == 1 and panes[0].startswith("Step 3"), f"{tag}: inline stops {panes}")
+        if width >= 1000:
+            page.click("Split")
+            page.settle(".rw-review")
+            split = [s["label"] for s in walk(page, tag + " split") if s["editor"]]
+            check(len(split) == 2 and split[0].startswith("Folder at run"), f"{tag}: split stops {split}")
+    # Every control on screen is a tab stop, or the keyboard cannot reach it.
+    check(len(stops) >= 1, f"{tag}: nothing takes focus")
+    return f"{tag}: {m['controls']} controls, {len(stops)} tab stops"
+
+
+def disclosures(page, base, width, height, only):
+    """Every header control, and the disclosures of the sheet."""
+    load(page, base, "passed", width, height)
+    header = page.js(
+        "[...document.querySelectorAll('.rw-top button')].filter(b => b.offsetWidth)"
+        ".map(b => (b.getAttribute('aria-label') || b.innerText).trim())"
+    )
     rows = []
-    only = set(sys.argv[1:])
-    states = [s for s in STATES if not only or s in only]
-    with tempfile.TemporaryDirectory() as work, assets.browser(Path(work)) as (page, base):
+    for state, name in (
+        *(("passed", name) for name in header),
+        ("draft", "Change agent, model, check and setup"),
+        ("passed", "Receipt"),
+        ("check_failed", "Check output"),
+    ):
+        if only and state not in only:
+            continue
+        count = opened(page, base, state, name, width, height)
+        rows.append(f"{width}x{height} {state} after {name!r}: {count} new controls")
+    return rows
+
+
+def contrast(page, base, state, width, height, theme, scheme, prefix=""):
+    """Text and field contrast of one state in one theme, and the Tab walk outside the default."""
+    tag = f"{prefix}{theme} {scheme} {state}"
+    load(page, base, state, width, height, theme, scheme)
+    screen(page, state, width, height, tag)
+    c = page.js(f"({CONTRAST})()")
+    for t in c["text"]:
+        check(False, f"{tag}: text {t['text']!r} ({t['cls']}) is {t['got']}:1, needs {t['need']}")
+    for e in c["edges"]:
+        check(False, f"{tag}: field {e['label']!r} ({e['cls']}) edge is {e['got']}:1")
+    if (theme, scheme) != ("paper", "light"):
+        walk(page, tag)
+    return c
+
+
+class Pool:
+    """Runs checks side by side, each worker in its own browser.
+
+    Every check starts with a page load, so none depends on what ran before it
+    in the same browser. Focus and the Tab walk need a browser of their own,
+    which is why the workers do not share one.
+    """
+
+    def __init__(self, jobs):
+        self.executor = ThreadPoolExecutor(jobs, initializer=self.connect)
+        self.worker = threading.local()
+        self.running = []
+
+    def connect(self):
+        stack = ExitStack()
+        # Registered first, so a browser that fails halfway is still closed.
+        self.running.append(stack)
+        work = stack.enter_context(tempfile.TemporaryDirectory(ignore_cleanup_errors=True))
+        page, base = stack.enter_context(assets.browser(Path(work)))
         page.call("Accessibility.enable")
+        self.worker.page, self.worker.base = page, base
+
+    def submit(self, function, *args):
+        return self.executor.submit(lambda: function(self.worker.page, self.worker.base, *args))
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        self.executor.shutdown(cancel_futures=True)
+        for stack in self.running:
+            stack.close()
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Layout and accessibility checks of the built sample.")
+    parser.add_argument("states", nargs="*", help="gallery states to check (default: all)")
+    parser.add_argument(
+        "--jobs",
+        type=int,
+        default=min(4, os.cpu_count() or 1),
+        help="browsers to run side by side (default: %(default)s)",
+    )
+    args = parser.parse_args()
+    only = set(args.states)
+    states = [s for s in STATES if not only or s in only]
+    rows = []
+    with Pool(max(1, args.jobs)) as pool:
+        # Submitted in report order. Results are read in the same order, so the
+        # report does not depend on which browser finished first.
+        views = []
         for width, height in VIEWPORTS:
-            for state in states:
-                tag = f"{width}x{height} {state}"
-                load(page, base, state, width, height)
-                m = screen(page, state, width, height, tag)
-                stops = walk(page, tag)
-                if state == "diff":
-                    panes = [s["label"] for s in stops if s["editor"]]
-                    check(len(panes) == 1 and panes[0].startswith("Step 3"), f"{tag}: inline stops {panes}")
-                    if width >= 1000:
-                        page.click("Split")
-                        page.settle(".rw-review")
-                        split = [s["label"] for s in walk(page, tag + " split") if s["editor"]]
-                        check(len(split) == 2 and split[0].startswith("Folder at run"), f"{tag}: split stops {split}")
-                # Every control on screen is a tab stop, or the keyboard cannot reach it.
-                check(len(stops) >= 1, f"{tag}: nothing takes focus")
-                rows.append(f"{tag}: {m['controls']} controls, {len(stops)} tab stops")
-            rows.append(terminal(page, base, width, height))
-            rows.append(draft_review(page, base, width, height))
-            rows.append(keyboard_accept(page, base, width, height))
-            # Every header control, and the disclosures of the sheet.
-            load(page, base, "passed", width, height)
-            header = page.js(
-                "[...document.querySelectorAll('.rw-top button')].filter(b => b.offsetWidth)"
-                ".map(b => (b.getAttribute('aria-label') || b.innerText).trim())"
-            )
-            for state, name in (
-                *(("passed", name) for name in header),
-                ("draft", "Change agent, model, check and setup"),
-                ("passed", "Receipt"),
-                ("check_failed", "Check output"),
-            ):
-                if only and state not in only:
-                    continue
-                count = opened(page, base, state, name, width, height)
-                rows.append(f"{width}x{height} {state} after {name!r}: {count} new controls")
-        for width, height in ZOOMED:
-            for theme in THEMES:
-                for scheme in SCHEMES:
-                    for state in states:
-                        zoomed(page, base, state, width, height, theme, scheme)
+            views += [pool.submit(viewport_state, state, width, height) for state in states]
+            views += [pool.submit(f, width, height) for f in (terminal, draft_review, keyboard_accept)]
+            views.append(pool.submit(disclosures, width, height, only))
+        zooms = [
+            (width, height, [
+                pool.submit(zoomed, state, width, height, theme, scheme)
+                for theme in THEMES for scheme in SCHEMES for state in states
+            ])
+            for width, height in ZOOMED
+        ]
+        # Narrow surfaces use different geometry, check each token set there too.
+        wide, narrow = (
+            [
+                (theme, scheme, [
+                    pool.submit(contrast, state, width, height, theme, scheme, prefix) for state in states
+                ])
+                for theme in THEMES for scheme in SCHEMES
+            ]
+            for width, height, prefix in ((1200, 800, ""), (390, 844, "390 "))
+        )
+        for view in views:
+            row = view.result()
+            rows += row if isinstance(row, list) else [row]
+        for width, height, done in zooms:
+            for result in done:
+                result.result()
             rows.append(f"{width}x{height} zoom: {len(states)} states in all themes and schemes")
-        measured = skipped = 0
-        lowest = 21.0
-        for theme in THEMES:
-            for scheme in SCHEMES:
-                for state in states:
-                    tag = f"{theme} {scheme} {state}"
-                    load(page, base, state, 1200, 800, theme, scheme)
-                    screen(page, state, 1200, 800, tag)
-                    c = page.js(f"({CONTRAST})()")
-                    measured += c["measured"]
-                    skipped += c["skipped"]
-                    lowest = min(lowest, c["lowest"])
-                    for t in c["text"]:
-                        check(False, f"{tag}: text {t['text']!r} ({t['cls']}) is {t['got']}:1, needs {t['need']}")
-                    for e in c["edges"]:
-                        check(False, f"{tag}: field {e['label']!r} ({e['cls']}) edge is {e['got']}:1")
-                    if (theme, scheme) != ("paper", "light"):
-                        walk(page, tag)
-                rows.append(f"{theme} {scheme}: contrast on {len(states)} states")
-        # Narrow surfaces use different geometry, check each token set.
-        for theme in THEMES:
-            for scheme in SCHEMES:
-                for state in states:
-                    tag = f"390 {theme} {scheme} {state}"
-                    load(page, base, state, 390, 844, theme, scheme)
-                    screen(page, state, 390, 844, tag)
-                    c = page.js(f"({CONTRAST})()")
-                    measured += c["measured"]
-                    skipped += c["skipped"]
-                    lowest = min(lowest, c["lowest"])
-                    for t in c["text"]:
-                        check(False, f"{tag}: text {t['text']!r} ({t['cls']}) is {t['got']}:1")
-                    for e in c["edges"]:
-                        check(False, f"{tag}: field {e['label']!r} edge is {e['got']}:1")
-                    if (theme, scheme) != ("paper", "light"):
-                        walk(page, tag)
+        for theme, scheme, done in wide:
+            for result in done:
+                result.result()
+            rows.append(f"{theme} {scheme}: contrast on {len(states)} states")
+        colours = [result.result() for _, _, done in (*wide, *narrow) for result in done]
+        measured = sum(c["measured"] for c in colours)
+        skipped = sum(c["skipped"] for c in colours)
+        lowest = min([21.0, *(c["lowest"] for c in colours)])
         rows.append(
             f"contrast: {measured} colours measured, lowest body text {lowest}:1, "
             f"{skipped} behind an image not measured"
@@ -817,7 +880,7 @@ def main():
 
     print("\n".join(rows))
     if failures:
-        print("\n".join("FAIL " + f for f in failures))
+        print("\n".join("FAIL " + f for f in sorted(failures)))
         print(f"{len(failures)} failures")
         sys.exit(1)
     print(f"layout ok: {len(rows)} rows")
