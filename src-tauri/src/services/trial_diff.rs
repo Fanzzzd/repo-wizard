@@ -7,6 +7,7 @@ use super::{
 };
 use anyhow::{bail, ensure, Context, Result};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 use std::{
@@ -235,7 +236,7 @@ fn fingerprint_files(
                 let hash = if m.is_dir() {
                     String::new()
                 } else {
-                    sha256_hex(&contents(&root.join(file), &m)?)
+                    format!("{:x}", Sha256::digest(contents(&root.join(file), &m)?))
                 };
                 let modified = m
                     .modified()?
@@ -1021,6 +1022,8 @@ mod tests {
             .collect();
         let base = folder_fingerprint(root.path())?;
         assert_eq!(base.entries, one);
+        // Results stored by earlier versions compare against the same digests.
+        assert!(base.entries["7.txt"].ends_with(&sha256_hex(b"7")));
         fs::write(root.path().join("299.txt"), "changed")?;
         assert_eq!(
             base.changed_paths(&folder_fingerprint(root.path())?),
