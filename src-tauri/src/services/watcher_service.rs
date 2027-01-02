@@ -47,6 +47,10 @@ struct WatcherRegistry {
 
 static WATCHERS: Lazy<Mutex<WatcherRegistry>> = Lazy::new(Default::default);
 
+/// The ignore files read for one batch of changes, `None` where there is none.
+/// A batch must not outlive this: the files can change between two batches.
+type IgnoreFiles = HashMap<PathBuf, Option<Gitignore>>;
+
 struct WatchFilter {
     root_path: PathBuf,
     canonical_root: PathBuf,
@@ -100,15 +104,31 @@ impl WatchFilter {
         None
     }
 
-    fn is_ignored_by_gitignore_chain(&self, normalized_path: &Path, is_dir: bool) -> bool {
+    /// The rules of an ignore file, relative to `base`.
+    fn read_ignore_file(base: &Path, file: &Path) -> Option<Gitignore> {
+        if !file.is_file() {
+            return None;
+        }
+        let mut builder = GitignoreBuilder::new(base);
+        if let Some(err) = builder.add(file) {
+            log::warn!("Partial error reading {:?}: {}", file, err);
+        }
+        builder.build().ok()
+    }
+
+    fn is_ignored_by_gitignore_chain(
+        &self,
+        normalized_path: &Path,
+        is_dir: bool,
+        files: &mut IgnoreFiles,
+    ) -> bool {
         let mut cursor = normalized_path.parent();
         while let Some(dir) = cursor {
             let gi_file = dir.join(".gitignore");
-            if gi_file.is_file() {
-                let (gi, err) = Gitignore::new(&gi_file);
-                if let Some(err) = err {
-                    log::warn!("Partial error reading {:?}: {}", gi_file, err);
-                }
+            let rules = files
+                .entry(gi_file)
+                .or_insert_with_key(|file| Self::read_ignore_file(dir, file));
+            if let Some(gi) = rules {
                 match gi.matched_path_or_any_parents(normalized_path, is_dir) {
                     ignore::Match::Ignore(_) => return true,
                     ignore::Match::Whitelist(_) => return false,
@@ -126,25 +146,18 @@ impl WatchFilter {
             .join(".git")
             .join("info")
             .join("exclude");
-        if exclude_file.is_file() {
-            let mut builder = GitignoreBuilder::new(&self.canonical_root);
-            if let Some(err) = builder.add(&exclude_file) {
-                log::warn!("Partial error reading {:?}: {}", exclude_file, err);
-            }
-            if let Ok(gi) = builder.build() {
-                if matches!(
-                    gi.matched_path_or_any_parents(normalized_path, is_dir),
-                    ignore::Match::Ignore(_)
-                ) {
-                    return true;
-                }
-            }
-        }
-
-        false
+        let exclude = files
+            .entry(exclude_file)
+            .or_insert_with_key(|file| Self::read_ignore_file(&self.canonical_root, file));
+        exclude.as_ref().is_some_and(|gi| {
+            matches!(
+                gi.matched_path_or_any_parents(normalized_path, is_dir),
+                ignore::Match::Ignore(_)
+            )
+        })
     }
 
-    fn should_emit_path(&self, path: &Path) -> bool {
+    fn emits_path(&self, path: &Path, files: &mut IgnoreFiles) -> bool {
         let Some(rel_path) = self.relative_to_root(path) else {
             return false;
         };
@@ -168,7 +181,7 @@ impl WatchFilter {
             if rel_path.file_name() == Some(OsStr::new(".gitignore")) {
                 if let Some(parent) = normalized_path.parent() {
                     if parent != self.canonical_root
-                        && self.is_ignored_by_gitignore_chain(parent, true)
+                        && self.is_ignored_by_gitignore_chain(parent, true, files)
                     {
                         return false;
                     }
@@ -176,12 +189,17 @@ impl WatchFilter {
                 return true;
             }
 
-            if self.is_ignored_by_gitignore_chain(&normalized_path, is_dir) {
+            if self.is_ignored_by_gitignore_chain(&normalized_path, is_dir, files) {
                 return false;
             }
         }
 
         true
+    }
+
+    #[cfg(test)]
+    fn should_emit_path(&self, path: &Path) -> bool {
+        self.emits_path(path, &mut IgnoreFiles::new())
     }
 
     #[cfg(test)]
@@ -192,8 +210,9 @@ impl WatchFilter {
     /// The changed paths that are not ignored, relative to the root, sorted
     /// and without duplicates.
     fn changed_paths<'a>(&self, paths: impl Iterator<Item = &'a PathBuf>) -> Vec<String> {
+        let mut files = IgnoreFiles::new();
         let mut changed: Vec<String> = paths
-            .filter(|path| self.should_emit_path(path))
+            .filter(|path| self.emits_path(path, &mut files))
             .filter_map(|path| self.relative_to_root(path))
             .map(|rel| rel.to_string_lossy().replace('\\', "/"))
             .collect();
