@@ -304,23 +304,28 @@ fn duplicate(base: &Path, dest: &Path) -> Result<()> {
 
 /// False when the object files alone are not the whole repository: some are
 /// borrowed from another one, or were left on the server by a partial clone.
-fn owns_its_objects(root: &Path) -> Result<bool> {
-    let alternates = output(
+/// Also false when Git cannot tell.
+fn owns_its_objects(root: &Path) -> bool {
+    let Ok(alternates) = output(
         root,
         &["rev-parse", "--git-path", "objects/info/alternates"],
-    )?;
-    let alternates = root.join(std::str::from_utf8(&alternates)?.trim_end_matches('\n'));
-    let promisor = output(
-        root,
-        &[
-            "config",
-            "--default",
-            "",
-            "--get",
-            "extensions.partialClone",
-        ],
-    )?;
-    Ok(!alternates.try_exists()? && promisor.trim_ascii().is_empty())
+    ) else {
+        return false;
+    };
+    let Ok(alternates) = std::str::from_utf8(&alternates) else {
+        return false;
+    };
+    // Git names a partial clone with one of these keys, depending on its
+    // version. It reports an error when neither is set.
+    let partial = git(root)
+        .args(["config", "--get-regexp"])
+        .arg(r"^(remote\..*\.promisor|extensions\.partialclone)$")
+        .output();
+    partial.is_ok_and(|found| found.stdout.is_empty())
+        && matches!(
+            root.join(alternates.trim_end_matches('\n')).try_exists(),
+            Ok(false)
+        )
 }
 fn copy_index(root: &Path, dest: &Path) -> Result<()> {
     // Copying the object files takes the time of a file copy. A transport clone
@@ -338,7 +343,7 @@ fn copy_index(root: &Path, dest: &Path) -> Result<()> {
             .success())
     };
     ensure!(
-        (owns_its_objects(root)? && clone(&[])?) || clone(&["--no-local"])?,
+        (owns_its_objects(root) && clone(&[])?) || clone(&["--no-local"])?,
         "Could not make a private Git repository."
     );
     output(dest, &["remote", "remove", "origin"])?;
@@ -1162,9 +1167,18 @@ mod tests {
         let roots = ["source", "borrowed", "linked"];
         for name in roots {
             let root = d.path().join(name);
-            assert_eq!(owns_its_objects(&root)?, name != "borrowed", "{name}");
+            assert_eq!(owns_its_objects(&root), name != "borrowed", "{name}");
             create_trial_copy(&root, &d.path().join(format!("{name}-copy")), false)?;
         }
+        for (key, value) in [
+            ("remote.origin.promisor", "true"),
+            ("extensions.partialClone", "origin"),
+        ] {
+            run(&source, &["config", key, value])?;
+            assert!(!owns_its_objects(&source), "{key}");
+            run(&source, &["config", "--unset", key])?;
+        }
+        assert!(!owns_its_objects(&d.path().join("missing")));
         for name in roots {
             fs::remove_dir_all(d.path().join(name))?;
         }
