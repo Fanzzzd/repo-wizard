@@ -302,22 +302,50 @@ fn duplicate(base: &Path, dest: &Path) -> Result<()> {
     copy_tree(base, dest)
 }
 
+/// False when the object files alone are not the whole repository: some are
+/// borrowed from another one, or were left on the server by a partial clone.
+/// Also false when Git cannot tell.
+fn owns_its_objects(root: &Path) -> bool {
+    let Ok(alternates) = output(
+        root,
+        &["rev-parse", "--git-path", "objects/info/alternates"],
+    ) else {
+        return false;
+    };
+    let Ok(alternates) = std::str::from_utf8(&alternates) else {
+        return false;
+    };
+    // Git names a partial clone with one of these keys, depending on its
+    // version. It reports an error when neither is set.
+    let partial = git(root)
+        .args(["config", "--get-regexp"])
+        .arg(r"^(remote\..*\.promisor|extensions\.partialclone)$")
+        .output();
+    partial.is_ok_and(|found| found.stdout.is_empty())
+        && matches!(
+            root.join(alternates.trim_end_matches('\n')).try_exists(),
+            Ok(false)
+        )
+}
 fn copy_index(root: &Path, dest: &Path) -> Result<()> {
-    // A transport clone has no linked worktree, hooks, alternates, or hard links.
-    let status = git(root)
-        .args([
-            "clone",
-            "--quiet",
-            "--no-local",
-            "--no-checkout",
-            "--no-hardlinks",
-            "--",
-        ])
-        .arg(root)
-        .arg(dest)
-        .stderr(Stdio::null())
-        .status()?;
-    ensure!(status.success(), "Could not make a private Git repository.");
+    // Copying the object files takes the time of a file copy. A transport clone
+    // packs the whole history again, which takes seconds on a large one. Either
+    // way the copy has no linked worktree, hooks, alternates, or hard links.
+    let clone = |transport: &[&str]| -> Result<bool> {
+        Ok(git(root)
+            .args(["clone", "--quiet", "--no-checkout", "--no-hardlinks"])
+            .args(transport)
+            .arg("--")
+            .arg(root)
+            .arg(dest)
+            .stderr(Stdio::null())
+            .status()?
+            .success())
+    };
+    ensure!(
+        (owns_its_objects(root) && clone(&[])?) || clone(&["--no-local"])?,
+        "Could not make a private Git repository."
+    );
     output(dest, &["remote", "remove", "origin"])?;
     if let Some(commit) = base_commit(root) {
         output(dest, &["update-ref", "HEAD", &commit])?;
@@ -1110,6 +1138,70 @@ mod tests {
         // The same files import once nothing private matches their names.
         assert_eq!(reason("config.json", &[("PGPASSWORD", "x")])?, None);
         assert_eq!(reason("config.json", &[])?, None);
+        Ok(())
+    }
+    #[test]
+    fn a_private_repository_keeps_its_history_without_the_original() -> Result<()> {
+        use std::os::unix::fs::MetadataExt;
+        let d = tempfile::tempdir()?;
+        let run = |root: &Path, args: &[&str]| -> Result<()> {
+            let done = git(root)
+                .args(["-c", "user.name=Fixture", "-c", "user.email=f@example.org"])
+                .args(["-c", "commit.gpgSign=false"])
+                .args(args)
+                .output()?;
+            ensure!(done.status.success(), "git {args:?} failed");
+            Ok(())
+        };
+        let source = d.path().join("source");
+        write(&source, "a", b"first")?;
+        run(&source, &["init", "-q"])?;
+        run(&source, &["add", "."])?;
+        run(&source, &["commit", "-qm", "first"])?;
+        write(&source, "a", b"second")?;
+        run(&source, &["commit", "-qam", "second"])?;
+        write(&source, ".git/hooks/post-checkout", b"never")?;
+        // One that borrows every object, and a linked worktree.
+        run(d.path(), &["clone", "-q", "--shared", "source", "borrowed"])?;
+        run(&source, &["worktree", "add", "-q", "../linked"])?;
+        let roots = ["source", "borrowed", "linked"];
+        for name in roots {
+            let root = d.path().join(name);
+            assert_eq!(owns_its_objects(&root), name != "borrowed", "{name}");
+            create_trial_copy(&root, &d.path().join(format!("{name}-copy")), false)?;
+        }
+        for (key, value) in [
+            ("remote.origin.promisor", "true"),
+            ("extensions.partialClone", "origin"),
+        ] {
+            run(&source, &["config", key, value])?;
+            assert!(!owns_its_objects(&source), "{key}");
+            run(&source, &["config", "--unset", key])?;
+        }
+        assert!(!owns_its_objects(&d.path().join("missing")));
+        for name in roots {
+            fs::remove_dir_all(d.path().join(name))?;
+        }
+        for name in roots {
+            let copy = d.path().join(format!("{name}-copy"));
+            assert_eq!(output(&copy, &["log", "--format=%s"])?, b"second\nfirst\n");
+            output(&copy, &["fsck", "--strict"])?;
+            assert!(output(&copy, &["status", "--porcelain"])?.is_empty());
+            assert!(output(&copy, &["remote"])?.is_empty());
+            assert!(!copy.join(".git/hooks/post-checkout").exists());
+            assert!(!copy.join(".git/objects/info/alternates").exists());
+            let mut todo = vec![copy.join(".git/objects")];
+            while let Some(dir) = todo.pop() {
+                for entry in fs::read_dir(dir)? {
+                    let entry = entry?;
+                    if entry.file_type()?.is_dir() {
+                        todo.push(entry.path());
+                    } else {
+                        assert_eq!(entry.metadata()?.nlink(), 1, "{:?}", entry.path());
+                    }
+                }
+            }
+        }
         Ok(())
     }
     #[test]
