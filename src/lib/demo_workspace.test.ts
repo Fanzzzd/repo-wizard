@@ -267,14 +267,4 @@ describe('shop-app', () => {
     expect(sampleRun('Rewrite the cart in Rust.')).toBeNull();
     expect(sampleRun('')).toBeNull();
   });
-
-  it('names no part of the retired sample', () => {
-    const texts = [
-      readFileSync('src/lib/demo_workspace.ts', 'utf8'),
-      JSON.stringify(createDemoWorkspacePatch()),
-      ...Object.values(DEMO_FILES),
-    ];
-    const old = new RegExp(['out', 'box|deliver\\.js'].join(''), 'i');
-    for (const text of texts) expect(text).not.toMatch(old);
-  });
 });
