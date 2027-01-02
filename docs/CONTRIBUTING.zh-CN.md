@@ -45,13 +45,12 @@ pnpm web:build
 uv run scripts/check_layout.py
 
 # 无界面 rw：Clippy、二进制单测、库单测
-cargo clippy --release --locked --manifest-path src-tauri/Cargo.toml --no-default-features --bin rw -- -D warnings
-cargo test --release --locked --manifest-path src-tauri/Cargo.toml --no-default-features --bin rw
-cargo test --release --locked --manifest-path src-tauri/Cargo.toml --no-default-features --lib
+cargo clippy --profile ci --locked --manifest-path src-tauri/Cargo.toml --no-default-features --bin rw -- -D warnings
+cargo test --profile ci --locked --manifest-path src-tauri/Cargo.toml --no-default-features --lib --bin rw
 
 # 桌面端：Clippy 与 release 编译 (先跑 pnpm web:build)
-cargo clippy --release --locked --manifest-path src-tauri/Cargo.toml -- -D warnings
-cargo build --release --locked --manifest-path src-tauri/Cargo.toml --bin repo-wizard
+cargo clippy --profile ci --locked --manifest-path src-tauri/Cargo.toml -- -D warnings
+cargo build --profile ci --locked --manifest-path src-tauri/Cargo.toml --bin repo-wizard
 
 # 离线评测框架单元测试 (无需 Docker 或 API 密钥)
 for s in coding_pilot swe_race swe_science terminal_bench; do python3 -B -m unittest discover -s bench/$s; done

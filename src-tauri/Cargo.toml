@@ -52,6 +52,13 @@ required-features = ["desktop"]
 name = "rw"
 path = "src/bin/rw.rs"
 
+# The checks in CONTRIBUTING.md and ci.yml: release settings without the
+# optimizer, which takes most of the compile time. It builds into target/ci, so
+# it never replaces an optimized binary. Releases use the release profile.
+[profile.ci]
+inherits = "release"
+opt-level = 0
+
 [build-dependencies]
 tauri-build = { version = "2.3.1", features = [], optional = true }
 

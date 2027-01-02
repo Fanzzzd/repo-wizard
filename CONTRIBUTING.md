@@ -45,13 +45,12 @@ pnpm web:build
 uv run scripts/check_layout.py
 
 # Headless rw: Clippy, binary tests, library tests
-cargo clippy --release --locked --manifest-path src-tauri/Cargo.toml --no-default-features --bin rw -- -D warnings
-cargo test --release --locked --manifest-path src-tauri/Cargo.toml --no-default-features --bin rw
-cargo test --release --locked --manifest-path src-tauri/Cargo.toml --no-default-features --lib
+cargo clippy --profile ci --locked --manifest-path src-tauri/Cargo.toml --no-default-features --bin rw -- -D warnings
+cargo test --profile ci --locked --manifest-path src-tauri/Cargo.toml --no-default-features --lib --bin rw
 
-# Desktop app: Clippy and a release compile (after pnpm web:build)
-cargo clippy --release --locked --manifest-path src-tauri/Cargo.toml -- -D warnings
-cargo build --release --locked --manifest-path src-tauri/Cargo.toml --bin repo-wizard
+# Desktop app: Clippy and a full compile with the release settings (after pnpm web:build)
+cargo clippy --profile ci --locked --manifest-path src-tauri/Cargo.toml -- -D warnings
+cargo build --profile ci --locked --manifest-path src-tauri/Cargo.toml --bin repo-wizard
 
 # Offline benchmark harness unit tests (no Docker or API keys needed)
 for s in coding_pilot swe_race swe_science terminal_bench; do python3 -B -m unittest discover -s bench/$s; done
