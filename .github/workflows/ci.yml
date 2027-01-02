@@ -18,7 +18,7 @@ jobs:
   web:
     name: Web Checks, UI Tests & Layout
     # scripts/check_layout.py drives the Chrome that macOS runners ship in /Applications.
-    runs-on: macos-15-intel
+    runs-on: macos-15
     # The layout check takes a few minutes. A step that stops answering ends here.
     timeout-minutes: 20
     steps:
@@ -43,6 +43,11 @@ jobs:
 
       - name: Setup uv
         uses: astral-sh/setup-uv@v5
+        with:
+          # Keep the locked wheels, so the layout check needs no PyPI request.
+          enable-cache: true
+          cache-dependency-glob: 'scripts/*.py.lock'
+          prune-cache: false
 
       - name: Install Node.js dependencies
         run: pnpm install --frozen-lockfile
