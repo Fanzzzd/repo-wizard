@@ -170,7 +170,9 @@ jobs:
 
   macos-intel:
     name: macOS Intel (rw + desktop)
-    runs-on: macos-15-intel
+    # This job only compiles and links, so it cross-compiles on Apple silicon,
+    # which is faster than the Intel runners and queues less.
+    runs-on: macos-15
     timeout-minutes: 30
     steps:
       - name: Checkout
