@@ -233,6 +233,13 @@ def lifecycle():
             other = subprocess.run([RW,"run","test","--repo",str(root),"--agent",str(agent)],
                                    capture_output=True, env=dict(os.environ,RW_STATE_DIR=str(state)))
             assert other.returncode == 14 and b"rw tui, pid" in other.stderr
+        # Keys that arrive in one read are handled at once, not one per poll.
+        burst = b"k" * 60
+        started = time.monotonic()
+        t.send(burst)
+        t.expect(burst)
+        assert time.monotonic() - started < 1.5, "queued keys wait for the terminal"
+        t.send(clear)
         t.send(b"/foo\r")
         t.expect(b"Unknown command")
         t.send(clear+enter)
